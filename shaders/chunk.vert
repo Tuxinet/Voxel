@@ -19,6 +19,7 @@ layout(location = 5) out float fragFluidDepth; // fluids: blocks of fluid behind
 layout(location = 6) out vec4 fragLight;
 layout(location = 7) out float fragAo;
 layout(location = 8) flat out uint fragBlock;
+layout(location = 9) flat out uint fragNormalIndex;
 
 layout(push_constant) uniform Push {
   mat4 modelMatrix;
@@ -32,7 +33,8 @@ void main() {
 
   uint block = packed.y;
   Material material = materials[block];
-  fragNormalWorld = NORMALS[packed.x & 7u];
+  fragNormalIndex = packed.x & 7u;
+  fragNormalWorld = NORMALS[fragNormalIndex];
   fragPosWorld = positionWorld.xyz;
   fragColor = tint * 2.0;
   fragUv = vec2((packed.x >> 3) & 1u, (packed.x >> 4) & 1u);

@@ -32,10 +32,19 @@ struct Settings {
   int renderDistanceChunks = 15;
   bool distanceFog = true;
   float fogStartFraction = 0.55f; // fog starts at this fraction of the visible distance
-  glm::vec3 skyColor{0.2f, 0.4f, 0.9f};
-  glm::vec3 sunDirection{0.5f, -0.5f, 0.5f}; // towards the sun (-Y is up)
-  float sunIntensity = 0.5f;
-  float ambientIntensity = 0.3f;
+
+  // Day/night (lve_sky.hpp). Time isn't persisted: every run starts at the default.
+  float timeOfDay = 10.f; // hours, 0..24 (6 sunrise, 18 sunset)
+  float dayLengthMinutes = 20.f;
+  bool timePaused = false; // not persisted
+
+  // Rendering (DeferredRenderer)
+  bool autoExposure = true;
+  float exposureCompensation = 0.f; // EV
+  float bloomStrength = 0.06f;
+  float blockLightIntensity = 1.5f;
+  float emissiveIntensity = 3.f;
+  int debugView = 0; // 0 final, 1 albedo, 2 normals, 3 AO, 4 sky light, 5 block light; not persisted
 
   PlayerTuning player{};
 

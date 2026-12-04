@@ -1,0 +1,56 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Auto exposure: centre-weighted average log luminance of the HDR image (64x64 samples),
+// smoothed over time. Writes the exposure multiplier composite.frag uses.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+#include "global_ubo.glsl"
+
+layout(set = 1, binding = 0) uniform sampler2D hdr;
+layout(std430, set = 1, binding = 1) buffer Exposure {
+  float adaptedLuminance;
+  float exposure;
+};
+
+layout(push_constant) uniform Push { float deltaTime; } push;
+
+shared float sums[256];
+shared float weights[256];
+
+void main() {
+  uint id = gl_LocalInvocationIndex;
+  vec2 size = ubo.viewport.xy;
+  float sum = 0.0, weight = 0.0;
+  for (int j = 0; j < 4; j++) {
+    for (int i = 0; i < 4; i++) {
+      vec2 uv = (vec2(gl_LocalInvocationID.xy * 4u + uvec2(i, j)) + 0.5) / 64.0;
+      vec3 c = texelFetch(hdr, ivec2(uv * size), 0).rgb;
+      float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      float w = 1.0 - 0.75 * smoothstep(0.1, 0.7, length(uv - 0.5));
+      sum += w * log(max(lum, 1e-5));
+      weight += w;
+    }
+  }
+  sums[id] = sum;
+  weights[id] = weight;
+  barrier();
+  for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+    if (id < stride) {
+      sums[id] += sums[id + stride];
+      weights[id] += weights[id + stride];
+    }
+    barrier();
+  }
+  if (id == 0u) {
+    // Clamped so nights and caves stay dark-ish instead of being brightened to grey.
+    float average = clamp(exp(sums[0] / weights[0]), 0.045, 3.0);
+    float previous = adaptedLuminance;
+    if (!(previous > 0.0) || isinf(previous))
+      previous = average; // first frame
+    float adapted = previous + (average - previous) * (1.0 - exp(-push.deltaTime * 1.8));
+    adaptedLuminance = adapted;
+    float autoExposure = ubo.renderParams.z > 0.5 ? 0.11 / adapted : 0.5;
+    exposure = autoExposure * exp2(ubo.renderParams.x);
+  }
+}

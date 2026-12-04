@@ -25,6 +25,7 @@ public:
     return lveSwapChain->getRenderPass();
   }
   float getAspectRatio() const { return lveSwapChain->extentAspectRatio(); }
+  VkExtent2D getSwapChainExtent() const { return lveSwapChain->getSwapChainExtent(); }
   uint32_t getImageCount() const { return static_cast<uint32_t>(lveSwapChain->imageCount()); }
   void setClearColor(glm::vec3 color) { clearColor = color; }
   bool isFrameInProgress() const { return isFrameStarted; }

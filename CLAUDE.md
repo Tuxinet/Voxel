@@ -71,10 +71,13 @@ src/systems/                 Everything else (engine + game, flat)
   block_textures.hpp  GENERATED tile indices for textures/blocks.png (tools/build_sheet.py)
   lve_thread_pool.h  Simple std::thread pool (6 workers, used for meshing)
   chunk_render_system   Draws chunks; also kicks off meshing jobs (!)
-  simple_render_system  Draws LveGameObjects with models (currently none)
-  point_light_system    Billboard point lights + UBO light upload (currently none)
+  deferred_renderer     G-buffer/HDR targets, lighting/exposure/bloom compute, composite
+  lve_sky.hpp           Day/night: sun/moon/sky colours for a time of day (CPU)
+  simple_render_system, point_light_system  Tutorial leftovers, no longer used
   lve_frame_info.hpp    GlobalUbo (must match shader UBO layout) + FrameInfo
-shaders/                     chunk (textured terrain), simple_shader (OBJ objects), point_light
+shaders/                     chunk.vert + chunk_gbuffer/chunk_translucent.frag, lighting/exposure/
+                             bloom_*.comp, fullscreen.vert + composite.frag; *.glsl includes
+                             (global_ubo, chunk_common, sky, lighting); tutorial leftovers
 textures/                    blocks.png tile sheet + CREDITS.md (Kenney Voxel Pack, CC0)
 tools/build_sheet.py         Rebuilds blocks.png + block_textures.hpp from the pack
 models/                      .obj files from the tutorial (loaded but unused)
@@ -91,9 +94,16 @@ models/                      .obj files from the tutorial (loaded but unused)
    unloads chunks beyond radius 17 (`LveWorld::unloadOutside`; the margin avoids churn).
    An unloaded chunk's destructor retires its GPU buffers to the deletion queue (it can run
    on any thread), and its `unloaded` flag turns queued jobs into no-ops.
-3. `ChunkRenderSystem::renderChunks`: for each chunk, if `dirtyMesh` and no job running,
-   enqueue `generateMeshes()` on the thread pool and skip; otherwise draw its Solid model.
-   Then `renderTranslucent` draws Translucent models, chunks sorted back to front. Both skip
+3. Rendering (`DeferredRenderer`, `deferred_renderer.*`; all targets single-buffered, passes
+   separated by conservative full barriers, recreated on resize):
+   G-buffer (dynamic rendering: albedo+AO, voxel light, normal index+block id, D32 depth) ←
+   `ChunkRenderSystem::renderChunks` (Solid, then Cutout) → `lighting.comp` shades it into an
+   RGBA16F HDR target (sky where depth = 1, distance fog) → forward pass into HDR with the
+   G-buffer depth read-only: `renderTranslucent` → `postProcess`: auto exposure
+   (`exposure.comp`, 64×64 log-average, clamped so nights stay dark) and bloom (6-level
+   down/up chain) → swapchain render pass: `composite.frag` (bloom, exposure, ACES, dither),
+   then ImGui. `renderChunks` also enqueues meshing: for each chunk, if `dirtyMesh` and no job
+   running, enqueue `generateMeshes()` on the thread pool. Both chunk passes skip
    chunks outside the view frustum (`ChunkRenderSystem::isVisible`, planes from proj×view,
    box = chunk × the mesh's `meshMinY..meshMaxY`); typically ~1/3 of loaded chunks are drawn.
 4. Worker threads build vertices, create device-local + filled staging buffers (device-level
@@ -253,16 +263,24 @@ near via a sorted index buffer:
 - Test poses depend on the seed: get coordinates from `WorldPreview` (it prints a camera y per
   biome).
 
-## Fog and sky
+## Fog, sky, day/night
 
-- `FirstApp` (`fogFor`) picks fog each frame: above water, linear distance fog to the sky
-  colour, ending one chunk before the render-distance edge (hides chunk pop-in). Underwater
-  (camera in water and below the lowered surface), exponential fog (`fogParams.w` density,
-~50% at 14 blocks) whose colour darkens with the water depth above the camera.
-- Fog colour doubles as the clear/sky colour (`LveRenderer::setClearColor`). Colours are
-  linear; the swapchain is sRGB.
-- `GlobalUbo` grew `time`, `fogColor`, `fogParams`, `skyColor`. glm vec4s need `alignas(16)` to match
-  std140, so keep that pattern when adding fields, and update every shader's UBO block.
+- Day/night: `Settings::timeOfDay` (hours; advances by `dayLengthMinutes`, `timePaused`; not
+  persisted) → `skyAt()` (`lve_sky.hpp`): sun/moon direction + radiance (sun reddens with air
+  mass), zenith/horizon colours, dawn/dusk glow, ambient up/down irradiance, star visibility.
+  Uploaded in `GlobalUbo`; `sky.glsl::skyRadiance(dir)` draws the sky (+ sun/moon discs, stars).
+  `VOXEL_TIME=<hours>` starts at that time, paused (screenshots).
+- HDR units: noon sun ~3.2, night moon ~0.05; emissive = albedo × `emission` ×
+  `Settings::emissiveIntensity`; block light × `blockLightIntensity`. Until shadow maps exist,
+  `skyShadowApprox` (sky light^8) gates direct sun.
+- `FirstApp` (`fogFor`) picks fog each frame: above water, linear distance fog towards the sky
+  radiance in that direction, ending one chunk before the render-distance edge (hides chunk
+  pop-in). Underwater (camera in water and below the lowered surface), exponential fog
+  (`fogParams.w` density, ~50% at 14 blocks) whose colour darkens with depth and at night.
+- Colours are linear; the swapchain is sRGB.
+- `GlobalUbo` (one include, `shaders/global_ubo.glsl`, for the chunk/deferred shaders; the
+  tutorial shaders declare a prefix of it). glm vec4s need `alignas(16)` to match std140, so keep
+  that pattern and append at the end.
 - Main-thread terrain queries go through `LveWorld::getBlock`/`blockAtPosition` (edits →
   `LveChunk::data()`).
 

@@ -7,8 +7,8 @@
 #include "systems/lve_game_object.hpp"
 #include "systems/lve_model.hpp"
 #include "systems/lve_swap_chain.hpp"
-#include "systems/point_light_system.hpp"
-#include "systems/simple_render_system.hpp"
+#include "systems/deferred_renderer.hpp"
+#include "systems/lve_sky.hpp"
 #include "systems/block_textures.hpp"
 #include <glm/geometric.hpp>
 #include <memory>
@@ -69,17 +69,19 @@ float waterAbove(LveWorld &world, glm::vec3 position) {
   return static_cast<float>(blocks);
 }
 
-Fog fogFor(LveWorld &world, glm::vec3 cameraPosition, const Settings &settings) {
+Fog fogFor(LveWorld &world, glm::vec3 cameraPosition, const Settings &settings, const SkyState &sky) {
   if (isUnderwater(world, cameraPosition)) {
-    // Exponential: ~50% at 14 blocks, ~90% at 46. Darker the deeper you are.
+    // Exponential: ~50% at 14 blocks, ~90% at 46. Darker the deeper you are, and at night.
     const float depth = std::min(waterAbove(world, cameraPosition) / 40.f, 1.f);
-    return {glm::mix(SHALLOW_WATER_COLOR, DEEP_WATER_COLOR, depth), 0.f, 0.f, 0.05f, true};
+    const float light = 2.5f * sky.daylight + 0.03f;
+    return {glm::mix(SHALLOW_WATER_COLOR, DEEP_WATER_COLOR, depth) * light, 0.f, 0.f, 0.05f, true};
   }
-  // Fade out before the edge of the loaded area so chunks don't pop in visibly.
+  // Linear fog towards the sky in each direction (the shaders evaluate the sky colour), fading
+  // out before the edge of the loaded area so chunks don't pop in visibly.
   const float edge = static_cast<float>(settings.renderDistanceChunks * CHUNK_SIZE_X) - CHUNK_SIZE_X;
   if (!settings.distanceFog)
-    return {settings.skyColor, 1e9f, 2e9f}; // effectively off
-  return {settings.skyColor, edge * settings.fogStartFraction, edge};
+    return {sky.horizon, 1e9f, 2e9f}; // effectively off
+  return {sky.horizon, edge * settings.fogStartFraction, edge};
 }
 } // namespace
 
@@ -131,7 +133,7 @@ void FirstApp::run() {
   }
 
   auto globalSetLayout = LveDescriptorSetLayout::Builder(lveDevice)
-                             .addBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_ALL_GRAPHICS)
+                             .addBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_ALL)
                              .build();
 
   std::vector<VkDescriptorSet> globalDescriptorSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT);
@@ -148,15 +150,11 @@ void FirstApp::run() {
   auto textureInfo = blockTextures->descriptorInfo();
   LveDescriptorWriter(*textureSetLayout, *globalPool).writeImage(0, &textureInfo).build(textureSet);
 
-  SimpleRenderSystem simpleRenderSystem(lveDevice, lveRenderer.getSwapChainRenderPass(),
-                                        globalSetLayout->getDescriptorSetLayout());
-
-  ChunkRenderSystem chunkRenderSystem(lveDevice, lveRenderer.getSwapChainRenderPass(),
-                                      globalSetLayout->getDescriptorSetLayout(),
+  ChunkRenderSystem chunkRenderSystem(lveDevice, globalSetLayout->getDescriptorSetLayout(),
                                       textureSetLayout->getDescriptorSetLayout(), textureSet);
-
-  PointLightSystem pointLightSystem(lveDevice, lveRenderer.getSwapChainRenderPass(),
-                                    globalSetLayout->getDescriptorSetLayout());
+  DeferredRenderer deferred(lveDevice, globalSetLayout->getDescriptorSetLayout(),
+                            chunkRenderSystem.getMaterialSetLayout(), lveRenderer.getSwapChainRenderPass());
+  glm::mat4 previousViewProjection{1.f};
 
   LveCamera camera{};
   camera.setViewTarget(glm::vec3(-1.f, -2.f, 2.f), glm::vec3(0.f, 0.f, 2.5f));
@@ -244,7 +242,10 @@ void FirstApp::run() {
     // camera.setOrthographicProjection(-aspect, aspect, -1, 1, -1, 1);
     camera.setPerspectiveProjection(glm::radians(settings.fovDegrees), aspect, 0.1f, 10000.f);
 
-    const Fog fog = fogFor(world, camera.getPosition(), settings);
+    if (!settings.timePaused)
+      settings.timeOfDay = std::fmod(settings.timeOfDay + frameTime * 24.f / (settings.dayLengthMinutes * 60.f), 24.f);
+    const SkyState sky = skyAt(settings.timeOfDay);
+    const Fog fog = fogFor(world, camera.getPosition(), settings, sky);
     lveRenderer.setClearColor(fog.color);
     chunkRenderSystem.sortingEnabled = settings.translucentSorting;
 
@@ -365,28 +366,42 @@ void FirstApp::run() {
       ubo.time = std::chrono::duration<float>(newTime - startTime).count();
       ubo.fogColor = glm::vec4(fog.color, 1.f);
       ubo.fogParams = glm::vec4(fog.start, fog.end, fog.underwater ? 1.f : 0.f, fog.density);
-      ubo.skyColor = glm::vec4(settings.skyColor, 1.f);
-      ubo.sunPosition = glm::vec4(glm::normalize(settings.sunDirection), 0.f);
-      ubo.globalSunColor.w = settings.sunIntensity;
-      ubo.ambientColor.w = settings.ambientIntensity;
-      pointLightSystem.update(frameInfo, ubo);
+      ubo.skyColor = glm::vec4(sky.horizon, 1.f);
+      ubo.sunPosition = glm::vec4(sky.sunDirection, 0.f);
+      const VkExtent2D extent = lveRenderer.getSwapChainExtent();
+      ubo.inverseProjection = glm::inverse(camera.getProjection());
+      ubo.previousViewProjection = previousViewProjection;
+      previousViewProjection = camera.getProjection() * camera.getView();
+      ubo.sunDirection = glm::vec4(sky.sunDirection, 0.f);
+      ubo.sunRadiance = glm::vec4(sky.sunRadiance, 0.f);
+      ubo.moonDirection = glm::vec4(sky.moonDirection, 0.f);
+      ubo.moonRadiance = glm::vec4(sky.moonRadiance, 0.f);
+      ubo.skyZenith = glm::vec4(sky.zenith, sky.daylight);
+      ubo.skyHorizon = glm::vec4(sky.horizon, sky.stars);
+      ubo.sunsetGlow = glm::vec4(sky.sunsetGlow, 0.f);
+      ubo.ambientUp = glm::vec4(sky.ambientUp, 0.f);
+      ubo.ambientDown = glm::vec4(sky.ambientDown, 0.f);
+      ubo.viewport = glm::vec4(extent.width, extent.height, 1.f / extent.width, 1.f / extent.height);
+      ubo.renderParams = glm::vec4(settings.exposureCompensation, settings.bloomStrength,
+                                   settings.autoExposure ? 1.f : 0.f, static_cast<float>(settings.debugView));
+      ubo.lightParams = glm::vec4(settings.blockLightIntensity, settings.emissiveIntensity,
+                                  static_cast<float>(frameCounter), settings.distanceFog ? 1.f : 0.f);
       uboBuffers[frameIndex]->writeToBuffer(&ubo);
       uboBuffers[frameIndex]->flush();
 
-      // render
-      lveRenderer.beginSwapChainRenderPass(commandBuffer);
-
-      // order here matters
-
-      simpleRenderSystem.renderGameObjects(frameInfo);
-
+      // render: G-buffer -> lighting -> translucent -> post -> swapchain (tonemap + UI)
+      deferred.resize(extent);
+      deferred.beginGBuffer(commandBuffer);
       chunkRenderSystem.renderChunks(frameInfo);
+      deferred.endGBuffer(commandBuffer);
+      deferred.lighting(commandBuffer, frameInfo.globaleDescriptorSet, chunkRenderSystem.getMaterialSet());
+      deferred.beginForward(commandBuffer);
+      chunkRenderSystem.renderTranslucent(frameInfo); // back to front, blended
+      deferred.endForward(commandBuffer);
+      deferred.postProcess(commandBuffer, frameInfo.globaleDescriptorSet, frameTime);
 
-      // Translucent geometry last (after all opaque), back to front.
-      chunkRenderSystem.renderTranslucent(frameInfo);
-
-      pointLightSystem.render(frameInfo);
-
+      lveRenderer.beginSwapChainRenderPass(commandBuffer);
+      deferred.composite(commandBuffer, settings.bloomStrength, settings.debugView);
       debugUi->render(commandBuffer); // UI on top of everything
 
       lveRenderer.endSwapChainRenderPass(commandBuffer);

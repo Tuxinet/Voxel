@@ -31,6 +31,24 @@ struct GlobalUbo {
   // w = density (> 0 switches to exponential fog)
   alignas(16) glm::vec4 fogParams{0.f};
   alignas(16) glm::vec4 skyColor{0.f}; // rgb; reflected by water, seen through its surface from below
+
+  // Deferred renderer (see SkyState for the sky/sun fields).
+  alignas(16) glm::mat4 inverseProjection{1.f};
+  alignas(16) glm::mat4 previousViewProjection{1.f};
+  alignas(16) glm::vec4 sunDirection{0.f};  // xyz towards the sun
+  alignas(16) glm::vec4 sunRadiance{0.f};   // rgb
+  alignas(16) glm::vec4 moonDirection{0.f};
+  alignas(16) glm::vec4 moonRadiance{0.f};
+  alignas(16) glm::vec4 skyZenith{0.f};     // rgb, w = daylight 0..1
+  alignas(16) glm::vec4 skyHorizon{0.f};    // rgb, w = star visibility 0..1
+  alignas(16) glm::vec4 sunsetGlow{0.f};
+  alignas(16) glm::vec4 ambientUp{0.f};
+  alignas(16) glm::vec4 ambientDown{0.f};
+  alignas(16) glm::vec4 viewport{0.f};      // width, height, 1/width, 1/height
+  // x exposure compensation (EV), y bloom strength, z auto exposure (0/1), w debug view
+  alignas(16) glm::vec4 renderParams{0.f};
+  // x block light intensity, y emissive intensity, z frame counter, w distance fog on (0/1)
+  alignas(16) glm::vec4 lightParams{0.f};
   // Keep in sync with the GlobalUbo block in every shader (std140: append scalars/vec4s at the end).
 };
 

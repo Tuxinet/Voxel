@@ -17,5 +17,20 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
   vec4 fogColor;
   vec4 fogParams;
   vec4 skyColor;
+
+  mat4 inverseProjection;
+  mat4 previousViewProjection;
+  vec4 sunDirection;
+  vec4 sunRadiance;
+  vec4 moonDirection;
+  vec4 moonRadiance;
+  vec4 skyZenith;  // w = daylight
+  vec4 skyHorizon; // w = star visibility
+  vec4 sunsetGlow;
+  vec4 ambientUp;
+  vec4 ambientDown;
+  vec4 viewport;     // width, height, 1/width, 1/height
+  vec4 renderParams; // x exposure EV, y bloom strength, z auto exposure, w debug view
+  vec4 lightParams;  // x block light intensity, y emissive intensity, z frame counter, w distance fog
 }
 ubo;

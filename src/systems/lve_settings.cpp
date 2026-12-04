@@ -3,6 +3,7 @@
 // std
 #include <algorithm>
 #include <cstdio>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -24,10 +25,13 @@ template <typename S, typename F> void visitSettings(S &s, F &&f) {
   f("world.render_distance_chunks", s.renderDistanceChunks);
   f("world.distance_fog", s.distanceFog);
   f("world.fog_start_fraction", s.fogStartFraction);
-  f("world.sky_color", s.skyColor);
-  f("world.sun_direction", s.sunDirection);
-  f("world.sun_intensity", s.sunIntensity);
-  f("world.ambient_intensity", s.ambientIntensity);
+  f("world.day_length_minutes", s.dayLengthMinutes);
+
+  f("render.auto_exposure", s.autoExposure);
+  f("render.exposure_compensation", s.exposureCompensation);
+  f("render.bloom_strength", s.bloomStrength);
+  f("render.block_light_intensity", s.blockLightIntensity);
+  f("render.emissive_intensity", s.emissiveIntensity);
 
   f("player.walk_speed", s.player.walkSpeed);
   f("player.sprint_speed", s.player.sprintSpeed);
@@ -101,8 +105,11 @@ void sanitize(Settings &s) {
   s.fogStartFraction = std::clamp(s.fogStartFraction, 0.f, 0.95f);
   s.player.mouseSensitivity = std::clamp(s.player.mouseSensitivity, 0.0001f, 0.05f);
   s.player.reach = std::clamp(s.player.reach, 1.f, 64.f);
-  if (glm::dot(s.sunDirection, s.sunDirection) < 1e-4f)
-    s.sunDirection = Settings{}.sunDirection;
+  s.dayLengthMinutes = std::clamp(s.dayLengthMinutes, 0.1f, 600.f);
+  s.exposureCompensation = std::clamp(s.exposureCompensation, -6.f, 6.f);
+  s.bloomStrength = std::clamp(s.bloomStrength, 0.f, 1.f);
+  s.blockLightIntensity = std::clamp(s.blockLightIntensity, 0.f, 20.f);
+  s.emissiveIntensity = std::clamp(s.emissiveIntensity, 0.f, 50.f);
 }
 } // namespace
 
@@ -176,6 +183,11 @@ void applyEnvironmentOverrides(Settings &settings) {
     settings.translucentSorting = false;
   if (std::getenv("VOXEL_STRESS_REMESH"))
     settings.stressRemesh = true;
+  // VOXEL_TIME=<hours>: start at that time of day, paused (reproducible screenshots).
+  if (const char *time = std::getenv("VOXEL_TIME")) {
+    settings.timeOfDay = std::fmod(std::fabs(std::strtof(time, nullptr)), 24.f);
+    settings.timePaused = true;
+  }
 }
 
 } // namespace lve

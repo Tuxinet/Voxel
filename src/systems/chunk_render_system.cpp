@@ -1,4 +1,5 @@
 #include "chunk_render_system.hpp"
+#include "deferred_renderer.hpp"
 #include <cstddef>
 #include <vulkan/vulkan_core.h>
 
@@ -23,12 +24,12 @@ struct SimplePushConstantData {
   glm::mat4 normalMatrix{1.f};
 };
 
-ChunkRenderSystem::ChunkRenderSystem(LveDevice &device, VkRenderPass renderPass, VkDescriptorSetLayout globalSetLayout,
+ChunkRenderSystem::ChunkRenderSystem(LveDevice &device, VkDescriptorSetLayout globalSetLayout,
                                      VkDescriptorSetLayout textureSetLayout, VkDescriptorSet textureSet)
     : lveDevice{device}, textureSet{textureSet}, pool(6) {
   createMaterials();
   createPipelineLayout(globalSetLayout, textureSetLayout);
-  createPipelines(renderPass);
+  createPipelines();
 }
 
 namespace {
@@ -54,7 +55,8 @@ void ChunkRenderSystem::createMaterials() {
 
   materialSetLayout = LveDescriptorSetLayout::Builder(lveDevice)
                           .addBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
+                                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT |
+                                          VK_SHADER_STAGE_COMPUTE_BIT)
                           .build();
   materialPool = LveDescriptorPool::Builder(lveDevice)
                      .setMaxSets(1)
@@ -94,17 +96,18 @@ void ChunkRenderSystem::createPipelineLayout(VkDescriptorSetLayout globalSetLayo
   }
 }
 
-void ChunkRenderSystem::createPipelines(VkRenderPass renderPass) {
+void ChunkRenderSystem::createPipelines() {
   assert(pipelineLayout != nullptr && "Cannot create pipeline before pipeline layout");
 
   PipelineConfigInfo solidConfig{};
   LvePipeline::defaultPipelineConfigInfo(solidConfig);
-  solidConfig.renderPass = renderPass;
+  solidConfig.colorFormats = DeferredRenderer::gBufferFormats();
+  solidConfig.depthFormat = DeferredRenderer::DEPTH_FORMAT;
   solidConfig.pipelineLayout = pipelineLayout;
   solidConfig.bindingDescriptions = ChunkVertex::bindingDescriptions();
   solidConfig.attributeDescriptions = ChunkVertex::attributeDescriptions();
   solidPipeline =
-      std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk.frag.spv", solidConfig);
+      std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk_gbuffer.frag.spv", solidConfig);
 
   // Cutout: same as solid, but the fragment shader alpha-tests (specialization constant 0).
   static const VkBool32 alphaTest = VK_TRUE;
@@ -112,13 +115,14 @@ void ChunkRenderSystem::createPipelines(VkRenderPass renderPass) {
   static const VkSpecializationInfo alphaTestInfo{1, &alphaTestEntry, sizeof(VkBool32), &alphaTest};
   PipelineConfigInfo cutoutConfig{};
   LvePipeline::defaultPipelineConfigInfo(cutoutConfig);
-  cutoutConfig.renderPass = renderPass;
+  cutoutConfig.colorFormats = DeferredRenderer::gBufferFormats();
+  cutoutConfig.depthFormat = DeferredRenderer::DEPTH_FORMAT;
   cutoutConfig.pipelineLayout = pipelineLayout;
   cutoutConfig.bindingDescriptions = ChunkVertex::bindingDescriptions();
   cutoutConfig.attributeDescriptions = ChunkVertex::attributeDescriptions();
   cutoutConfig.fragmentSpecialization = &alphaTestInfo;
   cutoutPipeline =
-      std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk.frag.spv", cutoutConfig);
+      std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk_gbuffer.frag.spv", cutoutConfig);
 
   // Translucent: blend over what's already drawn; depth-test against opaque geometry but
   // don't write depth, so translucent surfaces never hide each other or what's behind them.
@@ -126,12 +130,14 @@ void ChunkRenderSystem::createPipelines(VkRenderPass renderPass) {
   LvePipeline::defaultPipelineConfigInfo(translucentConfig);
   LvePipeline::enableAlphaBlending(translucentConfig);
   translucentConfig.depthStencilInfo.depthWriteEnable = VK_FALSE;
-  translucentConfig.renderPass = renderPass;
+  translucentConfig.colorFormats = {DeferredRenderer::HDR_FORMAT};
+  translucentConfig.depthFormat = DeferredRenderer::DEPTH_FORMAT;
   translucentConfig.pipelineLayout = pipelineLayout;
   translucentConfig.bindingDescriptions = ChunkVertex::bindingDescriptions();
   translucentConfig.attributeDescriptions = ChunkVertex::attributeDescriptions();
   translucentPipeline =
-      std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk.frag.spv", translucentConfig);
+      std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk_translucent.frag.spv",
+                                    translucentConfig);
 }
 
 void ChunkRenderSystem::bindDescriptorSets(FrameInfo &frameInfo) {

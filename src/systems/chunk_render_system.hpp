@@ -21,8 +21,10 @@ namespace lve {
 class ChunkRenderSystem {
 public:
   // textureSet (set 1) holds the block texture array; its layout is textureSetLayout.
-  ChunkRenderSystem(LveDevice &device, VkRenderPass renderPass, VkDescriptorSetLayout globalSetLayout,
-                    VkDescriptorSetLayout textureSetLayout, VkDescriptorSet textureSet);
+  // Opaque layers render into the G-buffer, the translucent layer into the HDR target (dynamic
+  // rendering; formats from DeferredRenderer).
+  ChunkRenderSystem(LveDevice &device, VkDescriptorSetLayout globalSetLayout, VkDescriptorSetLayout textureSetLayout,
+                    VkDescriptorSet textureSet);
   ~ChunkRenderSystem();
 
   ChunkRenderSystem(const ChunkRenderSystem &) = delete;
@@ -40,13 +42,16 @@ public:
 
   // Per-quad translucent sorting (debug toggle; Settings::translucentSorting).
   bool sortingEnabled = true;
+  // Block material table (set 2 of the chunk pipelines; also used by deferred lighting).
+  VkDescriptorSetLayout getMaterialSetLayout() const { return materialSetLayout->getDescriptorSetLayout(); }
+  VkDescriptorSet getMaterialSet() const { return materialSet; }
   // Chunks that passed frustum culling last frame (stats).
   size_t getDrawnChunks() const { return drawnChunks; }
 
 private:
   void createMaterials();
   void createPipelineLayout(VkDescriptorSetLayout globalSetLayout, VkDescriptorSetLayout textureSetLayout);
-  void createPipelines(VkRenderPass renderPass);
+  void createPipelines();
   void bindDescriptorSets(FrameInfo &frameInfo);
   void drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderLayer layer);
   void updateFrustum(const glm::mat4 &viewProjection);

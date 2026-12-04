@@ -1,5 +1,7 @@
 #include "lve_debug_ui.hpp"
 
+#include <cstdio>
+
 // libs
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
@@ -300,21 +302,44 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
     ImGui::SliderInt("Render distance", &settings.renderDistanceChunks, 2, 32, "%d chunks");
     ImGui::Checkbox("Distance fog", &settings.distanceFog);
     ImGui::SliderFloat("Fog start", &settings.fogStartFraction, 0.f, 0.95f, "%.2f of view distance");
-    ImGui::ColorEdit3("Sky colour", &settings.skyColor.x, ImGuiColorEditFlags_Float);
-    if (ImGui::SliderFloat3("Sun direction", &settings.sunDirection.x, -1.f, 1.f, "%.2f") &&
-        glm::dot(settings.sunDirection, settings.sunDirection) < 1e-4f)
-      settings.sunDirection = {0.f, -1.f, 0.f};
-    ImGui::SliderFloat("Sun intensity", &settings.sunIntensity, 0.f, 2.f, "%.2f");
-    ImGui::SliderFloat("Ambient", &settings.ambientIntensity, 0.f, 1.f, "%.2f");
+    const int minutes = static_cast<int>(settings.timeOfDay * 60.f) % (24 * 60);
+    char timeLabel[32];
+    std::snprintf(timeLabel, sizeof(timeLabel), "%02d:%02d", minutes / 60, minutes % 60);
+    ImGui::SliderFloat("Time of day", &settings.timeOfDay, 0.f, 24.f, timeLabel);
+    ImGui::Checkbox("Pause time", &settings.timePaused);
+    ImGui::SameLine();
+    for (auto [label, hours] : {std::pair{"Dawn", 6.3f}, {"Noon", 12.f}, {"Dusk", 17.8f}, {"Night", 0.f}}) {
+      if (ImGui::SmallButton(label))
+        settings.timeOfDay = hours;
+      ImGui::SameLine();
+    }
+    ImGui::NewLine();
+    ImGui::SliderFloat("Day length", &settings.dayLengthMinutes, 0.5f, 120.f, "%.1f min", ImGuiSliderFlags_Logarithmic);
     if (ImGui::Button("Reset world settings")) {
       const Settings defaults{};
       settings.renderDistanceChunks = defaults.renderDistanceChunks;
       settings.distanceFog = defaults.distanceFog;
       settings.fogStartFraction = defaults.fogStartFraction;
-      settings.skyColor = defaults.skyColor;
-      settings.sunDirection = defaults.sunDirection;
-      settings.sunIntensity = defaults.sunIntensity;
-      settings.ambientIntensity = defaults.ambientIntensity;
+      settings.dayLengthMinutes = defaults.dayLengthMinutes;
+    }
+  }
+
+  if (ImGui::CollapsingHeader("Rendering", ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::Checkbox("Auto exposure", &settings.autoExposure);
+    ImGui::SliderFloat("Exposure", &settings.exposureCompensation, -6.f, 6.f, "%+.1f EV");
+    ImGui::SliderFloat("Bloom", &settings.bloomStrength, 0.f, 0.5f, "%.3f");
+    ImGui::SliderFloat("Block light", &settings.blockLightIntensity, 0.f, 10.f, "%.2f");
+    ImGui::SliderFloat("Emissive", &settings.emissiveIntensity, 0.f, 20.f, "%.2f");
+    const char *views[] = {"Final", "Albedo", "Normals", "Ambient occlusion", "Sky light", "Block light"};
+    ImGui::Combo("Debug view", &settings.debugView, views, IM_ARRAYSIZE(views));
+    if (ImGui::Button("Reset rendering settings")) {
+      const Settings defaults{};
+      settings.autoExposure = defaults.autoExposure;
+      settings.exposureCompensation = defaults.exposureCompensation;
+      settings.bloomStrength = defaults.bloomStrength;
+      settings.blockLightIntensity = defaults.blockLightIntensity;
+      settings.emissiveIntensity = defaults.emissiveIntensity;
+      settings.debugView = defaults.debugView;
     }
   }
 

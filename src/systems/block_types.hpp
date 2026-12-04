@@ -185,16 +185,16 @@ inline const BlockProperties &blockProperties(BlockState state) {
     t[MOSSY_PEBBLES] = plant(tex::MOSSY_PEBBLES);
     t[WHEAT] = plant(tex::WHEAT);
 
-    BlockProperties crystal = with(cube(tex::ICE), {0.75f, 0.45f, 1.f, 1.f});
+    BlockProperties crystal = with(cube(tex::ICE), {0.5f, 0.16f, 1.f, 1.f});
     crystal.emissive = true;
     crystal.lightEmission = {10, 5, 14};
-    crystal.emission = {1.2f, 1.2f, 1.2f};
+    crystal.emission = {0.5f, 0.5f, 0.5f};
     t[GLOW_CRYSTAL] = crystal;
 
-    BlockProperties glowMushroom = with(plant(tex::MUSHROOM_BROWN), {0.4f, 1.f, 1.f, 1.f});
+    BlockProperties glowMushroom = with(plant(tex::MUSHROOM_BROWN), {0.08f, 0.85f, 1.f, 1.f});
     glowMushroom.emissive = true;
     glowMushroom.lightEmission = {3, 11, 12};
-    glowMushroom.emission = {1.2f, 1.2f, 1.2f};
+    glowMushroom.emission = {0.8f, 0.8f, 0.8f};
     t[GLOW_MUSHROOM] = glowMushroom;
     return t;
   }();
