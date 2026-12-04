@@ -32,6 +32,11 @@ template <typename S, typename F> void visitSettings(S &s, F &&f) {
   f("render.bloom_strength", s.bloomStrength);
   f("render.block_light_intensity", s.blockLightIntensity);
   f("render.emissive_intensity", s.emissiveIntensity);
+  f("render.path", s.renderPath);
+  f("render.path_bounces", s.pathBounces);
+  f("render.path_samples", s.pathSamples);
+  f("render.rt_denoise", s.rtDenoise);
+  f("render.sun_angle", s.sunAngle);
   f("render.shadows", s.shadows);
   f("render.shadow_distance", s.shadowDistance);
   f("render.shadow_softness", s.shadowSoftness);
@@ -114,6 +119,10 @@ void sanitize(Settings &s) {
   s.blockLightIntensity = std::clamp(s.blockLightIntensity, 0.f, 20.f);
   s.emissiveIntensity = std::clamp(s.emissiveIntensity, 0.f, 50.f);
   s.shadowDistance = std::clamp(s.shadowDistance, 32.f, 1024.f);
+  s.renderPath = std::clamp(s.renderPath, 0, 2);
+  s.pathBounces = std::clamp(s.pathBounces, 1, 16);
+  s.pathSamples = std::clamp(s.pathSamples, 1, 64);
+  s.sunAngle = std::clamp(s.sunAngle, 0.f, 10.f);
   s.shadowSoftness = std::clamp(s.shadowSoftness, 0.f, 2.f);
 }
 } // namespace
@@ -188,6 +197,12 @@ void applyEnvironmentOverrides(Settings &settings) {
     settings.translucentSorting = false;
   if (std::getenv("VOXEL_STRESS_REMESH"))
     settings.stressRemesh = true;
+  // VOXEL_RENDER_PATH=raster|hybrid|pathtraced|reference
+  if (const char *path = std::getenv("VOXEL_RENDER_PATH")) {
+    const std::string p = path;
+    settings.renderPath = p == "raster" ? 0 : p == "hybrid" ? 1 : 2;
+    settings.referenceMode = p == "reference";
+  }
   // VOXEL_TIME=<hours>: start at that time of day, paused (reproducible screenshots).
   if (const char *time = std::getenv("VOXEL_TIME")) {
     settings.timeOfDay = std::fmod(std::fabs(std::strtof(time, nullptr)), 24.f);

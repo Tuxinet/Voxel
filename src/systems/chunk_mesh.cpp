@@ -20,12 +20,23 @@ std::vector<VkVertexInputAttributeDescription> ChunkVertex::attributeDescription
   };
 }
 
+namespace {
+// With ray tracing, chunk vertex buffers also feed BLAS builds and are read by shaders through
+// their device address (hit shading).
+VkBufferUsageFlags rayTracingUsage(LveDevice &device) {
+  if (!device.rayTracingSupported())
+    return 0;
+  return VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
+         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+}
+} // namespace
+
 std::shared_ptr<ChunkMesh> ChunkMesh::create(LveDevice &device, const std::vector<ChunkVertex> &vertices,
                                              UploadBatch &batch) {
   auto mesh = std::make_shared<ChunkMesh>();
   mesh->vertexCount = static_cast<uint32_t>(vertices.size());
   mesh->buffer = LveModel::createDeviceBuffer(device, vertices.data(), sizeof(ChunkVertex), mesh->vertexCount,
-                                              VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &batch);
+                                              VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rayTracingUsage(device), &batch);
   return mesh;
 }
 

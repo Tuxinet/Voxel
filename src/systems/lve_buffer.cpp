@@ -36,7 +36,8 @@ LveBuffer::LveBuffer(
     uint32_t instanceCount,
     VkBufferUsageFlags usageFlags,
     VkMemoryPropertyFlags memoryPropertyFlags,
-    VkDeviceSize minOffsetAlignment)
+    VkDeviceSize minOffsetAlignment,
+    VkDeviceSize allocationAlignment)
     : lveDevice{device},
       instanceSize{instanceSize},
       instanceCount{instanceCount},
@@ -53,7 +54,12 @@ LveBuffer::LveBuffer(
   VmaAllocationCreateInfo allocationInfo{};
   allocationInfo.usage = VMA_MEMORY_USAGE_UNKNOWN; // memory type chosen by the flags below
   allocationInfo.requiredFlags = memoryPropertyFlags;
-  if (vmaCreateBuffer(device.allocator(), &bufferInfo, &allocationInfo, &buffer, &allocation, nullptr) != VK_SUCCESS)
+  const VkResult result =
+      allocationAlignment > 0
+          ? vmaCreateBufferWithAlignment(device.allocator(), &bufferInfo, &allocationInfo, allocationAlignment, &buffer,
+                                         &allocation, nullptr)
+          : vmaCreateBuffer(device.allocator(), &bufferInfo, &allocationInfo, &buffer, &allocation, nullptr);
+  if (result != VK_SUCCESS)
     throw std::runtime_error("failed to create buffer");
 }
  

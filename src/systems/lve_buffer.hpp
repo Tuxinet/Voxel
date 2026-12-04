@@ -12,7 +12,8 @@ class LveBuffer {
       uint32_t instanceCount,
       VkBufferUsageFlags usageFlags,
       VkMemoryPropertyFlags memoryPropertyFlags,
-      VkDeviceSize minOffsetAlignment = 1);
+      VkDeviceSize minOffsetAlignment = 1,
+      VkDeviceSize allocationAlignment = 0); // > 0: the buffer's start is aligned to this
   ~LveBuffer();
  
   LveBuffer(const LveBuffer&) = delete;
@@ -32,6 +33,11 @@ class LveBuffer {
   VkResult invalidateIndex(int index);
  
   VkBuffer getBuffer() const { return buffer; }
+  // Needs VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT.
+  VkDeviceAddress deviceAddress() const {
+    VkBufferDeviceAddressInfo info{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, buffer};
+    return vkGetBufferDeviceAddress(lveDevice.device(), &info);
+  }
   void* getMappedMemory() const { return mapped; }
   uint32_t getInstanceCount() const { return instanceCount; }
   VkDeviceSize getInstanceSize() const { return instanceSize; }

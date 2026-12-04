@@ -23,6 +23,10 @@ namespace lve {
 // Numbers shown in the stats overlay, gathered by the app each frame.
 struct DebugStats {
   float frameTimeMs = 0.f;
+  bool rayTracingSupported = false;
+  uint32_t rtInstances = 0;
+  size_t rtPendingBuilds = 0;
+  uint32_t rtSamples = 0; // frames accumulated (reference mode)
   glm::vec3 eye{0.f};
   glm::vec3 velocity{0.f};
   glm::ivec2 chunk{0};

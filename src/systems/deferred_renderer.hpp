@@ -30,8 +30,9 @@ public:
 
   // globalSetLayout: set 0 of lighting/exposure (the frame UBO); materialSetLayout: set 2 of
   // lighting (block materials); swapChainRenderPass: where composite() draws.
+  // rtSceneSetLayout: RtScene's set (set 3 of the RT passes), or VK_NULL_HANDLE without ray tracing.
   DeferredRenderer(LveDevice &device, VkDescriptorSetLayout globalSetLayout, VkDescriptorSetLayout materialSetLayout,
-                   VkRenderPass swapChainRenderPass);
+                   VkRenderPass swapChainRenderPass, VkDescriptorSetLayout rtSceneSetLayout = VK_NULL_HANDLE);
   ~DeferredRenderer();
   DeferredRenderer(const DeferredRenderer &) = delete;
   DeferredRenderer &operator=(const DeferredRenderer &) = delete;
@@ -45,6 +46,20 @@ public:
   void beginGBuffer(VkCommandBuffer cmd);
   void endGBuffer(VkCommandBuffer cmd);
   void lighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, VkDescriptorSet materialSet);
+
+  // Ray-traced lighting (instead of lighting()): trace -> temporal accumulation -> a-trous ->
+  // resolve into HDR.
+  struct RtSettings {
+    int mode = 0;          // 0 hybrid, 1 path traced
+    int bounces = 3;       // path traced
+    int samples = 1;       // path traced
+    float alphaMin = 0.1f; // temporal blend floor (0: accumulate forever, reference mode)
+    bool reset = false;    // drop the history (camera cut, reference restart)
+    bool denoise = true;
+    float sunCone = 0.02f; // radians
+  };
+  void rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, VkDescriptorSet materialSet,
+                         VkDescriptorSet rtSceneSet, const RtSettings &rt);
   void beginForward(VkCommandBuffer cmd); // HDR colour + G-buffer depth (read-only)
   void endForward(VkCommandBuffer cmd);
   void postProcess(VkCommandBuffer cmd, VkDescriptorSet globalSet, float deltaTime);
@@ -81,6 +96,15 @@ private:
   Pass lightingPass, exposurePass, bloomDownPass, bloomUpPass;
   VkDescriptorSet lightingSet = VK_NULL_HANDLE, exposureSet = VK_NULL_HANDLE;
   std::array<VkDescriptorSet, BLOOM_LEVELS> bloomDownSets{}, bloomUpSets{};
+
+  // Ray tracing (only with an RtScene)
+  bool rtEnabled = false;
+  std::unique_ptr<LveImage> rawLight, filterA, filterB;
+  std::array<std::unique_ptr<LveImage>, 2> history, geometry; // ping-pong by frame parity
+  Pass rtTrace, rtTemporal, rtAtrous, rtResolve;               // rtTrace.setLayout is shared
+  std::array<VkDescriptorSet, 2> rtSets{};                     // [parity]: history[parity] is "current"
+  int rtParity = 0;
+  bool rtHistoryValid = false;
 
   std::unique_ptr<LveDescriptorSetLayout> compositeSetLayout;
   VkPipelineLayout compositeLayout = VK_NULL_HANDLE;

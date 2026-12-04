@@ -44,10 +44,20 @@ struct Settings {
   float bloomStrength = 0.06f;
   float blockLightIntensity = 1.5f;
   float emissiveIntensity = 3.f;
+  // Render path: 0 raster, 1 ray-traced hybrid, 2 path traced (RT paths need ray tracing support;
+  // without it the game falls back to raster). Reference: path traced, accumulating forever
+  // while nothing changes (not persisted).
+  int renderPath = 1;
+  bool referenceMode = false;
+  int pathBounces = 4;
+  int pathSamples = 1;
+  bool rtDenoise = true;
+  float sunAngle = 1.2f; // degrees: angular radius used for soft RT sun shadows
   bool shadows = true;
   float shadowDistance = 256.f; // blocks covered by the shadow cascades
   float shadowSoftness = 0.12f; // PCF radius in blocks
-  int debugView = 0; // 0 final, 1 albedo, 2 normals, 3 AO, 4 sky light, 5 block light, 6 shadows; not persisted
+  int debugView = 0; // 0 final, 1 albedo, 2 normals, 3 AO, 4 sky light, 5 block light, 6 shadows,
+                     // 7 light only, 8 accumulated samples; not persisted
 
   PlayerTuning player{};
 

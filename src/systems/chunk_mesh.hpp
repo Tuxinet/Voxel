@@ -49,6 +49,7 @@ public:
   void draw(VkCommandBuffer commandBuffer) const { vkCmdDraw(commandBuffer, vertexCount, 1, 0, 0); }
   uint32_t getVertexCount() const { return vertexCount; }
   VkBuffer getBuffer() const { return buffer->getBuffer(); }
+  VkDeviceAddress deviceAddress() const { return buffer->deviceAddress(); } // ray tracing only
 
 private:
   std::unique_ptr<LveBuffer> buffer;

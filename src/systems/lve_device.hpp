@@ -53,6 +53,16 @@ class LveDevice {
   VmaAllocator allocator() { return allocator_; }
   // Acceleration structures + ray queries are enabled (the RT render paths can be used).
   bool rayTracingSupported() const { return rayTracingSupported_; }
+  // Acceleration structure entry points (loaded when ray tracing is supported).
+  struct RayTracingFunctions {
+    PFN_vkGetAccelerationStructureBuildSizesKHR getBuildSizes = nullptr;
+    PFN_vkCreateAccelerationStructureKHR create = nullptr;
+    PFN_vkDestroyAccelerationStructureKHR destroy = nullptr;
+    PFN_vkCmdBuildAccelerationStructuresKHR cmdBuild = nullptr;
+    PFN_vkGetAccelerationStructureDeviceAddressKHR getDeviceAddress = nullptr;
+  };
+  const RayTracingFunctions &rt() const { return rtFunctions_; }
+  VkDeviceSize scratchAlignment() const { return scratchAlignment_; }
   VkPhysicalDevice getPhysicalDevice() { return physicalDevice; }
 
   SwapChainSupportDetails getSwapChainSupport() { return querySwapChainSupport(physicalDevice); }
@@ -122,6 +132,8 @@ class LveDevice {
   VkQueue presentQueue_;
   VmaAllocator allocator_ = VK_NULL_HANDLE;
   bool rayTracingSupported_ = false;
+  RayTracingFunctions rtFunctions_{};
+  VkDeviceSize scratchAlignment_ = 256;
 
   const std::vector<const char *> validationLayers = {"VK_LAYER_KHRONOS_validation"};
   const std::vector<const char *> deviceExtensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};

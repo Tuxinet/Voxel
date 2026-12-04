@@ -221,6 +221,25 @@ void LveDevice::createLogicalDevice() {
     throw std::runtime_error("failed to create logical device!");
   }
 
+  if (rayTracingSupported_) {
+    auto load = [&](const char *name) { return vkGetDeviceProcAddr(device_, name); };
+    rtFunctions_.getBuildSizes = reinterpret_cast<PFN_vkGetAccelerationStructureBuildSizesKHR>(
+        load("vkGetAccelerationStructureBuildSizesKHR"));
+    rtFunctions_.create =
+        reinterpret_cast<PFN_vkCreateAccelerationStructureKHR>(load("vkCreateAccelerationStructureKHR"));
+    rtFunctions_.destroy =
+        reinterpret_cast<PFN_vkDestroyAccelerationStructureKHR>(load("vkDestroyAccelerationStructureKHR"));
+    rtFunctions_.cmdBuild =
+        reinterpret_cast<PFN_vkCmdBuildAccelerationStructuresKHR>(load("vkCmdBuildAccelerationStructuresKHR"));
+    rtFunctions_.getDeviceAddress = reinterpret_cast<PFN_vkGetAccelerationStructureDeviceAddressKHR>(
+        load("vkGetAccelerationStructureDeviceAddressKHR"));
+    VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+    VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &asProps};
+    vkGetPhysicalDeviceProperties2(physicalDevice, &props2);
+    scratchAlignment_ = asProps.minAccelerationStructureScratchOffsetAlignment;
+  }
+
   vkGetDeviceQueue(device_, indices.graphicsFamily, 0, &graphicsQueue_);
   vkGetDeviceQueue(device_, indices.presentFamily, 0, &presentQueue_);
 }

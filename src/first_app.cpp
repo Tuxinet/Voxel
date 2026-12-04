@@ -10,6 +10,7 @@
 #include "systems/deferred_renderer.hpp"
 #include "systems/lve_sky.hpp"
 #include "systems/shadow_maps.hpp"
+#include "systems/rt_scene.hpp"
 #include "systems/block_textures.hpp"
 #include <glm/geometric.hpp>
 #include <memory>
@@ -158,10 +159,21 @@ void FirstApp::run() {
   auto textureInfo = blockTextures->descriptorInfo();
   LveDescriptorWriter(*textureSetLayout, *globalPool).writeImage(0, &textureInfo).build(textureSet);
 
+  // Ray tracing scene (only if the GPU supports ray queries; otherwise everything is raster).
+  std::unique_ptr<RtScene> rtScene;
+  if (lveDevice.rayTracingSupported())
+    rtScene = std::make_unique<RtScene>(lveDevice, deletionQueue, textureInfo);
+  const VkDescriptorSetLayout rtLayout = rtScene ? rtScene->setLayout() : VK_NULL_HANDLE;
+
   ChunkRenderSystem chunkRenderSystem(lveDevice, globalSetLayout->getDescriptorSetLayout(),
-                                      textureSetLayout->getDescriptorSetLayout(), textureSet);
+                                      textureSetLayout->getDescriptorSetLayout(), textureSet, rtLayout);
   DeferredRenderer deferred(lveDevice, globalSetLayout->getDescriptorSetLayout(),
-                            chunkRenderSystem.getMaterialSetLayout(), lveRenderer.getSwapChainRenderPass());
+                            chunkRenderSystem.getMaterialSetLayout(), lveRenderer.getSwapChainRenderPass(), rtLayout);
+  // Accumulation bookkeeping for the RT paths (reference mode restarts when anything changes).
+  glm::mat4 lastRtView{0.f};
+  glm::vec3 lastRtSun{0.f};
+  int lastRtConfig = -1;
+  uint32_t accumulatedFrames = 0;
   glm::mat4 previousViewProjection{1.f};
 
   LveCamera camera{};
@@ -260,6 +272,10 @@ void FirstApp::run() {
     // Debug UI: stats in, settings edited in place, one-shot actions out.
     DebugStats stats{};
     stats.frameTimeMs = frameTime * 1000.f;
+    stats.rayTracingSupported = rtScene != nullptr;
+    stats.rtInstances = rtScene ? rtScene->instanceCount() : 0;
+    stats.rtPendingBuilds = rtScene ? rtScene->pendingBuilds() : 0;
+    stats.rtSamples = accumulatedFrames;
     stats.eye = camera.getPosition();
     stats.velocity = player.getVelocity();
     stats.chunk = {LveChunk::getChunkPositionX(stats.eye.x), LveChunk::getChunkPositionZ(stats.eye.z)};
@@ -410,8 +426,11 @@ void FirstApp::run() {
 
       // render: G-buffer -> lighting -> translucent -> post -> swapchain (tonemap + UI)
       deferred.resize(extent);
+      const int renderPath = rtScene ? settings.renderPath : 0;
+      if (rtScene)
+        rtScene->update(commandBuffer, frameIndex, frameInfo.chunks); // kept current in every path
       shadowMaps.beginFrame(commandBuffer);
-      for (int c = 0; c < ShadowMaps::CASCADES && settings.shadows; c++) {
+      for (int c = 0; c < ShadowMaps::CASCADES && settings.shadows && renderPath == 0; c++) {
         shadowMaps.beginCascade(commandBuffer, c);
         chunkRenderSystem.renderShadowCasters(frameInfo, shadowMaps.cascadeMatrix(c));
         shadowMaps.endCascade(commandBuffer);
@@ -420,9 +439,41 @@ void FirstApp::run() {
       deferred.beginGBuffer(commandBuffer);
       chunkRenderSystem.renderChunks(frameInfo);
       deferred.endGBuffer(commandBuffer);
-      deferred.lighting(commandBuffer, frameInfo.globaleDescriptorSet, chunkRenderSystem.getMaterialSet());
+      VkDescriptorSet rtSet = VK_NULL_HANDLE;
+      if (renderPath == 0) {
+        deferred.lighting(commandBuffer, frameInfo.globaleDescriptorSet, chunkRenderSystem.getMaterialSet());
+      } else {
+        rtSet = rtScene->set(frameIndex);
+        const bool reference = renderPath == 2 && settings.referenceMode;
+        const int config = renderPath * 1000 + settings.pathBounces * 100 + settings.pathSamples * 2 +
+                           (reference ? 1 : 0) + settings.debugView * 100000;
+        const glm::mat4 view = camera.getView();
+        bool reset = config != lastRtConfig;
+        if (reference) {
+          float viewChange = 0.f;
+          for (int col = 0; col < 4; col++)
+            viewChange += glm::length(view[col] - lastRtView[col]);
+          reset |= viewChange > 1e-5f || glm::dot(sky.sunDirection, lastRtSun) < 0.999999f ||
+                   rtScene->changedLastUpdate();
+        }
+        lastRtView = view;
+        lastRtSun = sky.sunDirection;
+        lastRtConfig = config;
+        accumulatedFrames = reset ? 1 : accumulatedFrames + 1;
+
+        DeferredRenderer::RtSettings rt;
+        rt.mode = renderPath == 2 ? 1 : 0;
+        rt.bounces = settings.pathBounces;
+        rt.samples = settings.pathSamples;
+        rt.alphaMin = reference ? 0.f : (renderPath == 2 ? 0.08f : 0.1f);
+        rt.reset = reset;
+        rt.denoise = settings.rtDenoise && !reference;
+        rt.sunCone = glm::radians(settings.sunAngle);
+        deferred.rayTracedLighting(commandBuffer, frameInfo.globaleDescriptorSet, chunkRenderSystem.getMaterialSet(),
+                                   rtSet, rt);
+      }
       deferred.beginForward(commandBuffer);
-      chunkRenderSystem.renderTranslucent(frameInfo); // back to front, blended
+      chunkRenderSystem.renderTranslucent(frameInfo, rtSet); // back to front, blended
       deferred.endForward(commandBuffer);
       deferred.postProcess(commandBuffer, frameInfo.globaleDescriptorSet, frameTime);
 

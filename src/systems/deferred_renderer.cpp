@@ -40,16 +40,36 @@ struct CompositePush {
 } // namespace
 
 DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout globalSetLayout,
-                                   VkDescriptorSetLayout materialSetLayout, VkRenderPass swapChainRenderPass)
-    : lveDevice{device} {
+                                   VkDescriptorSetLayout materialSetLayout, VkRenderPass swapChainRenderPass,
+                                   VkDescriptorSetLayout rtSceneSetLayout)
+    : lveDevice{device}, rtEnabled{rtSceneSetLayout != VK_NULL_HANDLE} {
   createSamplers();
   pool = LveDescriptorPool::Builder(device)
              .setMaxSets(32)
              .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64)
-             .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 32)
+             .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 64)
              .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8)
              .build();
   createPasses(globalSetLayout, materialSetLayout, swapChainRenderPass);
+
+  if (rtEnabled) {
+    auto builder = LveDescriptorSetLayout::Builder(device);
+    for (uint32_t b = 0; b < 4; b++)
+      builder.addBinding(b, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT);
+    for (uint32_t b = 4; b < 12; b++)
+      builder.addBinding(b, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT);
+    rtTrace.setLayout = builder.build();
+    const VkDescriptorSetLayout passLayout = rtTrace.setLayout->getDescriptorSetLayout();
+    for (auto [pass, shader] : {std::pair{&rtTrace, "shaders/rt_trace.comp.spv"},
+                                {&rtTemporal, "shaders/rt_temporal.comp.spv"},
+                                {&rtAtrous, "shaders/rt_atrous.comp.spv"},
+                                {&rtResolve, "shaders/rt_resolve.comp.spv"}}) {
+      pass->layout = makeLayout({globalSetLayout, passLayout, materialSetLayout, rtSceneSetLayout}, 32);
+      pass->pipeline = std::make_unique<LveComputePipeline>(lveDevice, shader, pass->layout);
+    }
+    for (auto &set : rtSets)
+      pool->allocateDescriptor(passLayout, set);
+  }
 
   exposureBuffer = std::make_unique<LveBuffer>(device, sizeof(float), 4,
                                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -58,7 +78,8 @@ DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout glob
 
 DeferredRenderer::~DeferredRenderer() {
   VkDevice dev = lveDevice.device();
-  for (Pass *pass : {&lightingPass, &exposurePass, &bloomDownPass, &bloomUpPass}) {
+  for (Pass *pass : {&lightingPass, &exposurePass, &bloomDownPass, &bloomUpPass, &rtTrace, &rtTemporal, &rtAtrous,
+                     &rtResolve}) {
     pass->pipeline.reset();
     vkDestroyPipelineLayout(dev, pass->layout, nullptr);
   }
@@ -185,6 +206,24 @@ void DeferredRenderer::createTargets() {
   depthDesc.aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
   depth = std::make_unique<LveImage>(lveDevice, depthDesc);
 
+  if (rtEnabled) {
+    auto storageTarget = [&](VkFormat format) {
+      LveImage::Desc desc;
+      desc.extent = size;
+      desc.format = format;
+      desc.usage = VK_IMAGE_USAGE_STORAGE_BIT;
+      return std::make_unique<LveImage>(lveDevice, desc);
+    };
+    rawLight = storageTarget(HDR_FORMAT);
+    filterA = storageTarget(HDR_FORMAT);
+    filterB = storageTarget(HDR_FORMAT);
+    for (int i = 0; i < 2; i++) {
+      history[i] = storageTarget(HDR_FORMAT);
+      geometry[i] = storageTarget(VK_FORMAT_R32G32B32A32_SFLOAT);
+    }
+    rtHistoryValid = false;
+  }
+
   bloom.clear();
   VkExtent2D level = size;
   for (int i = 0; i < BLOOM_LEVELS; i++) {
@@ -233,6 +272,28 @@ void DeferredRenderer::writeDescriptors() {
           .writeImage(1, &dst)
           .overwrite(bloomUpSets[i]);
     }
+  }
+  for (int parity = 0; rtEnabled && parity < 2; parity++) {
+    auto a = sampled(nearestSampler, *albedo, READ), l = sampled(nearestSampler, *light, READ),
+         n = sampled(nearestSampler, *normal, READ),
+         d = sampled(nearestSampler, *depth, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
+    auto out = storage(*hdr), raw = storage(*rawLight), prev = storage(*history[1 - parity]),
+         cur = storage(*history[parity]), gPrev = storage(*geometry[1 - parity]), gCur = storage(*geometry[parity]),
+         fa = storage(*filterA), fb = storage(*filterB);
+    LveDescriptorWriter(*rtTrace.setLayout, *pool)
+        .writeImage(0, &a)
+        .writeImage(1, &l)
+        .writeImage(2, &n)
+        .writeImage(3, &d)
+        .writeImage(4, &out)
+        .writeImage(5, &raw)
+        .writeImage(6, &prev)
+        .writeImage(7, &cur)
+        .writeImage(8, &gPrev)
+        .writeImage(9, &gCur)
+        .writeImage(10, &fa)
+        .writeImage(11, &fb)
+        .overwrite(rtSets[parity]);
   }
   {
     auto h = sampled(linearSampler, *hdr, VK_IMAGE_LAYOUT_GENERAL);
@@ -299,6 +360,49 @@ void DeferredRenderer::lighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, 
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lightingPass.layout, 0, 3, sets, 0, nullptr);
   vkCmdDispatch(cmd, groups(size.width, 8), groups(size.height, 8), 1);
   fullBarrier(cmd);
+}
+
+namespace {
+struct RtPush {
+  int mode, bounces, samples, iteration;
+  float alphaMin;
+  int reset, source;
+  float sunCone;
+};
+} // namespace
+
+void DeferredRenderer::rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, VkDescriptorSet materialSet,
+                                         VkDescriptorSet rtSceneSet, const RtSettings &rt) {
+  hdr->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+  if (!rtHistoryValid) { // fresh targets: history images enter GENERAL once and are then kept
+    for (LveImage *image : {rawLight.get(), filterA.get(), filterB.get(), history[0].get(), history[1].get(),
+                            geometry[0].get(), geometry[1].get()})
+      image->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+  }
+  rtParity = 1 - rtParity;
+  RtPush push{rt.mode, rt.bounces, rt.samples, 0, rt.alphaMin, (rt.reset || !rtHistoryValid) ? 1 : 0, 0, rt.sunCone};
+  rtHistoryValid = true;
+
+  VkDescriptorSet sets[] = {globalSet, rtSets[rtParity], materialSet, rtSceneSet};
+  auto run = [&](Pass &pass) {
+    pass.pipeline->bind(cmd);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.layout, 0, 4, sets, 0, nullptr);
+    vkCmdPushConstants(cmd, pass.layout, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push),
+                       &push);
+    vkCmdDispatch(cmd, groups(size.width, 8), groups(size.height, 8), 1);
+    fullBarrier(cmd);
+  };
+  run(rtTrace);
+  run(rtTemporal);
+  constexpr int ATROUS_ITERATIONS = 4; // even: the result ends in filterB
+  if (rt.denoise) {
+    for (int i = 0; i < ATROUS_ITERATIONS; i++) {
+      push.iteration = i;
+      run(rtAtrous);
+    }
+    push.source = 1;
+  }
+  run(rtResolve);
 }
 
 void DeferredRenderer::beginForward(VkCommandBuffer cmd) {

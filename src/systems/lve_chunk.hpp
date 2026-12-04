@@ -25,6 +25,8 @@
 
 namespace lve {
 
+struct ChunkBlas; // rt_scene.hpp
+
 // Translucent layer geometry: indexed quads (4 vertices each) whose draw order is re-sorted
 // back to front as the camera moves. Immutable once published; a remesh replaces it.
 struct TranslucentGeometry {
@@ -66,7 +68,14 @@ public:
       deletionQueue.retire(std::move(model));
     deletionQueue.retire(std::const_pointer_cast<TranslucentGeometry>(std::move(m_translucent.geometry)));
     deletionQueue.retire(std::move(m_translucent.indices));
+    deletionQueue.retire(std::static_pointer_cast<void>(std::move(rtBlas)));
   }
+
+  // Ray tracing (RtScene, main thread only): this chunk's BLAS and the model generation it was
+  // built from. modelGeneration changes whenever new models are published.
+  std::shared_ptr<ChunkBlas> rtBlas;
+  uint64_t rtBlasGeneration = 0;
+  uint64_t modelGeneration = 1;
 
   // Set by LveWorld when the chunk is unloaded; queued jobs for it become no-ops.
   std::atomic<bool> unloaded{false};
@@ -169,6 +178,7 @@ private:
     deletionQueue.retire(std::const_pointer_cast<TranslucentGeometry>(std::move(m_translucent.geometry)));
     deletionQueue.retire(std::move(m_translucent.indices));
     m_translucent = std::move(translucent);
+    modelGeneration++; // main thread (onReady)
   }
 
   id_t id;

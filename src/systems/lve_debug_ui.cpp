@@ -330,11 +330,33 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
     ImGui::SliderFloat("Bloom", &settings.bloomStrength, 0.f, 0.5f, "%.3f");
     ImGui::SliderFloat("Block light", &settings.blockLightIntensity, 0.f, 10.f, "%.2f");
     ImGui::SliderFloat("Emissive", &settings.emissiveIntensity, 0.f, 20.f, "%.2f");
-    ImGui::Checkbox("Shadows", &settings.shadows);
+    const char *paths[] = {"Raster", "Ray traced (hybrid)", "Path traced"};
+    if (!stats.rayTracingSupported) {
+      ImGui::BeginDisabled();
+      int raster = 0;
+      ImGui::Combo("Render path", &raster, paths, IM_ARRAYSIZE(paths));
+      ImGui::EndDisabled();
+      ImGui::TextDisabled("Ray tracing isn't available on this GPU/driver");
+    } else {
+      ImGui::Combo("Render path", &settings.renderPath, paths, IM_ARRAYSIZE(paths));
+      if (settings.renderPath == 2) {
+        ImGui::Checkbox("Reference (accumulate while still)", &settings.referenceMode);
+        ImGui::SliderInt("Bounces", &settings.pathBounces, 1, 12);
+        ImGui::SliderInt("Samples / pixel", &settings.pathSamples, 1, 16);
+      }
+      if (settings.renderPath != 0) {
+        ImGui::Checkbox("Denoiser", &settings.rtDenoise);
+        ImGui::SliderFloat("Sun size", &settings.sunAngle, 0.f, 5.f, "%.2f deg");
+        ImGui::Text("RT: %u instances, %zu BLAS builds pending, %u samples", stats.rtInstances, stats.rtPendingBuilds,
+                    stats.rtSamples);
+      }
+    }
+    ImGui::Checkbox("Shadow maps (raster)", &settings.shadows);
     ImGui::SliderFloat("Shadow distance", &settings.shadowDistance, 32.f, 1024.f, "%.0f blocks",
                        ImGuiSliderFlags_Logarithmic);
     ImGui::SliderFloat("Shadow softness", &settings.shadowSoftness, 0.f, 1.f, "%.2f blocks");
-    const char *views[] = {"Final", "Albedo", "Normals", "Ambient occlusion", "Sky light", "Block light", "Shadows"};
+    const char *views[] = {"Final",     "Albedo",      "Normals",    "Ambient occlusion",  "Sky light",
+                           "Block light", "Shadows", "Light only (RT)", "Samples (RT)"};
     ImGui::Combo("Debug view", &settings.debugView, views, IM_ARRAYSIZE(views));
     if (ImGui::Button("Reset rendering settings")) {
       const Settings defaults{};

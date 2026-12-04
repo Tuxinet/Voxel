@@ -26,11 +26,36 @@ struct SimplePushConstantData {
 };
 
 ChunkRenderSystem::ChunkRenderSystem(LveDevice &device, VkDescriptorSetLayout globalSetLayout,
-                                     VkDescriptorSetLayout textureSetLayout, VkDescriptorSet textureSet)
+                                     VkDescriptorSetLayout textureSetLayout, VkDescriptorSet textureSet,
+                                     VkDescriptorSetLayout rtSceneSetLayout)
     : lveDevice{device}, textureSet{textureSet}, pool(6) {
   createMaterials();
   createPipelineLayout(globalSetLayout, textureSetLayout);
   createPipelines();
+  if (rtSceneSetLayout != VK_NULL_HANDLE) {
+    VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                              sizeof(SimplePushConstantData)};
+    VkDescriptorSetLayout layouts[] = {globalSetLayout, textureSetLayout, materialSetLayout->getDescriptorSetLayout(),
+                                       rtSceneSetLayout};
+    VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    info.setLayoutCount = 4;
+    info.pSetLayouts = layouts;
+    info.pushConstantRangeCount = 1;
+    info.pPushConstantRanges = &range;
+    if (vkCreatePipelineLayout(device.device(), &info, nullptr, &rtPipelineLayout) != VK_SUCCESS)
+      throw std::runtime_error("failed to create pipeline layout!");
+    PipelineConfigInfo config{};
+    LvePipeline::defaultPipelineConfigInfo(config);
+    LvePipeline::enableAlphaBlending(config);
+    config.depthStencilInfo.depthWriteEnable = VK_FALSE;
+    config.colorFormats = {DeferredRenderer::HDR_FORMAT};
+    config.depthFormat = DeferredRenderer::DEPTH_FORMAT;
+    config.pipelineLayout = rtPipelineLayout;
+    config.bindingDescriptions = ChunkVertex::bindingDescriptions();
+    config.attributeDescriptions = ChunkVertex::attributeDescriptions();
+    translucentRtPipeline = std::make_unique<LvePipeline>(device, "shaders/chunk.vert.spv",
+                                                          "shaders/chunk_translucent_rt.frag.spv", config);
+  }
 }
 
 namespace {
@@ -69,6 +94,8 @@ void ChunkRenderSystem::createMaterials() {
 
 ChunkRenderSystem::~ChunkRenderSystem() {
   stopMeshing();
+  translucentRtPipeline.reset();
+  vkDestroyPipelineLayout(lveDevice.device(), rtPipelineLayout, nullptr);
   vkDestroyPipelineLayout(lveDevice.device(), pipelineLayout, nullptr);
 }
 
@@ -277,7 +304,7 @@ void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo) {
       drawLayer(frameInfo, *chunk, RenderLayer::Cutout);
 }
 
-void ChunkRenderSystem::renderTranslucent(FrameInfo &frameInfo) {
+void ChunkRenderSystem::renderTranslucent(FrameInfo &frameInfo, VkDescriptorSet rtSceneSet) {
   // Chunks are drawn back to front by distance to their centre column; within a chunk the
   // quads are drawn in the order of its (asynchronously) sorted index buffer.
   const glm::vec3 camera = frameInfo.camera.getPosition();
@@ -295,8 +322,15 @@ void ChunkRenderSystem::renderTranslucent(FrameInfo &frameInfo) {
   }
   std::sort(sorted.begin(), sorted.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
 
-  translucentPipeline->bind(frameInfo.commandBuffer);
-  bindDescriptorSets(frameInfo);
+  if (rtSceneSet != VK_NULL_HANDLE && translucentRtPipeline) {
+    translucentRtPipeline->bind(frameInfo.commandBuffer);
+    VkDescriptorSet sets[] = {frameInfo.globaleDescriptorSet, textureSet, materialSet, rtSceneSet};
+    vkCmdBindDescriptorSets(frameInfo.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, rtPipelineLayout, 0, 4, sets, 0,
+                            nullptr);
+  } else {
+    translucentPipeline->bind(frameInfo.commandBuffer);
+    bindDescriptorSets(frameInfo);
+  }
   for (auto &[distance, chunk] : sorted) {
     drawTranslucent(frameInfo, *chunk);
   }

@@ -23,8 +23,9 @@ public:
   // textureSet (set 1) holds the block texture array; its layout is textureSetLayout.
   // Opaque layers render into the G-buffer, the translucent layer into the HDR target (dynamic
   // rendering; formats from DeferredRenderer).
+  // rtSceneSetLayout (optional): RtScene's set, for the ray-traced translucent variant.
   ChunkRenderSystem(LveDevice &device, VkDescriptorSetLayout globalSetLayout, VkDescriptorSetLayout textureSetLayout,
-                    VkDescriptorSet textureSet);
+                    VkDescriptorSet textureSet, VkDescriptorSetLayout rtSceneSetLayout = VK_NULL_HANDLE);
   ~ChunkRenderSystem();
 
   ChunkRenderSystem(const ChunkRenderSystem &) = delete;
@@ -34,7 +35,8 @@ public:
   void renderChunks(FrameInfo &frameInfo);
   // Translucent layer (water). Call after all opaque geometry: blended, no depth writes,
   // chunks drawn back to front.
-  void renderTranslucent(FrameInfo &frameInfo);
+  // With rtSceneSet, water reflections and shadows are ray traced.
+  void renderTranslucent(FrameInfo &frameInfo, VkDescriptorSet rtSceneSet = VK_NULL_HANDLE);
   // Opaque layers into the current shadow cascade, culled to its light-space box.
   void renderShadowCasters(FrameInfo &frameInfo, const glm::mat4 &lightViewProjection);
 
@@ -67,6 +69,8 @@ private:
   std::unique_ptr<LvePipeline> solidPipeline;
   std::unique_ptr<LvePipeline> cutoutPipeline;
   std::unique_ptr<LvePipeline> translucentPipeline;
+  std::unique_ptr<LvePipeline> translucentRtPipeline;
+  VkPipelineLayout rtPipelineLayout = VK_NULL_HANDLE;
   std::unique_ptr<LvePipeline> shadowSolidPipeline;
   std::unique_ptr<LvePipeline> shadowCutoutPipeline;
   VkPipelineLayout pipelineLayout;
