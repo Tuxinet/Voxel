@@ -2,6 +2,7 @@
 
 // std
 #include <algorithm>
+#include <array>
 
 namespace lve {
 
@@ -12,15 +13,33 @@ constexpr int OFFSETS[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0,
 void LightVolume::compute() {
   std::vector<uint32_t> queue;
   queue.reserve(1 << 16);
-  auto opacityAt = [&](size_t i) { return blockProperties(blocks[i]).lightOpacity; };
+  // Per-block lookup tables (the property structs are big; this loop touches ~1M cells).
+  static const auto tables = [] {
+    struct Tables {
+      std::array<uint8_t, 256> opacity{};
+      std::array<uint16_t, 256> emission{};
+    } t;
+    for (size_t s = 0; s < static_cast<size_t>(BlockState::BLOCK_STATE_COUNT); s++) {
+      const BlockProperties &p = blockProperties(static_cast<BlockState>(s));
+      t.opacity[s] = p.lightOpacity;
+      t.emission[s] = static_cast<uint16_t>(p.lightEmission.r | (p.lightEmission.g << 4) | (p.lightEmission.b << 8));
+    }
+    return t;
+  }();
+  auto opacityAt = [&](size_t i) { return tables.opacity[static_cast<uint8_t>(blocks[i])]; };
 
-  // --- Sky light: straight down from the top until something blocks it.
+  // --- Sky light: straight down from the top until something blocks it. Above the first cell
+  // (over all columns) that isn't plain full sky, nothing can change, so the spread below
+  // only scans from there.
+  int firstDimmed = HEIGHT;
   for (int lx = 0; lx < SIZE; lx++) {
     for (int lz = 0; lz < SIZE; lz++) {
       int level = 15;
       for (int y = 0; y < HEIGHT && level > 0; y++) {
         const size_t i = index(lx, y, lz);
         const uint8_t opacity = opacityAt(i);
+        if (opacity >= 15 || (opacity > 0 && y < firstDimmed))
+          firstDimmed = std::min(firstDimmed, y);
         if (opacity >= 15)
           break;
         level = std::max(0, level - opacity); // clear blocks keep full sky light going down
@@ -28,11 +47,12 @@ void LightVolume::compute() {
       }
     }
   }
+  const int seedStart = std::max(firstDimmed - 1, 0);
   // Seed the spread from sky-lit cells next to a darker see-through cell (cave mouths, overhangs,
   // under trees): everything else is already at its final level.
   for (int lx = 0; lx < SIZE; lx++)
     for (int lz = 0; lz < SIZE; lz++)
-      for (int y = 0; y < HEIGHT; y++) {
+      for (int y = seedStart; y < HEIGHT; y++) {
         const size_t i = index(lx, y, lz);
         if (sky[i] <= 1)
           continue;
@@ -71,9 +91,8 @@ void LightVolume::compute() {
   // --- Block light (RGB): spread from emitters.
   queue.clear();
   for (size_t i = 0; i < blocks.size(); i++) {
-    const glm::u8vec3 e = blockProperties(blocks[i]).lightEmission;
-    if (e.r | e.g | e.b) {
-      block[i] = static_cast<uint16_t>(e.r | (e.g << 4) | (e.b << 8));
+    if (const uint16_t e = tables.emission[static_cast<uint8_t>(blocks[i])]) {
+      block[i] = e;
       queue.push_back(static_cast<uint32_t>(i));
     }
   }

@@ -73,6 +73,8 @@ src/systems/                 Everything else (engine + game, flat)
   chunk_render_system   Draws chunks; also kicks off meshing jobs (!)
   deferred_renderer     G-buffer/HDR targets, lighting/exposure/bloom compute, composite
   lve_sky.hpp           Day/night: sun/moon/sky colours for a time of day (CPU)
+  shadow_maps           Cascaded shadow maps (raster path)
+  rt_scene              Ray tracing scene: per-chunk BLAS, per-frame TLAS, hit-shading data
   simple_render_system, point_light_system  Tutorial leftovers, no longer used
   lve_frame_info.hpp    GlobalUbo (must match shader UBO layout) + FrameInfo
 shaders/                     chunk.vert + chunk_gbuffer/chunk_translucent.frag, lighting/exposure/
@@ -263,6 +265,52 @@ near via a sorted index buffer:
 - Test poses depend on the seed: get coordinates from `WorldPreview` (it prints a camera y per
   biome).
 
+## Rendering
+
+Three render paths (F1 → Rendering, `Settings::renderPath`, env
+`VOXEL_RENDER_PATH=raster|hybrid|pathtraced|reference`). All share the G-buffer, translucent
+forward pass and post-processing (see "How a frame works"); they differ in how the G-buffer is lit.
+Default is hybrid; without ray-query support (or `VOXEL_DISABLE_RT=1`) the path is forced to raster.
+Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, path traced
+(1 spp, 4 bounces) ~100.
+
+- **Raster** (`lighting.comp`): `shadeDiffuse` (`lighting.glsl`) = albedo × (sky ambient ×
+  voxel sky light × AO + sun/moon × shadow + voxel block light) + emission. Shadow = cascaded
+  shadow maps (`ShadowMaps`: 4 × 2048² cascades over `shadowDistance`, bounding-sphere fit +
+  texel snapping against shimmer, depth clamp + slope bias, rotated 12-tap Poisson PCF with a
+  world-space radius, normal-offset lookup), fading to `skyShadowApprox` (sky light⁸) beyond.
+  Casters: `ChunkRenderSystem::renderShadowCasters` (solid depth-only, cutout alpha-tested).
+- **Ray tracing scene** (`RtScene`): one BLAS per chunk, geometry 0/1 = Solid (opaque) / Cutout
+  (non-opaque; alpha test in the ray-query candidate loop, `rt_common.glsl::candidateOpaque`),
+  built straight from the chunk vertex buffers (half-float xyz; `ChunkMesh` buffers get device
+  address + AS-input usage when RT is supported). Built in the frame command buffer right after
+  the upload copies, nearest first, ≤ 48 BLAS / 6M vertices per frame, whenever a chunk's
+  `modelGeneration` changes; old BLAS + scratch via the deletion queue. TLAS of all render-radius
+  chunks rebuilt every frame (one per frame in flight, sized for `MAX_INSTANCES`). Water and ice
+  are not in it. Shaders read hit vertices via `GL_EXT_buffer_reference` (instance custom index →
+  `instanceGeometry[]` addresses; 5 words per `ChunkVertex`). Set 3 in RT pipelines. Kept
+  current in every path, so switching is instant.
+- **Hybrid** (`rt_trace.comp` mode 0): per pixel one cone-sampled sun/moon shadow ray (`sunAngle`)
+  + one cosine diffuse ray (miss → sky; hit → albedo × (its own shadow-ray sun + voxel sky
+  ambient + voxel block light), emitters excluded since the voxel block light already has them)
+  + voxel block light. Output is demodulated light (no albedo).
+- **Path traced** (mode 1): `pathBounces` bounces, `pathSamples` per pixel, next-event estimation
+  to the sun/moon, emissive surfaces light the scene, Russian roulette after 2 bounces, luminance
+  clamp against fireflies. No voxel light at all. **Reference**: same, never forgets history while
+  the view, sun, settings and BLASes stay unchanged (`accumulatedFrames` in the UI).
+- RT denoising (`DeferredRenderer::rayTracedLighting`): `rt_temporal.comp` reprojects through
+  `previousViewProjection` (the world is static), rejects on view depth / normal mismatch, blends
+  with `max(1/n, alphaMin)` (0.1 hybrid, 0.08 path traced, 0 reference) → `rt_atrous.comp`
+  4 iterations (5×5 B3, steps 1–8, depth/normal/luminance stops, weaker as samples accumulate;
+  off in reference) → `rt_resolve.comp`: albedo × light + emission, fog, sky, debug views.
+  History images live in GENERAL and ping-pong by frame parity (two descriptor sets).
+- Water in RT paths: `chunk_translucent_rt.frag` (same body, `#define RT_REFLECTIONS`) traces a
+  mirror reflection ray and a sun shadow ray.
+- Debug views (F1): albedo, normals, AO, sky light, block light, shadows (raster), light only and
+  accumulated samples (RT).
+- Exposure: `exposure.comp` adapts to a centre-weighted log average clamped to [0.045, 3] so nights
+  and caves stay dark; key 0.11, plus `exposureCompensation` EV.
+
 ## Fog, sky, day/night
 
 - Day/night: `Settings::timeOfDay` (hours; advances by `dayLengthMinutes`, `timePaused`; not
@@ -271,8 +319,7 @@ near via a sorted index buffer:
   Uploaded in `GlobalUbo`; `sky.glsl::skyRadiance(dir)` draws the sky (+ sun/moon discs, stars).
   `VOXEL_TIME=<hours>` starts at that time, paused (screenshots).
 - HDR units: noon sun ~3.2, night moon ~0.05; emissive = albedo × `emission` ×
-  `Settings::emissiveIntensity`; block light × `blockLightIntensity`. Until shadow maps exist,
-  `skyShadowApprox` (sky light^8) gates direct sun.
+  `Settings::emissiveIntensity`; block light × `blockLightIntensity`.
 - `FirstApp` (`fogFor`) picks fog each frame: above water, linear distance fog towards the sky
   radiance in that direction, ending one chunk before the render-distance edge (hides chunk
   pop-in). Underwater (camera in water and below the lowered surface), exponential fog
@@ -337,11 +384,12 @@ near via a sorted index buffer:
 - **Voxel light** (`voxel_light.*`, run by each mesh job): Minecraft-style BFS over the chunk ±15
   blocks (`LightVolume`, filled from the 3×3 chunks' `ChunkData` + edits): sky light (15 straight
   down until blocked, then −1 per block sideways) and RGB block light from `lightEmission`.
-  `lightOpacity` per block (15 opaque, 1 leaves/ice/cutout, 2 water, 0 air/plants/glass). The mesher
+  `lightOpacity` per block (15 opaque, 1 leaves/ice/cutout, 2 water, 0 air/plants/glass);
+  the seeding scan starts just above the highest dimmed cell (above it everything is 15). The mesher
   stores smooth per-corner light (average of the open cells around the corner) and voxel AO
   (3-neighbour rule; quads split along the brighter diagonal). Chunks know their 8 neighbours
   (`LveChunk::setNeighbour`, linked by `LveWorld`; one extra ring of chunks is created without
-  being drawn); edits remesh every chunk within 16 blocks. Costs ~5 ms of the ~15 ms mesh time.
+  being drawn); edits remesh every chunk within 16 blocks. Mesh time ~10 ms/chunk with light.
 - **Emissive blocks**: `emission` (shading: multiple of albedo added on top) + `lightEmission`
   (voxel light colour). Lava, GLOW_CRYSTAL (cave clusters, one candidate per 9×10×9 cell, radius ≤ 2)
   and GLOW_MUSHROOM (cave floors ≥ 8 below ground, mushroom fields).
