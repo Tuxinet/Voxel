@@ -16,7 +16,18 @@ if (CMAKE_GENERATOR STREQUAL "MinGW Makefiles")
 endif()
  
 project(${NAME} VERSION 0.23.0)
- 
+
+# Default to an optimized build with debug info. An unoptimized build makes chunk
+# meshing ~25x slower, which makes the world effectively unusable.
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
+
+# RelWithDebInfo is our day-to-day dev build: keep asserts and Vulkan validation
+# layers (both keyed off NDEBUG) enabled. Use Release to turn them off.
+string(REPLACE "-DNDEBUG" "" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+
 # 1. Set VULKAN_SDK_PATH in .env.cmake to target specific vulkan version
 if (DEFINED VULKAN_SDK_PATH)
   set(Vulkan_INCLUDE_DIRS "${VULKAN_SDK_PATH}/Include") # 1.1 Make sure this include path is correct
@@ -65,7 +76,7 @@ endif()
 # If FASTNOISE_PATH not specified in .env.cmake, try fetching from git repo
 if (NOT FASTNOISELITE_PATH)
   message(STATUS "FASTNOISELITE_PATH not specified in .env.cmake, using external/FastNoiseLite")
-  set(LIBNOISE_PATH external/FastNoiseLite)
+  set(FASTNOISELITE_PATH external/FastNoiseLite)
 endif()
  
 file(GLOB_RECURSE SOURCES ${PROJECT_SOURCE_DIR}/src/*.cpp)
