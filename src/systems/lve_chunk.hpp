@@ -43,7 +43,11 @@ public:
 
   // Builds one mesh per render layer. Runs on meshing worker threads.
   void generateMeshes();
+  // World x/z, chunk-local y (0 = top of world). Caches column heights in noiseValues, so
+  // only the chunk's own meshing job may call it.
   BlockInfo getBlock(int32_t x, int32_t y, int32_t z);
+  // Same result without touching the cache: safe from any thread (e.g. main-thread queries).
+  BlockState sampleBlock(int32_t x, int32_t y, int32_t z) const;
 
   static std::pair<uint32_t, uint32_t> getChunkPosition(float x, float z) {
     int chunk_x = static_cast<int>(std::floor(static_cast<double>(x) / CHUNK_SIZE_X));
@@ -52,9 +56,9 @@ public:
     return std::make_pair(chunk_x, chunk_z);
   }
 
-  static uint32_t getChunkPositionX(float x) { return static_cast<int>(std::floor(static_cast<double>(x) / CHUNK_SIZE_X)); }
+  static int32_t getChunkPositionX(float x) { return static_cast<int32_t>(std::floor(static_cast<double>(x) / CHUNK_SIZE_X)); }
 
-  static uint32_t getChunkPositionZ(float z) { return static_cast<int>(std::floor(static_cast<double>(z) / CHUNK_SIZE_Z)); }
+  static int32_t getChunkPositionZ(float z) { return static_cast<int32_t>(std::floor(static_cast<double>(z) / CHUNK_SIZE_Z)); }
 
   id_t getId() { return id; }
 
@@ -90,6 +94,9 @@ private:
 
     //noise3D.SetNoiseType(FastNoiseLite::)
   };
+
+  int heightAt(int32_t x, int32_t z) const; // terrain height (pure; noise is const)
+  static BlockState blockFromHeight(int y, int height); // y measured upward
 
   void setModels(LayerModels models) {
     std::lock_guard<std::mutex> lock(m_modelMutex);

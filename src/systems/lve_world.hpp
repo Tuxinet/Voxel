@@ -13,7 +13,9 @@ class LveWorld {
 public:
   LveWorld(LveDevice &device) : lveDevice{device} {};
 
-  BlockInfo getBlock(int32_t x, int32_t y, int32_t z);
+  // Main thread only (may create chunks). x/z world, y chunk-local (0 = top of world).
+  BlockState getBlock(int32_t x, int32_t y, int32_t z);
+  BlockState blockAtPosition(glm::vec3 position);
   std::vector<std::shared_ptr<LveChunk>> getChunksAroundPosition(int32_t x, int32_t z, int32_t radius);
 
 private:

@@ -24,6 +24,7 @@
 // std
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
@@ -31,6 +32,39 @@
 #include <stdexcept>
 
 namespace lve {
+
+namespace {
+constexpr int32_t RENDER_DISTANCE_CHUNKS = 15;
+
+// Colours are linear (the swapchain is sRGB).
+constexpr glm::vec3 SKY_COLOR{0.2f, 0.4f, 0.9f};
+constexpr glm::vec3 UNDERWATER_COLOR{0.01f, 0.05f, 0.18f};
+
+struct Fog {
+  glm::vec3 color;
+  float start;
+  float end;
+};
+
+// Underwater if the camera is in a water block and, in the topmost water block, below the
+// (lowered) surface. -Y is up, so "below" means larger y.
+bool isUnderwater(LveWorld &world, glm::vec3 position) {
+  if (world.blockAtPosition(position) != BlockState::WATER)
+    return false;
+  if (world.blockAtPosition(position + glm::vec3{0.f, -1.f, 0.f}) == BlockState::WATER)
+    return true;
+  const float surfaceY = std::round(position.y) - 0.5f + blockProperties(BlockState::WATER).surfaceDrop;
+  return position.y > surfaceY;
+}
+
+Fog fogFor(LveWorld &world, glm::vec3 cameraPosition) {
+  if (isUnderwater(world, cameraPosition))
+    return {UNDERWATER_COLOR, 2.f, 28.f};
+  // Fade out before the edge of the loaded area so chunks don't pop in visibly.
+  const float edge = static_cast<float>(RENDER_DISTANCE_CHUNKS * CHUNK_SIZE_X) - CHUNK_SIZE_X;
+  return {SKY_COLOR, edge * 0.55f, edge};
+}
+} // namespace
 
 FirstApp::FirstApp() {
   globalPool = LveDescriptorPool::Builder(lveDevice)
@@ -117,6 +151,9 @@ void FirstApp::run() {
     // camera.setOrthographicProjection(-aspect, aspect, -1, 1, -1, 1);
     camera.setPerspectiveProjection(glm::radians(50.f), aspect, 0.1f, 10000.f);
 
+    const Fog fog = fogFor(world, camera.getPosition());
+    lveRenderer.setClearColor(fog.color);
+
     if (auto commandBuffer = lveRenderer.beginFrame()) {
       int frameIndex = lveRenderer.getFrameIndex();
       FrameInfo frameInfo{frameIndex,
@@ -126,7 +163,8 @@ void FirstApp::run() {
                           globalDescriptorSets[frameIndex],
                           gameObjects,
                           world.getChunksAroundPosition(LveChunk::getChunkPositionX(camera.getPosition().x),
-                                                        LveChunk::getChunkPositionZ(camera.getPosition().z), 15)};
+                                                        LveChunk::getChunkPositionZ(camera.getPosition().z),
+                                                        RENDER_DISTANCE_CHUNKS)};
 
       // update
       GlobalUbo ubo{};
@@ -134,6 +172,8 @@ void FirstApp::run() {
       ubo.view = camera.getView();
       ubo.inverseView = camera.getInverseView();
       ubo.time = std::chrono::duration<float>(newTime - startTime).count();
+      ubo.fogColor = glm::vec4(fog.color, 1.f);
+      ubo.fogParams = glm::vec4(fog.start, fog.end, 0.f, 0.f);
       pointLightSystem.update(frameInfo, ubo);
       uboBuffers[frameIndex]->writeToBuffer(&ubo);
       uboBuffers[frameIndex]->flush();

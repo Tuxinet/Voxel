@@ -30,50 +30,45 @@ void LveChunk::addBlock(LveGameObject &block) {
   dirtyMesh = true;
 }
 
-BlockInfo LveChunk::getBlock(int32_t x, int32_t y, int32_t z) {
+int LveChunk::heightAt(int32_t x, int32_t z) const {
+  const float noise = noise2D.GetNoise(static_cast<float>(x) * 0.2f, static_cast<float>(z) * 0.2f);
+  return static_cast<int>(100 + noise * 50);
+}
 
-  int chunk_x = static_cast<int>(std::floor(static_cast<double>(x) / CHUNK_SIZE_X));
-  int chunk_z = static_cast<int>(std::floor(static_cast<double>(z) / CHUNK_SIZE_Z));
-  y = CHUNK_SIZE_Y - y;
-
-//  if (chunk_x != m_pos_x || chunk_z != m_pos_z || y < 0 || y >= CHUNK_SIZE_Y)
-//    return BlockInfo{BlockState::AIR, true};
-
-  auto idx = std::make_pair(x, z);
-  auto value = 0;
-  if (noiseValues.count(idx) > 0) {
-    value = noiseValues[idx];
-  }
-
-  else {
-    auto val1 = noise2D.GetNoise(static_cast<float>(x) * 2.f, static_cast<float>(z) * 2.f);
-    auto val2 = noise2D.GetNoise(static_cast<float>(x) * 0.2f, static_cast<float>(z) * 0.2f);
-    auto val3 = noise2D.GetNoise(static_cast<float>(x) * 10.0f, static_cast<float>(z) * 10.0f);
-
-    value = 100 + (val2 * 50);
-
-    auto local_x = x % CHUNK_SIZE_X;
-    auto local_z = z % CHUNK_SIZE_Z;
-    auto local_y = y;
-
-    noiseValues[idx] = value;
-  }
-
-  // y is now height above the bottom of the world.
+BlockState LveChunk::blockFromHeight(int y, int height) {
   constexpr int SEA_LEVEL = 100; // water fills air below this height
-  if (y > value)
-    return BlockInfo{y < SEA_LEVEL ? BlockState::WATER : BlockState::AIR};
+  if (y > height)
+    return y < SEA_LEVEL ? BlockState::WATER : BlockState::AIR;
 
-  const int depth = value - y; // 0 = surface block
-  if (value <= SEA_LEVEL + 1) {
+  const int depth = height - y; // 0 = surface block
+  if (height <= SEA_LEVEL + 1) {
     if (depth < 3)
-      return BlockInfo{BlockState::SAND}; // beaches and seabed
+      return BlockState::SAND; // beaches and seabed
   } else if (depth == 0) {
-    return BlockInfo{BlockState::GRASS};
+    return BlockState::GRASS;
   }
   if (depth < 4)
-    return BlockInfo{BlockState::DIRT};
-  return BlockInfo{BlockState::STONE};
+    return BlockState::DIRT;
+  return BlockState::STONE;
+}
+
+BlockInfo LveChunk::getBlock(int32_t x, int32_t y, int32_t z) {
+  // Neighbor lookups outside this chunk just evaluate the global terrain function, so
+  // chunk borders mesh correctly without neighbor chunks.
+  auto idx = std::make_pair(x, z);
+  auto cached = noiseValues.find(idx);
+  int height;
+  if (cached != noiseValues.end()) {
+    height = static_cast<int>(cached->second);
+  } else {
+    height = heightAt(x, z);
+    noiseValues.emplace(idx, static_cast<float>(height));
+  }
+  return BlockInfo{blockFromHeight(CHUNK_SIZE_Y - y, height)};
+}
+
+BlockState LveChunk::sampleBlock(int32_t x, int32_t y, int32_t z) const {
+  return blockFromHeight(CHUNK_SIZE_Y - y, heightAt(x, z));
 }
 
 namespace {

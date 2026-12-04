@@ -18,6 +18,8 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
   PointLight pointLights[10];
   int numLights;
   float time;
+  vec4 fogColor;
+  vec4 fogParams;
 }
 ubo;
 

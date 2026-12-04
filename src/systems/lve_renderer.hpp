@@ -4,6 +4,9 @@
 #include "lve_swap_chain.hpp"
 #include "lve_window.hpp"
 
+// libs
+#include <glm/glm.hpp>
+
 // std
 #include <cassert>
 #include <memory>
@@ -22,6 +25,7 @@ public:
     return lveSwapChain->getRenderPass();
   }
   float getAspectRatio() const { return lveSwapChain->extentAspectRatio(); }
+  void setClearColor(glm::vec3 color) { clearColor = color; }
   bool isFrameInProgress() const { return isFrameStarted; }
 
   VkCommandBuffer getCurrentCommandBuffer() const {
@@ -54,5 +58,6 @@ private:
   uint32_t currentImageIndex{0};
   int currentFrameIndex{0};
   bool isFrameStarted{false};
+  glm::vec3 clearColor{0.01f, 0.01f, 0.01f};
 };
 } // namespace lve

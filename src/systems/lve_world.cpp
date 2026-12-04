@@ -1,21 +1,23 @@
 #include "lve_world.hpp"
 
 // std
+#include <cmath>
 #include <iostream>
 
 namespace lve {
-BlockInfo LveWorld::getBlock(int32_t x, int32_t y, int32_t z) {
-  // First find the chunk-index
-  auto chunk_x = x / CHUNK_SIZE_X;
-  auto chunk_z = z / CHUNK_SIZE_Y;
-
-  auto idx = std::make_pair(chunk_x, chunk_z);
-
+BlockState LveWorld::getBlock(int32_t x, int32_t y, int32_t z) {
+  const auto idx = std::make_pair(LveChunk::getChunkPositionX(static_cast<float>(x)),
+                                  LveChunk::getChunkPositionZ(static_cast<float>(z)));
   if (m_world.count(idx) == 0) {
-    initializeChunk(chunk_x, chunk_z);
+    initializeChunk(idx.first, idx.second);
   }
+  return m_world[idx]->sampleBlock(x, y, z);
+}
 
-  return m_world[idx]->getBlock(x, y, z);
+BlockState LveWorld::blockAtPosition(glm::vec3 position) {
+  // Block centres sit on integer coordinates (cube spans +-0.5).
+  return getBlock(static_cast<int32_t>(std::round(position.x)), static_cast<int32_t>(std::round(position.y)),
+                  static_cast<int32_t>(std::round(position.z)));
 }
 
 void LveWorld::initializeChunk(int32_t x, int32_t z) {

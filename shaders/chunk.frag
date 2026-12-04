@@ -23,6 +23,8 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
   PointLight pointLights[10];
   int numLights;
   float time;
+  vec4 fogColor;
+  vec4 fogParams;
 }
 ubo;
 
@@ -46,5 +48,10 @@ void main() {
   float cosSun = max(dot(surfaceNormal, normalize(ubo.sunPosition.xyz)), 0);
   light += ubo.sunColor.xyz * ubo.sunColor.w * cosSun;
 
-  outColor = vec4(light * base.rgb, base.a);
+  vec3 color = light * base.rgb;
+
+  // Linear distance fog towards the sky colour (dense and blue when underwater).
+  float distance = length(fragPosWorld - ubo.invView[3].xyz);
+  float fog = clamp((distance - ubo.fogParams.x) / max(ubo.fogParams.y - ubo.fogParams.x, 0.001), 0.0, 1.0);
+  outColor = vec4(mix(color, ubo.fogColor.rgb, fog), base.a);
 }

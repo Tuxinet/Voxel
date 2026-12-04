@@ -118,25 +118,35 @@ table row (same order).
   the Kenney pack, run the script. It rewrites `blocks.png` and `block_textures.hpp`.
 - Liquids: `surfaceDrop` (water 0.125) sinks the top face when the block above differs.
 
+## Fog and sky
+
+- `FirstApp` (`fogFor`) picks fog each frame: above water, linear distance fog to the sky
+  colour, ending one chunk before the render-distance edge (hides chunk pop-in). Underwater
+  (camera in water and below the lowered surface), dense dark-blue fog over ~28 blocks.
+- Fog colour doubles as the clear/sky colour (`LveRenderer::setClearColor`). Colours are
+  linear; the swapchain is sRGB.
+- `GlobalUbo` grew `time`, `fogColor`, `fogParams`. glm vec4s need `alignas(16)` to match
+  std140, so keep that pattern when adding fields, and update every shader's UBO block.
+- Main-thread terrain queries go through `LveWorld::getBlock`/`blockAtPosition` →
+  `LveChunk::sampleBlock` (uncached, thread-safe). Never call `LveChunk::getBlock` from the
+  main thread: it mutates the chunk's height cache, which the meshing job also uses.
+
 ## Terrain
 
-- Height = `100 + noise2D(x*0.2, z*0.2) * 50` (OpenSimplex2 FBm, 5 octaves, seed 1),
-  cached per (x,z) in `LveChunk::noiseValues`. `val1`/`val3` are computed but unused.
+- Height = `100 + noise2D(x*0.2, z*0.2) * 50` (OpenSimplex2 FBm, 5 octaves, seed 1) in
+  `LveChunk::heightAt`, cached per (x,z) in `noiseValues` by `getBlock`. The block rule
+  is `blockFromHeight`.
 - Block color variation comes from a deterministic position hash (`blockNoise` in
   `lve_chunk.cpp`), so it's thread-safe and stable across remeshes.
 - Above height: WATER below sea level (100), else AIR. Surface: GRASS, then DIRT to depth 3,
   then STONE. Columns at or below sea level + 1 get 3 layers of SAND (beaches, seabed).
-- Neighbor lookups across chunk borders just evaluate the global noise function (the
-  out-of-chunk bounds check in `getBlock` is commented out on purpose), so borders
+- Neighbor lookups across chunk borders just evaluate the global noise function, so borders
   mesh correctly without neighbor chunks.
 
 ## Known issues / tech debt
 
 Not bugs to fix blindly — context for when touching nearby code.
 
-- `LveWorld::getBlock` divides z by `CHUNK_SIZE_Y` and uses truncating `/`; unused.
-- `getChunkPositionX/Z` return `uint32_t` for possibly negative values (works by
-  two's-complement round-trip into `int32_t`).
 - Chunks are never unloaded; mesh regeneration (nothing triggers it yet) would free a
   model that may still be in use by an in-flight frame — needs deferred deletion first.
 - Meshes are non-indexed (6 verts/face, 60-byte vertices), so vertex compression is an
@@ -146,8 +156,7 @@ Not bugs to fix blindly — context for when touching nearby code.
   way or validation complains about semaphore reuse.
 - `lve_pipeline.cpp` does `throw new std::runtime_error(...)` (throws a pointer).
 - `FirstApp::loadChunks` loads tutorial .obj models it never uses.
-- Warnings with `-Wall -Wextra`: member init order (`-Wreorder`) in LVE classes, unused vars
-  in `LveChunk::getBlock`.
+- Warnings with `-Wall -Wextra`: member init order (`-Wreorder`) in LVE classes.
 
 ## Style
 
