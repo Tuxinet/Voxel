@@ -99,11 +99,12 @@ const BlockTexture &textureForFace(const BlockProperties &props, Face face) {
 }
 
 void appendFace(std::vector<LveModel::Vertex> &out, const std::array<LveModel::Vertex, 6> &face, glm::vec3 offset,
-                const BlockTexture &texture, glm::vec4 tint) {
+                const BlockTexture &texture, glm::vec4 tint, float drop = 0.f) {
   const glm::vec3 tex{static_cast<float>(texture.tile), static_cast<float>(texture.frames),
                       static_cast<float>(texture.frameMs)};
   for (auto vert : face) {
     vert.position += offset;
+    vert.position.y += drop; // +y is down
     vert.color = tint;
     vert.tex = tex;
     out.push_back(vert);
@@ -142,9 +143,13 @@ void LveChunk::generateMeshes() {
 
         for (size_t i = 0; i < FACES.size(); i++) {
           const FaceInfo &f = FACES[i];
-          if (!shouldEmitFace(state, getBlock(x + f.dx, y + f.dy, z + f.dz).state))
+          const BlockState neighbor = getBlock(x + f.dx, y + f.dy, z + f.dz).state;
+          if (!shouldEmitFace(state, neighbor))
             continue;
-          appendFace(vertices, faceVertices[i], offset, textureForFace(props, f.face), tint);
+          // Only the exposed top face sinks; side faces against air at the surface would need
+          // shortening too, but a flat sea never has those.
+          const float drop = (f.face == Face::Top && neighbor != state) ? props.surfaceDrop : 0.f;
+          appendFace(vertices, faceVertices[i], offset, textureForFace(props, f.face), tint, drop);
         }
       }
     }

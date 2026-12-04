@@ -147,6 +147,9 @@ void FirstApp::run() {
 
       chunkRenderSystem.renderChunks(frameInfo);
 
+      // Translucent geometry last (after all opaque), back to front.
+      chunkRenderSystem.renderTranslucent(frameInfo);
+
       pointLightSystem.render(frameInfo);
 
       lveRenderer.endSwapChainRenderPass(commandBuffer);

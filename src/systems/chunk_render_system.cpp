@@ -9,6 +9,7 @@
 #include <glm/gtc/constants.hpp>
 
 // std
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <stdexcept>
@@ -25,7 +26,7 @@ ChunkRenderSystem::ChunkRenderSystem(LveDevice &device, VkRenderPass renderPass,
                                      VkDescriptorSetLayout textureSetLayout, VkDescriptorSet textureSet)
     : lveDevice{device}, textureSet{textureSet}, pool(6) {
   createPipelineLayout(globalSetLayout, textureSetLayout);
-  createPipeline(renderPass);
+  createPipelines(renderPass);
 }
 
 ChunkRenderSystem::~ChunkRenderSystem() {
@@ -57,16 +58,26 @@ void ChunkRenderSystem::createPipelineLayout(VkDescriptorSetLayout globalSetLayo
   }
 }
 
-void ChunkRenderSystem::createPipeline(VkRenderPass renderPass) {
+void ChunkRenderSystem::createPipelines(VkRenderPass renderPass) {
   assert(pipelineLayout != nullptr && "Cannot create pipeline before pipeline layout");
 
-  PipelineConfigInfo pipelineConfig{};
-  LvePipeline::defaultPipelineConfigInfo(pipelineConfig);
-  pipelineConfig.renderPass = renderPass;
-  pipelineConfig.pipelineLayout = pipelineLayout;
+  PipelineConfigInfo solidConfig{};
+  LvePipeline::defaultPipelineConfigInfo(solidConfig);
+  solidConfig.renderPass = renderPass;
+  solidConfig.pipelineLayout = pipelineLayout;
+  solidPipeline =
+      std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk.frag.spv", solidConfig);
 
-  lvePipeline =
-      std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk.frag.spv", pipelineConfig);
+  // Translucent: blend over what's already drawn; depth-test against opaque geometry but
+  // don't write depth, so translucent surfaces never hide each other or what's behind them.
+  PipelineConfigInfo translucentConfig{};
+  LvePipeline::defaultPipelineConfigInfo(translucentConfig);
+  LvePipeline::enableAlphaBlending(translucentConfig);
+  translucentConfig.depthStencilInfo.depthWriteEnable = VK_FALSE;
+  translucentConfig.renderPass = renderPass;
+  translucentConfig.pipelineLayout = pipelineLayout;
+  translucentPipeline =
+      std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk.frag.spv", translucentConfig);
 }
 
 void ChunkRenderSystem::bindDescriptorSets(FrameInfo &frameInfo) {
@@ -91,7 +102,7 @@ void ChunkRenderSystem::drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderL
 }
 
 void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo) {
-  lvePipeline->bind(frameInfo.commandBuffer);
+  solidPipeline->bind(frameInfo.commandBuffer);
   bindDescriptorSets(frameInfo);
 
   for (auto &chunk : frameInfo.chunks) {
@@ -107,7 +118,26 @@ void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo) {
     }
 
     drawLayer(frameInfo, *chunk, RenderLayer::Solid);
-    // TEMP: translucent blocks drawn opaque until the blended pipeline exists.
+  }
+}
+
+void ChunkRenderSystem::renderTranslucent(FrameInfo &frameInfo) {
+  // Back to front by distance from the camera to the chunk's centre column. Faces inside a
+  // chunk are not sorted yet (fine for a flat sea).
+  const glm::vec3 camera = frameInfo.camera.getPosition();
+  std::vector<std::pair<float, LveChunk *>> sorted;
+  for (auto &chunk : frameInfo.chunks) {
+    if (chunk->hasStartedThread || chunk->dirtyMesh || !chunk->getModel(RenderLayer::Translucent))
+      continue;
+    const glm::vec3 centre = chunk->transform.translation + glm::vec3(CHUNK_SIZE_X / 2.f, 0.f, CHUNK_SIZE_Z / 2.f);
+    const glm::vec2 offset{centre.x - camera.x, centre.z - camera.z};
+    sorted.emplace_back(glm::dot(offset, offset), chunk.get());
+  }
+  std::sort(sorted.begin(), sorted.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+
+  translucentPipeline->bind(frameInfo.commandBuffer);
+  bindDescriptorSets(frameInfo);
+  for (auto &[distance, chunk] : sorted) {
     drawLayer(frameInfo, *chunk, RenderLayer::Translucent);
   }
 }

@@ -9,7 +9,7 @@ namespace `lve`.
 
 Dependencies (system packages on Arch): `vulkan-devel`/Vulkan SDK, `glfw`, `glm`,
 `glslang` (for `glslangValidator`). Header-only libs are vendored in `external/`
-(`tinyobjloader`, `FastNoiseLite`).
+(`tinyobjloader`, `FastNoiseLite`, `stb/stb_image.h` pinned to nothings/stb@013ac3be).
 
 ```sh
 cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=1
@@ -23,7 +23,8 @@ cd build && ./LveEngine          # MUST run from build/ (see below)
   (`lve_pipeline.cpp`, `lve_model.cpp`), so the binary must run from a directory one
   level below the repo root — i.e. `build/`.
 - **Shaders are compiled separately**: `make Shaders` writes `shaders/*.spv` next to the
-  sources (gitignored). Edit a `.vert`/`.frag` → rerun `make Shaders`.
+  sources (gitignored). Edit a `.vert`/`.frag` → rerun `make Shaders`. A *new* shader file
+  needs `cmake` re-run first (the shader list is globbed at configure time).
 - **Build type defaults to RelWithDebInfo** (`-O2 -g`), with `-DNDEBUG` stripped so asserts
   and Vulkan validation layers stay on. `-DCMAKE_BUILD_TYPE=Release` turns both off.
   Avoid Debug for normal use: unoptimized meshing is ~25× slower.
@@ -34,6 +35,9 @@ cd build && ./LveEngine          # MUST run from build/ (see below)
 - No tests exist. Verify changes by building and running.
 
 Controls: WASD move, E/Q up/down, arrow keys look (`keyboard_movement_controller.hpp`).
+`VOXEL_CAMERA="x,y,z,pitch,yaw"` overrides the spawn pose. Useful for reproducible
+screenshots (Hyprland: `hyprctl clients -j` for the window geometry, then `grim -g`). The
+window takes focus when it opens, so a user typing at that moment moves the camera.
 
 ## Layout
 
@@ -41,18 +45,22 @@ Controls: WASD move, E/Q up/down, arrow keys look (`keyboard_movement_controller
 src/main.cpp, first_app.*   App: owns window/device/renderer/world, main loop
 src/systems/                 Everything else (engine + game, flat)
   lve_window/device/swap_chain/renderer/pipeline/buffer/descriptors   LVE tutorial plumbing
-  lve_model        Vertex format (pos, color, normal, uv) + GPU buffer upload
+  lve_model        Vertex format (pos, RGBA color, normal, uv, tex) + GPU buffer upload
+  lve_texture      LveTextureArray: tile sheet -> 2D array image + mips + sampler
   lve_game_object  TransformComponent (YXZ Tait-Bryan), point-light component
   lve_camera, keyboard_movement_controller
   lve_world        map<(cx,cz), shared_ptr<LveChunk>>; creates chunks lazily
-  lve_chunk        Terrain sampling (getBlock) + face-culled mesh generation
-  lve_block        BlockState enum, BlockInfo, per-face vertex tables
+  lve_chunk        Terrain sampling (getBlock) + per-render-layer mesh generation
+  lve_block        Block registry: BlockState, RenderLayer, BlockProperties, face culling, face vertices
+  block_textures.hpp  GENERATED tile indices for textures/blocks.png (tools/build_sheet.py)
   lve_thread_pool.h  Simple std::thread pool (6 workers, used for meshing)
   chunk_render_system   Draws chunks; also kicks off meshing jobs (!)
   simple_render_system  Draws LveGameObjects with models (currently none)
   point_light_system    Billboard point lights + UBO light upload (currently none)
   lve_frame_info.hpp    GlobalUbo (must match shader UBO layout) + FrameInfo
-shaders/                     simple_shader (lit geometry), point_light (billboards)
+shaders/                     chunk (textured terrain), simple_shader (OBJ objects), point_light
+textures/                    blocks.png tile sheet + CREDITS.md (Kenney Voxel Pack, CC0)
+tools/build_sheet.py         Rebuilds blocks.png + block_textures.hpp from the pack
 models/                      .obj files from the tutorial (loaded but unused)
 ```
 
@@ -64,14 +72,14 @@ models/                      .obj files from the tutorial (loaded but unused)
 2. Gets all chunks within radius 15 of the camera's chunk from `LveWorld`
    (31×31 = 961 chunks), creating missing `LveChunk`s on the fly (cheap; no data yet).
 3. `ChunkRenderSystem::renderChunks`: for each chunk, if `dirtyMesh` and no job running,
-   enqueue `generateSolidMesh()` on the thread pool and skip; otherwise draw
-   `getSolidModel()` (null = no visible faces).
+   enqueue `generateMeshes()` on the thread pool and skip; otherwise draw its Solid model.
+   Then `renderTranslucent` draws Translucent models, chunks sorted back to front.
 4. Worker threads build vertices, then `LveModel` construction takes the mutex and
    uploads via a staging buffer + `vkQueueSubmit`/`vkQueueWaitIdle` on the graphics queue.
 
 Chunk threading contract (`lve_chunk.hpp`): chunks are always `shared_ptr` (non-copyable).
-`hasStartedThread`/`dirtyMesh` are atomics; the mesh is behind `m_modelMutex` via
-`getSolidModel()`/`setSolidModel()`. A job publishes the model *before* clearing
+`hasStartedThread`/`dirtyMesh` are atomics; the per-layer models are behind `m_modelMutex` via
+`getModel(layer)`/`setModels()`. A job publishes the models *before* clearing
 `dirtyMesh`, then `hasStartedThread`. Per-chunk noise cache is only touched by the chunk's
 own job. At shutdown, `ChunkRenderSystem::stopMeshing()` drops queued jobs and joins
 workers before `vkDeviceWaitIdle`.
@@ -82,11 +90,33 @@ workers before `vkDeviceWaitIdle`.
 - `LveChunk::getBlock(x, y, z)` takes **world** x/z and chunk y, then does
   `y = CHUNK_SIZE_Y - y` so terrain height is measured upward. Mesh vertices use the
   un-flipped `y` directly, so in world space larger y = lower.
-- Face naming in `lve_block.hpp` follows that: `topFace` is at y = −0.5 with normal
-  (0,−1,0) and is emitted when `getBlock(x, y-1, z)` is air.
+- Face naming in `lve_block.hpp` follows that: `Face::Top` is at y = −0.5 with normal
+  (0,−1,0); its neighbor is `getBlock(x, y-1, z)`. Side-face UVs have v = 0 at the top.
 - Chunk world origin = `(cx * CHUNK_SIZE_X, 0, cz * CHUNK_SIZE_Z)` via the chunk transform;
   mesh vertices are chunk-local.
 - Use floor division for world→chunk (`LveChunk::getChunkPositionX/Z`), not `/`.
+
+## Blocks, render layers, textures
+
+Minecraft-style. Each block type has a row in `blockProperties()` (`lve_block.hpp`):
+render layer, top/side/bottom tile, RGBA tint, `surfaceDrop`. Adding a block = enum value +
+table row (same order).
+
+- **Render layers**: Solid (opaque), Cutout (alpha-test; declared, no pipeline yet, so add it
+  with the first leaves/glass block), Translucent (blended). One mesh per layer per chunk, one
+  pipeline per layer. Translucent pipeline: alpha blending, depth test on, **depth write off**,
+  drawn after all opaque geometry, chunks sorted far to near.
+- **Culling** (`shouldEmitFace`): faces next to air are drawn; next to Solid are hidden; next to a
+  see-through block are drawn unless both blocks are the same type (no water-water faces).
+- **Textures**: `textures/blocks.png` is a grid of 128px tiles sliced into a GPU texture
+  array (`LveTextureArray`, sampler2DArray at set 1). Each tile is stored once; vertices carry
+  `tex = (tile, frames, msPerFrame)`. Animated textures are consecutive tiles, and `chunk.vert`
+  picks the frame from `GlobalUbo::time`. Filtering is linear + mipmaps + anisotropy, clamp
+  to edge (the art is smooth, not pixel art). Final colour = texture × vertex tint; alpha
+  comes from both.
+- To add tiles: append to `TILES` in `tools/build_sheet.py` (keep existing order), extract
+  the Kenney pack, run the script. It rewrites `blocks.png` and `block_textures.hpp`.
+- Liquids: `surfaceDrop` (water 0.125) sinks the top face when the block above differs.
 
 ## Terrain
 
@@ -94,31 +124,30 @@ workers before `vkDeviceWaitIdle`.
   cached per (x,z) in `LveChunk::noiseValues`. `val1`/`val3` are computed but unused.
 - Block color variation comes from a deterministic position hash (`blockNoise` in
   `lve_chunk.cpp`), so it's thread-safe and stable across remeshes.
-- Below height → STONE; above height but flipped-y < 100 → WATER; else AIR.
+- Above height: WATER below sea level (100), else AIR. Surface: GRASS, then DIRT to depth 3,
+  then STONE. Columns at or below sea level + 1 get 3 layers of SAND (beaches, seabed).
 - Neighbor lookups across chunk borders just evaluate the global noise function (the
   out-of-chunk bounds check in `getBlock` is commented out on purpose), so borders
   mesh correctly without neighbor chunks.
-- Faces are culled only against AIR, so water is meshed as opaque blue and hides stone
-  faces beneath it. Transparency is the open TODO from the last commit.
 
 ## Known issues / tech debt
 
 Not bugs to fix blindly — context for when touching nearby code.
 
-- `generateTransparentMesh()` is a copy-paste of the solid version and writes
-  `solidModel`; it's never called.
 - `LveWorld::getBlock` divides z by `CHUNK_SIZE_Y` and uses truncating `/`; unused.
 - `getChunkPositionX/Z` return `uint32_t` for possibly negative values (works by
   two's-complement round-trip into `int32_t`).
 - Chunks are never unloaded; mesh regeneration (nothing triggers it yet) would free a
   model that may still be in use by an in-flight frame — needs deferred deletion first.
-- Meshes are non-indexed (6 verts/face, 44-byte vertices) and cull mode is NONE.
+- Meshes are non-indexed (6 verts/face, 60-byte vertices), so vertex compression is an
+  easy later win. Cull mode is NONE (needed for seeing the water surface from below).
+- Translucent faces *within* a chunk aren't sorted (fine for a flat sea).
 - Render-finished semaphores are per swapchain image (`lve_swap_chain.cpp`); keep it that
   way or validation complains about semaphore reuse.
 - `lve_pipeline.cpp` does `throw new std::runtime_error(...)` (throws a pointer).
 - `FirstApp::loadChunks` loads tutorial .obj models it never uses.
 - Warnings with `-Wall -Wextra`: member init order (`-Wreorder`) in LVE classes, unused vars
-  in chunk code, missing `uv` initializers in `lve_block.hpp`.
+  in `LveChunk::getBlock`.
 
 ## Style
 

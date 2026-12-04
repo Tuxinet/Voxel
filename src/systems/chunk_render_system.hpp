@@ -24,7 +24,11 @@ public:
   ChunkRenderSystem(const ChunkRenderSystem &) = delete;
   ChunkRenderSystem &operator=(const ChunkRenderSystem &) = delete;
 
+  // Opaque layer. Also kicks off meshing jobs for dirty chunks.
   void renderChunks(FrameInfo &frameInfo);
+  // Translucent layer (water). Call after all opaque geometry: blended, no depth writes,
+  // chunks drawn back to front.
+  void renderTranslucent(FrameInfo &frameInfo);
 
   // Drops queued meshing jobs and waits for running ones. Call before vkDeviceWaitIdle at
   // shutdown, since workers submit to the graphics queue. Safe to call more than once.
@@ -32,13 +36,14 @@ public:
 
 private:
   void createPipelineLayout(VkDescriptorSetLayout globalSetLayout, VkDescriptorSetLayout textureSetLayout);
-  void createPipeline(VkRenderPass renderPass);
+  void createPipelines(VkRenderPass renderPass);
   void bindDescriptorSets(FrameInfo &frameInfo);
   void drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderLayer layer);
 
   LveDevice &lveDevice;
 
-  std::unique_ptr<LvePipeline> lvePipeline;
+  std::unique_ptr<LvePipeline> solidPipeline;
+  std::unique_ptr<LvePipeline> translucentPipeline;
   VkPipelineLayout pipelineLayout;
   VkDescriptorSet textureSet;
 

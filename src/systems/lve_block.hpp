@@ -35,12 +35,15 @@ struct BlockProperties {
   BlockTexture side;
   BlockTexture bottom;
   glm::vec4 tint{1.f}; // multiplied with the texture; alpha controls translucency
+  // How far the top face sinks when the block above is different (liquids sit below the
+  // block grid, Minecraft-style). 0 for full blocks.
+  float surfaceDrop = 0.f;
 };
 
 inline const BlockProperties &blockProperties(BlockState state) {
   static const std::array<BlockProperties, BLOCK_STATE_COUNT> table{{
       /* AIR   */ {RenderLayer::None, {0}, {0}, {0}},
-      /* WATER */ {RenderLayer::Translucent, {tex::WATER}, {tex::WATER}, {tex::WATER}, {0.55f, 0.75f, 1.f, 0.6f}},
+      /* WATER */ {RenderLayer::Translucent, {tex::WATER}, {tex::WATER}, {tex::WATER}, {0.3f, 0.55f, 0.95f, 0.7f}, 0.125f},
       /* STONE */ {RenderLayer::Solid, {tex::STONE}, {tex::STONE}, {tex::STONE}},
       /* DIRT  */ {RenderLayer::Solid, {tex::DIRT}, {tex::DIRT}, {tex::DIRT}},
       /* GRASS */ {RenderLayer::Solid, {tex::GRASS_TOP}, {tex::GRASS_SIDE}, {tex::DIRT}},
