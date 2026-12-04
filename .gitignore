@@ -42,3 +42,6 @@ build/
 
 # clangd
 .cache/
+
+# Dear ImGui window layout (written to the working directory)
+imgui.ini

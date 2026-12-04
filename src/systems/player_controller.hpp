@@ -3,6 +3,7 @@
 #include "keyboard_movement_controller.hpp"
 #include "lve_game_object.hpp"
 #include "lve_window.hpp"
+#include "lve_settings.hpp"
 #include "lve_world.hpp"
 
 // libs
@@ -30,7 +31,20 @@ public:
   static constexpr float HEIGHT = 1.8f;
   static constexpr float EYE_HEIGHT = 1.62f;
 
-  PlayerController(LveWindow &window, LveWorld &world) : window{window}, world{world} {}
+  PlayerController(LveWindow &window, LveWorld &world, const PlayerTuning &tuning)
+      : window{window}, world{world}, tuning{tuning} {}
+
+  // The debug UI owns input while open: no mouse capture/look (cursor released), and no
+  // keyboard movement/toggles while it's typing into a widget.
+  void setUiInput(bool uiOpen, bool uiWantsKeyboard) {
+    uiBlocksMouse = uiOpen;
+    uiBlocksKeyboard = uiWantsKeyboard;
+  }
+
+  glm::vec3 getFeet() const { return feet; }
+  glm::vec3 getVelocity() const { return velocity; }
+  bool isOnGround() const { return onGround; }
+  bool isInWater() const { return bodyInWater(); }
 
   // Places the player so its eyes are at `eye`, looking along `rotation` (pitch, yaw, roll).
   void setPose(glm::vec3 eye, glm::vec3 rotation);
@@ -66,7 +80,15 @@ private:
 
   LveWindow &window;
   LveWorld &world;
+  const PlayerTuning &tuning;
   KeyboardMovementController flyController{};
+  bool uiBlocksMouse = false;
+  bool uiBlocksKeyboard = false;
+
+  bool keyDown(GLFWwindow *glfwWindow, int key) const {
+    return !uiBlocksKeyboard && glfwGetKey(glfwWindow, key) == GLFW_PRESS;
+  }
+  void releaseCursor(GLFWwindow *glfwWindow);
 
   Mode mode = Mode::Survival;
   glm::vec3 feet{0.f};

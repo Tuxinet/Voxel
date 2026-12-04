@@ -9,7 +9,9 @@ namespace `lve`.
 
 Dependencies (system packages on Arch): `vulkan-devel`/Vulkan SDK, `glfw`, `glm`,
 `glslang` (for `glslangValidator`). Header-only libs are vendored in `external/`
-(`tinyobjloader`, `FastNoiseLite`, `stb/stb_image.h` pinned to nothings/stb@013ac3be).
+(`tinyobjloader`, `FastNoiseLite`, `stb/stb_image.h` pinned to nothings/stb@013ac3be), plus
+Dear ImGui v1.92.9b in `external/imgui` (core + GLFW/Vulkan backends only; compiled via an
+explicit list in CMakeLists.txt).
 
 ```sh
 cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=1
@@ -120,6 +122,25 @@ validation report `vkDestroyBuffer ... in use` within seconds under that stress 
 - Chunk world origin = `(cx * CHUNK_SIZE_X, 0, cz * CHUNK_SIZE_Z)` via the chunk transform;
   mesh vertices are chunk-local.
 - Use floor division for world→chunk (`LveChunk::getChunkPositionX/Z`), not `/`.
+
+## Debug UI and settings
+
+- **F1** toggles the debug menu (Dear ImGui, `lve_debug_ui.*`): camera FOV / mouse, player
+  mode + tuning + respawn, render distance, fog, sky, sun, ambient, and debug toggles
+  (stats overlay, translucent sorting, stress remesh, remesh all, ImGui demo window). The
+  stats overlay (FPS + frame-time graph, position, chunk, queues) stays up when it's closed.
+- Runtime-tweakable values live in `Settings` (`lve_settings.hpp`), owned by `FirstApp` and
+  read every frame; `PlayerController` reads `Settings::player`. To expose something new,
+  add a field there, use it instead of a constant, and add a widget in `buildMenu`.
+  Settings aren't persisted yet; ImGui writes its window layout to `imgui.ini` (gitignored).
+- While the menu is open the mouse is released, and keys go to ImGui instead of the player
+  whenever an ImGui window has keyboard focus (click the world to move again).
+- ImGui draws last inside the swapchain render pass. Its style colours are converted to
+  linear at init because the swapchain is sRGB. Its backend submits to the graphics queue
+  itself (font atlas), which is fine because only the main thread touches the queue.
+- Automating it on Hyprland: `hyprctl dispatch 'hl.dsp.send_shortcut({ mods = "", key = "F1",
+  window = "address:<addr from hyprctl clients -j>" })'`. The F1 toggle reads ImGui's event
+  queue (`IsKeyPressed`), so even a synthetic press+release within one frame registers.
 
 ## Player
 

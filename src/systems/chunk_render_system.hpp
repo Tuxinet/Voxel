@@ -35,6 +35,9 @@ public:
   // shutdown, since workers submit to the graphics queue. Safe to call more than once.
   void stopMeshing();
 
+  // Per-quad translucent sorting (debug toggle; Settings::translucentSorting).
+  bool sortingEnabled = true;
+
 private:
   void createPipelineLayout(VkDescriptorSetLayout globalSetLayout, VkDescriptorSetLayout textureSetLayout);
   void createPipelines(VkRenderPass renderPass);
@@ -51,8 +54,6 @@ private:
   std::unique_ptr<LvePipeline> translucentPipeline;
   VkPipelineLayout pipelineLayout;
   VkDescriptorSet textureSet;
-  // Dev aid: VOXEL_NO_SORT=1 disables per-quad translucent sorting (to compare against).
-  const bool sortingEnabled = std::getenv("VOXEL_NO_SORT") == nullptr;
 
   LveThreadPool pool;
 };

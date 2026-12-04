@@ -80,8 +80,21 @@ if (NOT FASTNOISELITE_PATH)
 endif()
  
 file(GLOB_RECURSE SOURCES ${PROJECT_SOURCE_DIR}/src/*.cpp)
- 
-add_executable(${PROJECT_NAME} ${SOURCES})
+
+# Dear ImGui (vendored v1.92.9b, MIT): core + GLFW/Vulkan backends, for the debug UI.
+set(IMGUI_DIR ${PROJECT_SOURCE_DIR}/external/imgui)
+set(IMGUI_SOURCES
+  ${IMGUI_DIR}/imgui.cpp
+  ${IMGUI_DIR}/imgui_draw.cpp
+  ${IMGUI_DIR}/imgui_tables.cpp
+  ${IMGUI_DIR}/imgui_widgets.cpp
+  ${IMGUI_DIR}/imgui_demo.cpp
+  ${IMGUI_DIR}/backends/imgui_impl_glfw.cpp
+  ${IMGUI_DIR}/backends/imgui_impl_vulkan.cpp
+)
+
+add_executable(${PROJECT_NAME} ${SOURCES} ${IMGUI_SOURCES})
+target_include_directories(${PROJECT_NAME} PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
  
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
  

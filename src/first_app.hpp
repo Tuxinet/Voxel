@@ -3,7 +3,9 @@
 #include "systems/lve_chunk.hpp"
 #include "systems/lve_deletion_queue.hpp"
 #include "systems/lve_upload_queue.hpp"
+#include "systems/lve_debug_ui.hpp"
 #include "systems/lve_descriptors.hpp"
+#include "systems/lve_settings.hpp"
 #include "systems/lve_device.hpp"
 #include "systems/lve_game_object.hpp"
 #include "systems/lve_model.hpp"
@@ -36,6 +38,8 @@ private:
   LveWindow lveWindow{WIDTH, HEIGHT, "Hello Vulkan!"};
   LveDevice lveDevice{lveWindow};
   LveRenderer lveRenderer{lveWindow, lveDevice};
+  Settings settings{};
+  std::unique_ptr<LveDebugUi> debugUi{}; // destroyed before the renderer/device
   // Must outlive the world (chunks retire models into it) and die before the device.
   LveDeletionQueue deletionQueue;
   LveUploadQueue uploadQueue{deletionQueue};

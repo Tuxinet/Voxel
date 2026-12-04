@@ -36,10 +36,7 @@
 namespace lve {
 
 namespace {
-constexpr int32_t RENDER_DISTANCE_CHUNKS = 15;
-
-// Colours are linear (the swapchain is sRGB).
-constexpr glm::vec3 SKY_COLOR{0.2f, 0.4f, 0.9f};
+// Colours are linear (the swapchain is sRGB). Sky colour, render distance etc. live in Settings.
 constexpr glm::vec3 SHALLOW_WATER_COLOR{0.02f, 0.13f, 0.24f};
 constexpr glm::vec3 DEEP_WATER_COLOR{0.003f, 0.02f, 0.06f};
 
@@ -71,15 +68,17 @@ float waterAbove(LveWorld &world, glm::vec3 position) {
   return static_cast<float>(blocks);
 }
 
-Fog fogFor(LveWorld &world, glm::vec3 cameraPosition) {
+Fog fogFor(LveWorld &world, glm::vec3 cameraPosition, const Settings &settings) {
   if (isUnderwater(world, cameraPosition)) {
     // Exponential: ~50% at 14 blocks, ~90% at 46. Darker the deeper you are.
     const float depth = std::min(waterAbove(world, cameraPosition) / 40.f, 1.f);
     return {glm::mix(SHALLOW_WATER_COLOR, DEEP_WATER_COLOR, depth), 0.f, 0.f, 0.05f, true};
   }
   // Fade out before the edge of the loaded area so chunks don't pop in visibly.
-  const float edge = static_cast<float>(RENDER_DISTANCE_CHUNKS * CHUNK_SIZE_X) - CHUNK_SIZE_X;
-  return {SKY_COLOR, edge * 0.55f, edge};
+  const float edge = static_cast<float>(settings.renderDistanceChunks * CHUNK_SIZE_X) - CHUNK_SIZE_X;
+  if (!settings.distanceFog)
+    return {settings.skyColor, 1e9f, 2e9f}; // effectively off
+  return {settings.skyColor, edge * settings.fogStartFraction, edge};
 }
 } // namespace
 
@@ -89,6 +88,8 @@ FirstApp::FirstApp() {
                    .addPoolSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, LveSwapChain::MAX_FRAMES_IN_FLIGHT)
                    .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1)
                    .build();
+  debugUi = std::make_unique<LveDebugUi>(lveWindow, lveDevice, lveRenderer.getSwapChainRenderPass(),
+                                         lveRenderer.getImageCount());
   blockTextures = LveTextureArray::createFromSheet(lveDevice, "textures/blocks.png", tex::TILE_SIZE, tex::TILE_COUNT);
   loadChunks();
 }
@@ -137,7 +138,7 @@ void FirstApp::run() {
   camera.setViewTarget(glm::vec3(-1.f, -2.f, 2.f), glm::vec3(0.f, 0.f, 2.5f));
 
   auto viewerObject = LveGameObject::createGameObject();
-  PlayerController player{lveWindow, world};
+  PlayerController player{lveWindow, world, settings.player};
   // Spawn standing on the shore west of the sea at (-20, 0), facing the water (+x).
   player.spawnOnSurface(-20, 0);
   player.setRotation({-0.2f, glm::half_pi<float>(), 0.f});
@@ -155,7 +156,6 @@ void FirstApp::run() {
 
   auto currentTime = std::chrono::high_resolution_clock::now();
   const auto startTime = currentTime;
-  const bool stressRemesh = std::getenv("VOXEL_STRESS_REMESH") != nullptr;
   // Dev aid: VOXEL_AUTOFLY="vx,vz" moves the camera at a constant speed (blocks/s) and logs
   // loaded-chunk counts, to exercise chunk streaming/unloading without input.
   glm::vec2 autoFlyVelocity{0.f};
@@ -181,9 +181,12 @@ void FirstApp::run() {
   const bool logPlayer = std::getenv("VOXEL_PLAYER_LOG") != nullptr;
   float logTimer = 0.f;
   uint64_t frameCounter = 0;
+  size_t visibleChunks = 0;
 
   while (!lveWindow.shouldClose()) {
     glfwPollEvents();
+    debugUi->beginFrame();
+    player.setUiInput(debugUi->isMenuOpen(), debugUi->wantsKeyboard());
 
     auto newTime = std::chrono::high_resolution_clock::now();
     float frameTime = std::chrono::duration<float, std::chrono::seconds::period>(newTime - currentTime).count();
@@ -206,10 +209,39 @@ void FirstApp::run() {
 
     float aspect = lveRenderer.getAspectRatio();
     // camera.setOrthographicProjection(-aspect, aspect, -1, 1, -1, 1);
-    camera.setPerspectiveProjection(glm::radians(50.f), aspect, 0.1f, 10000.f);
+    camera.setPerspectiveProjection(glm::radians(settings.fovDegrees), aspect, 0.1f, 10000.f);
 
-    const Fog fog = fogFor(world, camera.getPosition());
+    const Fog fog = fogFor(world, camera.getPosition(), settings);
     lveRenderer.setClearColor(fog.color);
+    chunkRenderSystem.sortingEnabled = settings.translucentSorting;
+
+    // Debug UI: stats in, settings edited in place, one-shot actions out.
+    DebugStats stats{};
+    stats.frameTimeMs = frameTime * 1000.f;
+    stats.eye = camera.getPosition();
+    stats.velocity = player.getVelocity();
+    stats.chunk = {LveChunk::getChunkPositionX(stats.eye.x), LveChunk::getChunkPositionZ(stats.eye.z)};
+    stats.creative = player.getMode() == PlayerController::Mode::Creative;
+    stats.onGround = player.isOnGround();
+    stats.inWater = player.isInWater();
+    stats.underwater = fog.underwater;
+    stats.loadedChunks = world.loadedChunkCount();
+    stats.visibleChunks = visibleChunks;
+    stats.pendingUploads = uploadQueue.pendingCount();
+    stats.pendingDeletions = deletionQueue.pendingCount();
+    stats.retiredModels = deletionQueue.retiredCount();
+    const DebugActions actions = debugUi->build(settings, stats);
+    if (actions.toggleMode)
+      player.setMode(stats.creative ? PlayerController::Mode::Survival : PlayerController::Mode::Creative);
+    if (actions.respawn) {
+      player.setMode(PlayerController::Mode::Survival);
+      player.spawnOnSurface(-20, 0);
+    }
+    if (actions.remeshAll) {
+      for (auto &chunk : world.getChunksAroundPosition(stats.chunk.x, stats.chunk.y, settings.renderDistanceChunks))
+        chunk->dirtyMesh = true;
+    }
+    debugUi->endFrame();
 
     if (auto commandBuffer = lveRenderer.beginFrame()) {
       deletionQueue.nextFrame(); // beginFrame waited on the oldest in-flight frame's fence
@@ -225,16 +257,17 @@ void FirstApp::run() {
                           gameObjects,
                           world.getChunksAroundPosition(LveChunk::getChunkPositionX(camera.getPosition().x),
                                                         LveChunk::getChunkPositionZ(camera.getPosition().z),
-                                                        RENDER_DISTANCE_CHUNKS)};
+                                                        settings.renderDistanceChunks)};
+      visibleChunks = frameInfo.chunks.size();
 
-      // Dev aid: VOXEL_STRESS_REMESH=1 keeps remeshing the chunks around the camera, to
-      // exercise deferred deletion (validation layers flag buffers freed while in use).
       // Unload chunks a little beyond the render distance (the margin avoids load/unload
       // churn when hovering at the edge).
       world.unloadOutside(LveChunk::getChunkPositionX(camera.getPosition().x),
-                          LveChunk::getChunkPositionZ(camera.getPosition().z), RENDER_DISTANCE_CHUNKS + 2);
+                          LveChunk::getChunkPositionZ(camera.getPosition().z), settings.renderDistanceChunks + 2);
 
-      if (stressRemesh && frameCounter % 10 == 0) {
+      // Dev aid (VOXEL_STRESS_REMESH=1 or the debug menu): keep remeshing the chunks around the
+      // camera, to exercise deferred deletion (validation flags buffers freed while in use).
+      if (settings.stressRemesh && frameCounter % 10 == 0) {
         const auto cx = LveChunk::getChunkPositionX(camera.getPosition().x);
         const auto cz = LveChunk::getChunkPositionZ(camera.getPosition().z);
         for (auto &chunk : world.getChunksAroundPosition(cx, cz, 1))
@@ -253,7 +286,10 @@ void FirstApp::run() {
       ubo.time = std::chrono::duration<float>(newTime - startTime).count();
       ubo.fogColor = glm::vec4(fog.color, 1.f);
       ubo.fogParams = glm::vec4(fog.start, fog.end, fog.underwater ? 1.f : 0.f, fog.density);
-      ubo.skyColor = glm::vec4(SKY_COLOR, 1.f);
+      ubo.skyColor = glm::vec4(settings.skyColor, 1.f);
+      ubo.sunPosition = glm::vec4(glm::normalize(settings.sunDirection), 0.f);
+      ubo.globalSunColor.w = settings.sunIntensity;
+      ubo.ambientColor.w = settings.ambientIntensity;
       pointLightSystem.update(frameInfo, ubo);
       uboBuffers[frameIndex]->writeToBuffer(&ubo);
       uboBuffers[frameIndex]->flush();
@@ -271,6 +307,8 @@ void FirstApp::run() {
       chunkRenderSystem.renderTranslucent(frameInfo);
 
       pointLightSystem.render(frameInfo);
+
+      debugUi->render(commandBuffer); // UI on top of everything
 
       lveRenderer.endSwapChainRenderPass(commandBuffer);
       lveRenderer.endFrame();

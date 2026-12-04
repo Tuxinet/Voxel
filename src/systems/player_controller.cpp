@@ -13,19 +13,13 @@
 namespace lve {
 
 namespace {
-// Tuned to feel roughly like Minecraft (blocks, seconds).
-constexpr float WALK_SPEED = 4.3f;
-constexpr float SPRINT_SPEED = 5.6f;
-constexpr float SWIM_SPEED = 2.2f;
-constexpr float GRAVITY = 32.f;
+// Speeds, gravity and jump come from PlayerTuning (lve_settings.hpp); these are fixed.
 constexpr float TERMINAL_VELOCITY = 78.f;
-constexpr float JUMP_SPEED = 9.f; // ~1.25 block jump with this gravity
 constexpr float WATER_GRAVITY = 4.f;
 constexpr float WATER_DRAG = 2.5f;
 constexpr float SWIM_UP_SPEED = 3.5f;
 constexpr float GROUND_ACCEL = 25.f; // how quickly horizontal velocity reaches the target
 constexpr float AIR_ACCEL = 5.f;
-constexpr float MOUSE_SENSITIVITY = 0.0025f; // radians per pixel
 constexpr float PHYSICS_STEP = 1.f / 240.f;   // fixed step: fast falls can't tunnel through blocks
 constexpr float MAX_FRAME_TIME = 0.1f;        // don't simulate huge catch-up after a hitch
 constexpr float SKIN = 1e-3f;                 // gap kept between the hitbox and block faces
@@ -71,7 +65,9 @@ void PlayerController::update(float dt, LveGameObject &viewer) {
     // Original free flight. Arrow-key look is handled by the controller too.
     viewer.transform.translation = feet - glm::vec3{0.f, EYE_HEIGHT, 0.f};
     viewer.transform.rotation = rotation;
-    flyController.moveInPlaneXZ(glfwWindow, dt, viewer);
+    flyController.moveSpeed = tuning.flySpeed;
+    if (!uiBlocksKeyboard)
+      flyController.moveInPlaneXZ(glfwWindow, dt, viewer);
     rotation = viewer.transform.rotation;
     feet = viewer.transform.translation + glm::vec3{0.f, EYE_HEIGHT, 0.f};
     return;
@@ -79,13 +75,13 @@ void PlayerController::update(float dt, LveGameObject &viewer) {
 
   // Arrow-key look (same as creative).
   glm::vec2 look{0.f};
-  if (glfwGetKey(glfwWindow, GLFW_KEY_RIGHT) == GLFW_PRESS)
+  if (keyDown(glfwWindow, GLFW_KEY_RIGHT))
     look.y += 1.f;
-  if (glfwGetKey(glfwWindow, GLFW_KEY_LEFT) == GLFW_PRESS)
+  if (keyDown(glfwWindow, GLFW_KEY_LEFT))
     look.y -= 1.f;
-  if (glfwGetKey(glfwWindow, GLFW_KEY_UP) == GLFW_PRESS)
+  if (keyDown(glfwWindow, GLFW_KEY_UP))
     look.x += 1.f;
-  if (glfwGetKey(glfwWindow, GLFW_KEY_DOWN) == GLFW_PRESS)
+  if (keyDown(glfwWindow, GLFW_KEY_DOWN))
     look.x -= 1.f;
   rotation.x += look.x * flyController.lookSpeed * dt;
   rotation.y += look.y * flyController.lookSpeed * dt;
@@ -99,7 +95,7 @@ void PlayerController::update(float dt, LveGameObject &viewer) {
 }
 
 void PlayerController::handleToggles(GLFWwindow *glfwWindow) {
-  const bool toggleDown = glfwGetKey(glfwWindow, GLFW_KEY_C) == GLFW_PRESS;
+  const bool toggleDown = keyDown(glfwWindow, GLFW_KEY_C);
   if (toggleDown && !toggleKeyWasDown)
     setMode(mode == Mode::Creative ? Mode::Survival : Mode::Creative);
   toggleKeyWasDown = toggleDown;
@@ -107,16 +103,22 @@ void PlayerController::handleToggles(GLFWwindow *glfwWindow) {
   // Capture the mouse on click (not at startup, so launching never steals the pointer);
   // release with Esc or when the window loses focus.
   const bool focused = glfwGetWindowAttrib(glfwWindow, GLFW_FOCUSED) == GLFW_TRUE;
-  if (!cursorCaptured && focused && glfwGetMouseButton(glfwWindow, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
+  if (!cursorCaptured && !uiBlocksMouse && focused &&
+      glfwGetMouseButton(glfwWindow, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
     glfwSetInputMode(glfwWindow, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
     if (glfwRawMouseMotionSupported())
       glfwSetInputMode(glfwWindow, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
     glfwGetCursorPos(glfwWindow, &lastCursorX, &lastCursorY);
     cursorCaptured = true;
-  } else if (cursorCaptured && (!focused || glfwGetKey(glfwWindow, GLFW_KEY_ESCAPE) == GLFW_PRESS)) {
-    glfwSetInputMode(glfwWindow, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-    cursorCaptured = false;
+  } else if (cursorCaptured &&
+             (uiBlocksMouse || !focused || glfwGetKey(glfwWindow, GLFW_KEY_ESCAPE) == GLFW_PRESS)) {
+    releaseCursor(glfwWindow);
   }
+}
+
+void PlayerController::releaseCursor(GLFWwindow *glfwWindow) {
+  glfwSetInputMode(glfwWindow, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+  cursorCaptured = false;
 }
 
 void PlayerController::handleMouseLook(GLFWwindow *glfwWindow) {
@@ -129,8 +131,9 @@ void PlayerController::handleMouseLook(GLFWwindow *glfwWindow) {
   lastCursorX = x;
   lastCursorY = y;
 
-  rotation.y += static_cast<float>(dx) * MOUSE_SENSITIVITY;
-  rotation.x -= static_cast<float>(dy) * MOUSE_SENSITIVITY; // mouse up = look up
+  const float invert = tuning.invertMouseY ? -1.f : 1.f;
+  rotation.y += static_cast<float>(dx) * tuning.mouseSensitivity;
+  rotation.x -= invert * static_cast<float>(dy) * tuning.mouseSensitivity; // mouse up = look up
   rotation.x = glm::clamp(rotation.x, -1.5f, 1.5f);
   rotation.y = glm::mod(rotation.y, glm::two_pi<float>());
 }
@@ -141,21 +144,21 @@ void PlayerController::updateSurvival(GLFWwindow *glfwWindow, float dt) {
   const glm::vec2 forward{std::sin(yaw), std::cos(yaw)};
   const glm::vec2 right{forward.y, -forward.x};
   glm::vec2 wish{0.f};
-  if (glfwGetKey(glfwWindow, GLFW_KEY_W) == GLFW_PRESS)
+  if (keyDown(glfwWindow, GLFW_KEY_W))
     wish += forward;
-  if (glfwGetKey(glfwWindow, GLFW_KEY_S) == GLFW_PRESS)
+  if (keyDown(glfwWindow, GLFW_KEY_S))
     wish -= forward;
-  if (glfwGetKey(glfwWindow, GLFW_KEY_D) == GLFW_PRESS)
+  if (keyDown(glfwWindow, GLFW_KEY_D))
     wish += right;
-  if (glfwGetKey(glfwWindow, GLFW_KEY_A) == GLFW_PRESS)
+  if (keyDown(glfwWindow, GLFW_KEY_A))
     wish -= right;
   if (glm::dot(wish, wish) > 0.f) {
-    float speed = glfwGetKey(glfwWindow, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ? SPRINT_SPEED : WALK_SPEED;
+    float speed = keyDown(glfwWindow, GLFW_KEY_LEFT_CONTROL) ? tuning.sprintSpeed : tuning.walkSpeed;
     if (bodyInWater())
-      speed = SWIM_SPEED;
+      speed = tuning.swimSpeed;
     wish = glm::normalize(wish) * speed;
   }
-  bool jumpHeld = glfwGetKey(glfwWindow, GLFW_KEY_SPACE) == GLFW_PRESS;
+  bool jumpHeld = keyDown(glfwWindow, GLFW_KEY_SPACE);
   if (scripted) {
     wish = scriptedWish;
     jumpHeld = scriptedJump;
@@ -183,14 +186,14 @@ void PlayerController::step(float h, glm::vec2 wishVelocity, bool jumpHeld) {
     velocity.y += WATER_GRAVITY * h;
     velocity.y *= std::exp(-WATER_DRAG * h);
   } else {
-    velocity.y = std::min(velocity.y + GRAVITY * h, TERMINAL_VELOCITY);
+    velocity.y = std::min(velocity.y + tuning.gravity * h, TERMINAL_VELOCITY);
   }
   if (jumpHeld) {
     if (onGround) {
-      velocity.y = -JUMP_SPEED;
+      velocity.y = -tuning.jumpSpeed;
     } else if (feetInWater()) {
       // Pushing against a ledge while swimming hops out like a jump; otherwise swim up.
-      velocity.y = blockedHorizontally ? -JUMP_SPEED : std::min(velocity.y, -SWIM_UP_SPEED);
+      velocity.y = blockedHorizontally ? -tuning.jumpSpeed : std::min(velocity.y, -SWIM_UP_SPEED);
     }
   }
 
