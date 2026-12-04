@@ -23,6 +23,12 @@ constexpr int FEATURE_RADIUS = 4;
 constexpr int FEATURE_MARGIN = FEATURE_RADIUS + 1;
 constexpr int MARGIN = FEATURE_MARGIN + 1;
 constexpr int FEATURE_CELL = 5; // one feature candidate per 5x5 cell of a world-aligned grid
+constexpr int CAVE_CELL = 4;    // cave lattice spacing (all axes), finer than terrain for round tunnels
+constexpr int CAVE_NODES_Y = CHUNK_SIZE_Y / CAVE_CELL + 1;
+constexpr int LAVA_LEVEL = 12;  // cave air at or below this height is lava
+constexpr int ORE_CELL = 8;     // one ore vein candidate per 8x8x8 world-aligned cell
+// Temporary marker for carved cave air during generation (so cave floors don't get grass).
+constexpr BlockState CAVE_AIR = static_cast<BlockState>(BLOCK_STATE_COUNT);
 constexpr int WORK = CHUNK_SIZE_X + 2 * MARGIN;
 // Density lattice spacing (world-aligned, so neighbouring chunks sample identical nodes).
 constexpr int CELL_XZ = 4;
@@ -321,6 +327,30 @@ BlockState choosePlant(Biome biome, BlockState ground, float r, float patch, flo
   return BlockState::AIR;
 }
 
+// Which ore (if any) a vein in a cell at `height` would be, given the stone it replaces.
+BlockState chooseOre(float r, int height, Biome biome) {
+  if (biome == Biome::Badlands && height > SEA_LEVEL && r < 0.25f)
+    return BlockState::EMERALD_ORE;
+  if (biome == Biome::Mountains && height > 130 && r < 0.12f)
+    return BlockState::RUBY_ORE;
+  // Cumulative bands: rare deep ores first, then coal (most common), then iron.
+  if (height <= 20 && r < 0.12f)
+    return BlockState::DIAMOND_ORE;
+  if (height <= 50 && r < 0.22f)
+    return BlockState::GOLD_ORE;
+  if (height >= 30 && r < 0.6f)
+    return BlockState::COAL_ORE;
+  if (height <= 140 && r < 0.85f)
+    return BlockState::IRON_ORE;
+  return BlockState::AIR;
+}
+
+bool oreHost(BlockState s, BlockState ore) {
+  if (ore == BlockState::EMERALD_ORE)
+    return s == BlockState::RED_ROCK;
+  return s == BlockState::STONE || s == BlockState::GREYSTONE;
+}
+
 // Badlands rock bands by height (dramatic stripes on cliffs and pillars).
 BlockState badlandsBand(int height, int seed) {
   const uint32_t h = hash(0, height / 2, 0, seed + 77) % 10;
@@ -404,6 +434,10 @@ WorldGenerator::WorldGenerator(int seed) : seed{seed} {
   configure(islandNoise, seed + 11, 0.016f, 2);
   configure(islandHeightNoise, seed + 12, 0.01f, 1);
   configure(surfaceNoise, seed + 13, 0.05f, 2);
+  configure(cheeseNoise, seed + 14, 0.018f, 2);
+  configure(spaghettiNoiseA, seed + 15, 0.022f, 1);
+  configure(spaghettiNoiseB, seed + 16, 0.022f, 1);
+  configure(caveEntranceNoise, seed + 17, 0.012f, 1);
 }
 
 Climate WorldGenerator::climateAt(int x, int z) const {
@@ -609,6 +643,61 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
     }
   }
 
+  // --- 2b. Caves: cheese caverns + spaghetti tunnels from a finer world-aligned lattice. Raw noise
+  // values are interpolated; abs/thresholds are applied per block so tunnels stay round.
+  {
+    const int cnx0 = floorDiv(x0, CAVE_CELL) * CAVE_CELL, cnz0 = floorDiv(z0, CAVE_CELL) * CAVE_CELL;
+    const int cnx = floorDiv(x0 + WORK - 1 - cnx0, CAVE_CELL) + 2, cnz = floorDiv(z0 + WORK - 1 - cnz0, CAVE_CELL) + 2;
+    std::vector<glm::vec3> caveNodes(static_cast<size_t>(cnx) * cnz * CAVE_NODES_Y);
+    for (int ix = 0; ix < cnx; ix++)
+      for (int iz = 0; iz < cnz; iz++)
+        for (int k = 0; k < CAVE_NODES_Y; k++) {
+          const float fx = static_cast<float>(cnx0 + ix * CAVE_CELL), fz = static_cast<float>(cnz0 + iz * CAVE_CELL);
+          const float fy = static_cast<float>(k * CAVE_CELL);
+          caveNodes[(static_cast<size_t>(ix) * cnz + iz) * CAVE_NODES_Y + k] = {
+              cheeseNoise.GetNoise(fx, fy * 1.6f, fz), spaghettiNoiseA.GetNoise(fx, fy * 1.3f, fz),
+              spaghettiNoiseB.GetNoise(fx, fy * 1.3f, fz)};
+        }
+
+    std::array<glm::vec3, CAVE_NODES_Y> col{};
+    for (int lx = 0; lx < WORK; lx++) {
+      for (int lz = 0; lz < WORK; lz++) {
+        const int x = x0 + lx, z = z0 + lz;
+        const int top = topHeight[lx * WORK + lz];
+        const bool dry = top > SEA_LEVEL + 1;
+        // Most caves stay well below the surface; rare entrances open them to the sky.
+        const bool entrance =
+            dry && caveEntranceNoise.GetNoise(static_cast<float>(x), static_cast<float>(z)) > 0.55f;
+        const int ceiling = entrance ? top + 1 : top - (dry ? 8 : 12);
+
+        const int ix = floorDiv(x - cnx0, CAVE_CELL), iz = floorDiv(z - cnz0, CAVE_CELL);
+        const float tx = static_cast<float>(x - cnx0 - ix * CAVE_CELL) / CAVE_CELL;
+        const float tz = static_cast<float>(z - cnz0 - iz * CAVE_CELL) / CAVE_CELL;
+        for (int k = 0; k < CAVE_NODES_Y; k++) {
+          auto node = [&](int dx, int dz) {
+            return caveNodes[(static_cast<size_t>(ix + dx) * cnz + (iz + dz)) * CAVE_NODES_Y + k];
+          };
+          col[k] = glm::mix(glm::mix(node(0, 0), node(1, 0), tx), glm::mix(node(0, 1), node(1, 1), tx), tz);
+        }
+        BlockState *blocks = column(lx, lz);
+        for (int y = 0; y < CHUNK_SIZE_Y; y++) {
+          const int height = CHUNK_SIZE_Y - y;
+          if (height <= 4 || height >= ceiling || blocks[y] != BlockState::STONE)
+            continue;
+          const int k = height / CAVE_CELL;
+          const float t = static_cast<float>(height - k * CAVE_CELL) / CAVE_CELL;
+          const glm::vec3 v = k + 1 < CAVE_NODES_Y ? glm::mix(col[k], col[k + 1], t) : col[k];
+          // Caverns get rarer towards the surface; tunnels are everywhere below it.
+          const float cheeseThreshold = 0.62f + 0.12f * clamp01(static_cast<float>(height - 40) / 80.f);
+          const bool cheese = v.x > cheeseThreshold;
+          const bool spaghetti = std::max(std::abs(v.y), std::abs(v.z)) < 0.07f;
+          if (cheese || spaghetti)
+            blocks[y] = CAVE_AIR;
+        }
+      }
+    }
+  }
+
   // --- 3. Surface rules, top-down per column.
   for (int lx = 0; lx < WORK; lx++) {
     for (int lz = 0; lz < WORK; lz++) {
@@ -631,6 +720,8 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
       bool underWater = false;
       for (int y = 0; y < CHUNK_SIZE_Y; y++) {
         const BlockState state = blocks[y];
+        if (state == CAVE_AIR)
+          continue; // cave floors aren't surfaces (no grass underground)
         if (state != BlockState::STONE) {
           depth = -1;
           underWater = state == BlockState::WATER;
@@ -677,6 +768,54 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
           blocks[surfaceY] = BlockState::ICE;
       }
     }
+  }
+
+  // Cave air becomes real air, or lava deep down.
+  for (BlockState &state : work) {
+    if (state == CAVE_AIR)
+      state = BlockState::AIR;
+  }
+  for (int lx = 0; lx < WORK; lx++)
+    for (int lz = 0; lz < WORK; lz++) {
+      BlockState *blocks = column(lx, lz);
+      for (int height = 5; height <= LAVA_LEVEL; height++)
+        if (blocks[CHUNK_SIZE_Y - height] == BlockState::AIR)
+          blocks[CHUNK_SIZE_Y - height] = BlockState::LAVA;
+    }
+
+  // --- 3b. Ore veins: one candidate per world-aligned 8x8x8 cell, radius <= 2 (within the margin,
+  // so border-consistent), replacing only host rock, in global cell order.
+  {
+    const int ocx0 = floorDiv(x0, ORE_CELL), ocx1 = floorDiv(x0 + WORK - 1, ORE_CELL);
+    const int ocz0 = floorDiv(z0, ORE_CELL), ocz1 = floorDiv(z0 + WORK - 1, ORE_CELL);
+    for (int ocx = ocx0; ocx <= ocx1; ocx++)
+      for (int ocz = ocz0; ocz <= ocz1; ocz++)
+        for (int ocy = 0; ocy < CHUNK_SIZE_Y / ORE_CELL; ocy++) {
+          uint32_t h = hash(ocx * 31 + ocy, 1777, ocz, seed);
+          const int vx = ocx * ORE_CELL + static_cast<int>(h % ORE_CELL);
+          const int vz = ocz * ORE_CELL + static_cast<int>((h >> 4) % ORE_CELL);
+          const int vh = ocy * ORE_CELL + static_cast<int>((h >> 8) % ORE_CELL);
+          const int lx = vx - x0, lz = vz - z0;
+          if (lx < 1 || lz < 1 || lx >= WORK - 1 || lz >= WORK - 1 || vh < 5)
+            continue;
+          const BlockState ore = chooseOre(static_cast<float>((h >> 12) & 1023) / 1024.f, vh,
+                                           columns[lx * WORK + lz].biome);
+          if (ore == BlockState::AIR)
+            continue;
+          const int size = 3 + static_cast<int>((h >> 22) % 6); // blocks in the vein
+          int px = lx, ph = vh, pz = lz;
+          for (int i = 0; i < size; i++) {
+            if (px >= 0 && pz >= 0 && px < WORK && pz < WORK && ph > 4 && ph < CHUNK_SIZE_Y) {
+              BlockState &target = column(px, pz)[CHUNK_SIZE_Y - ph];
+              if (oreHost(target, ore))
+                target = ore;
+            }
+            h = h * 1664525u + 1013904223u; // random walk, staying within 2 of the centre
+            px = std::clamp(px + static_cast<int>((h >> 16) % 3) - 1, lx - 2, lx + 2);
+            ph = std::clamp(ph + static_cast<int>((h >> 20) % 3) - 1, vh - 2, vh + 2);
+            pz = std::clamp(pz + static_cast<int>((h >> 24) % 3) - 1, lz - 2, lz + 2);
+          }
+        }
   }
 
   // --- 4. Plants (per column) and features (trees etc., possibly crossing chunk borders).

@@ -67,6 +67,7 @@ struct BlockProperties {
   bool breakable = true;   // can be targeted and broken
   bool biomeTint = false;  // tint.rgb is multiplied by the biome's grass/foliage colour
   bool biomeTintTopOnly = false; // ...on the top face only (grass: its sides are mostly dirt)
+  bool emissive = false;   // glows: not darkened by the cave/shade light approximation
 };
 
 namespace block_props {
@@ -142,6 +143,7 @@ inline const BlockProperties &blockProperties(BlockState state) {
     lava.tint = {2.2f, 1.6f, 1.2f, 1.f}; // > 1: stays bright regardless of lighting (cheap glow)
     lava.solid = false;
     lava.breakable = false;
+    lava.emissive = true;
     t[LAVA] = lava;
 
     t[COAL_ORE] = cube(tex::COAL_ORE);

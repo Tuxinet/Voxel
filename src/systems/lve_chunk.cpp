@@ -138,6 +138,30 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   }
   auto getBlock = [&blocks](int32_t x, int32_t y, int32_t z) { return blocks->get(x, y, z); };
 
+  // Sky light approximation (no light propagation yet): per column, the highest block that
+  // blocks light (opaque or leaves). A face whose open side is below it is dimmed by depth, so
+  // caves get dark and overhangs, floating islands and canopies cast shade.
+  std::vector<int> skyTop(ChunkData::SIZE_X * ChunkData::SIZE_Z, CHUNK_SIZE_Y);
+  for (int px = 0; px < ChunkData::SIZE_X; px++)
+    for (int pz = 0; pz < ChunkData::SIZE_Z; pz++) {
+      const int x = blocks->originX() + px, z = blocks->originZ() + pz;
+      for (int y = 0; y < CHUNK_SIZE_Y; y++) {
+        const BlockProperties &p = blockProperties(blocks->get(x, y, z));
+        if (p.layer == RenderLayer::Solid || (p.layer == RenderLayer::Cutout && p.shape == BlockShape::Cube)) {
+          skyTop[px * ChunkData::SIZE_Z + pz] = y;
+          break;
+        }
+      }
+    }
+  // Light at an open block position (x, y, z), 0.22..1: dark enough to read as a cave, light
+  // enough to see without light sources.
+  auto skyLight = [&](int32_t x, int32_t y, int32_t z) {
+    const int top = skyTop[(x - blocks->originX()) * ChunkData::SIZE_Z + (z - blocks->originZ())];
+    if (y < top)
+      return 1.f;
+    return std::clamp(1.f - static_cast<float>(y - top + 1) / 18.f, 0.22f, 1.f);
+  };
+
   static const auto faceVertices = [] {
     std::array<std::array<LveModel::Vertex, 6>, 6> result{};
     for (size_t i = 0; i < FACES.size(); i++)
@@ -176,7 +200,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           glm::vec3 color = glm::vec3(props.tint) * jitter;
           if (props.biomeTint)
             color *= blocks->tintAt(x, z);
-          const glm::vec4 tint{color, 1.f};
+          const glm::vec4 tint{color * skyLight(x, y, z), 1.f};
           const glm::vec3 tex{static_cast<float>(props.side.tile), 1.f, 0.f};
           const glm::vec3 offset{x - global_x, y, z - global_z};
           auto &out = layerVertices[static_cast<size_t>(props.layer)];
@@ -206,6 +230,8 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           // shortening too, but a flat sea never has those.
           const float drop = (f.face == Face::Top && neighbor != state) ? props.surfaceDrop : 0.f;
           glm::vec4 faceTint = tint;
+          if (!props.emissive)
+            faceTint = glm::vec4(glm::vec3(faceTint) * skyLight(x + f.dx, y + f.dy, z + f.dz), faceTint.a);
           if (props.biomeTint && (!props.biomeTintTopOnly || f.face == Face::Top))
             faceTint = glm::vec4(glm::vec3(tint) * blocks->tintAt(x, z), tint.a);
           if (props.layer == RenderLayer::Translucent) {

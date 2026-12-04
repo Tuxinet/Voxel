@@ -289,6 +289,14 @@ near via a sorted index buffer:
      beaches, rivers, shores), red sand + rock bands (badlands), snow only in mountains/tundra
      above a noisy snow line, stone on steep slopes, gravel/sand under water, greystone deep
      down, ice on cold seas.
+  5b. Caves (before surface rules): cheese caverns (3D noise above a depth-dependent threshold)
+     + spaghetti tunnels (two 3D noises both near 0) on a finer world-aligned 4×4×4 lattice;
+     raw values interpolated, abs/thresholds per block. Kept ≥ 8 blocks under dry ground and
+     ≥ 12 under water, except where entrance noise lets them open to the sky. Carved blocks are
+     a temporary `CAVE_AIR` marker during surface rules (no grass on cave floors), then air,
+     or lava at height ≤ 12. Ores: one vein candidate per world-aligned 8×8×8 cell (random walk
+     within radius 2, host rock only): diamond ≤ 20, gold ≤ 50, coal ≥ 30, iron ≤ 140, emerald in
+     badlands red rock, ruby in high mountains.
   6. Plants per column (`choosePlant`: grass tufts, flowers in single-colour patches, ferns,
      mushrooms, wheat, dead bushes, pebbles by biome/ground), then features from a
      world-aligned 5×5 cell grid, one jittered candidate per cell (`chooseFeature` /
@@ -300,6 +308,10 @@ near via a sorted index buffer:
   `FeatureCanvas` priorities (wood/caps overwrite leaves/plants/air; leaves only fill air/plants)
   keep overlaps order-independent. `WorldGenTest` checks this (it also counts feature blocks in
   the compared overlaps, so you know trees actually crossed borders).
+- **Shade/cave light** (mesher, `skyLight` in `lve_chunk.cpp`): a cheap stand-in for light
+  propagation. Per column, the highest light-blocking block (opaque or leaves); faces whose open
+  side is below it are dimmed by depth (down to 22%). Caves get dark, overhangs/islands/canopies
+  cast shade. Light doesn't spread sideways yet. `emissive` blocks (lava) are exempt.
 - Tint colours in code (`BlockProperties::tint`, foliage tints) are **linear**: shading is linear
   and the swapchain encodes to sRGB, so sRGB-looking values come out washed out.
 - Seed: `world.seed` setting (default 1337, `VOXEL_SEED` overrides). `LveWorld::reset(seed)`
