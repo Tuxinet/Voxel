@@ -20,6 +20,7 @@ template <typename S, typename F> void visitSettings(S &s, F &&f) {
   f("camera.mouse_sensitivity", s.player.mouseSensitivity);
   f("camera.invert_mouse_y", s.player.invertMouseY);
 
+  f("world.seed", s.worldSeed);
   f("world.render_distance_chunks", s.renderDistanceChunks);
   f("world.distance_fog", s.distanceFog);
   f("world.fog_start_fraction", s.fogStartFraction);
@@ -169,6 +170,8 @@ bool saveSettings(const Settings &settings, const std::string &path) {
 }
 
 void applyEnvironmentOverrides(Settings &settings) {
+  if (const char *seed = std::getenv("VOXEL_SEED"))
+    settings.worldSeed = std::atoi(seed);
   if (std::getenv("VOXEL_NO_SORT"))
     settings.translucentSorting = false;
   if (std::getenv("VOXEL_STRESS_REMESH"))

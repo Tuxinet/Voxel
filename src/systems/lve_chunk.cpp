@@ -34,7 +34,7 @@ std::atomic<uint64_t> LveChunk::meshCount{0};
 std::shared_ptr<const ChunkData> LveChunk::data() {
   std::lock_guard<std::mutex> lock(m_dataMutex);
   if (!m_data)
-    m_data = generator.generate(m_pos_x, m_pos_z);
+    m_data = generator->generate(m_pos_x, m_pos_z);
   return m_data;
 }
 
@@ -173,7 +173,10 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           // Plants: always drawn (nothing hides them), slight brightness variation.
           static const auto cross = Block::crossVertices();
           const float jitter = 0.9f + 0.1f * blockNoise(x, y, z);
-          const glm::vec4 tint{glm::vec3(props.tint) * jitter, 1.f};
+          glm::vec3 color = glm::vec3(props.tint) * jitter;
+          if (props.biomeTint)
+            color *= blocks->tintAt(x, z);
+          const glm::vec4 tint{color, 1.f};
           const glm::vec3 tex{static_cast<float>(props.side.tile), 1.f, 0.f};
           const glm::vec3 offset{x - global_x, y, z - global_z};
           auto &out = layerVertices[static_cast<size_t>(props.layer)];
@@ -202,9 +205,12 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           // Only the exposed top face sinks; side faces against air at the surface would need
           // shortening too, but a flat sea never has those.
           const float drop = (f.face == Face::Top && neighbor != state) ? props.surfaceDrop : 0.f;
+          glm::vec4 faceTint = tint;
+          if (props.biomeTint && (!props.biomeTintTopOnly || f.face == Face::Top))
+            faceTint = glm::vec4(glm::vec3(tint) * blocks->tintAt(x, z), tint.a);
           if (props.layer == RenderLayer::Translucent) {
             appendQuad(translucentVertices, translucentCentres, faceVertices[i], offset,
-                       textureForFace(props, f.face), tint, drop);
+                       textureForFace(props, f.face), faceTint, drop);
             if (fluid) {
               // Fluid depth behind each corner. Exposed top faces average the 4 columns around
               // the corner (land counts as 0, so shores fade out smoothly); other faces are
@@ -224,7 +230,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
               }
             }
           } else {
-            appendFace(vertices, faceVertices[i], offset, textureForFace(props, f.face), tint, drop);
+            appendFace(vertices, faceVertices[i], offset, textureForFace(props, f.face), faceTint, drop);
           }
         }
       }

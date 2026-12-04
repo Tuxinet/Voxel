@@ -3,6 +3,9 @@
 #include "block_types.hpp"
 #include "lve_chunk_size.hpp"
 
+// libs
+#include <glm/glm.hpp>
+
 // std
 #include <cstdint>
 #include <vector>
@@ -24,6 +27,10 @@ struct ChunkData {
   int chunkZ = 0;
   // y is the fastest-varying index, so a column is contiguous.
   std::vector<BlockState> blocks = std::vector<BlockState>(SIZE_X * SIZE_Z * SIZE_Y, BlockState::AIR);
+  // Per column (padded): biome id (world_generator.hpp's Biome) and the foliage/grass colour
+  // multiplier for biome-tinted blocks.
+  std::vector<uint8_t> biomes = std::vector<uint8_t>(SIZE_X * SIZE_Z, 0);
+  std::vector<glm::vec3> tints = std::vector<glm::vec3>(SIZE_X * SIZE_Z, glm::vec3{1.f});
 
   int originX() const { return chunkX * CHUNK_SIZE_X - PAD; } // world x of padded index 0
   int originZ() const { return chunkZ * CHUNK_SIZE_Z - PAD; }
@@ -43,6 +50,9 @@ struct ChunkData {
       return BlockState::STONE;
     return blocks[index(x - originX(), y, z - originZ())];
   }
+
+  glm::vec3 tintAt(int x, int z) const { return tints[(x - originX()) * SIZE_Z + (z - originZ())]; }
+  uint8_t biomeAt(int x, int z) const { return biomes[(x - originX()) * SIZE_Z + (z - originZ())]; }
 
   void set(int x, int y, int z, BlockState state) {
     if (y >= 0 && y < SIZE_Y && contains(x, z))

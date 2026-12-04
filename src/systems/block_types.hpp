@@ -65,7 +65,8 @@ struct BlockProperties {
   BlockShape shape = BlockShape::Cube;
   bool solid = true;       // collides with the player
   bool breakable = true;   // can be targeted and broken
-  bool biomeTint = false;  // tint.rgb is replaced by the biome's grass/foliage colour
+  bool biomeTint = false;  // tint.rgb is multiplied by the biome's grass/foliage colour
+  bool biomeTintTopOnly = false; // ...on the top face only (grass: its sides are mostly dirt)
 };
 
 namespace block_props {
@@ -115,11 +116,12 @@ inline const BlockProperties &blockProperties(BlockState state) {
 
     t[STONE] = cube(tex::STONE);
     t[DIRT] = cube(tex::DIRT);
-    t[GRASS] = cube(tex::GRASS_TOP, tex::GRASS_SIDE, tex::DIRT);
+    t[GRASS] = biomeTinted(cube(tex::GRASS_TOP, tex::GRASS_SIDE, tex::DIRT));
+    t[GRASS].biomeTintTopOnly = true;
     t[SAND] = cube(tex::SAND);
     t[ICE] = with(cube(tex::ICE, RenderLayer::Translucent), {0.9f, 0.95f, 1.f, 0.5f});
     t[GLASS] = cube(tex::GLASS, RenderLayer::Cutout);
-    t[LEAVES] = cube(tex::LEAVES, RenderLayer::Cutout);
+    t[LEAVES] = biomeTinted(cube(tex::LEAVES, RenderLayer::Cutout));
 
     t[LOG] = cube(tex::LOG_TOP, tex::LOG_SIDE, tex::LOG_TOP);
     t[BIRCH_LOG] = cube(tex::BIRCH_TOP, tex::BIRCH_SIDE, tex::BIRCH_TOP);

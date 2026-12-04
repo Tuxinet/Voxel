@@ -34,8 +34,15 @@ public:
   void setBlock(glm::ivec3 pos, BlockState state);
   const LveWorldEdits &getEdits() const { return edits; }
 
+  // Throws away all chunks and edits and starts over with a new seed.
+  void reset(int seed);
+  const WorldGenerator &getGenerator() const { return *generator; }
+  // A dry land column near the origin to spawn on (spiral search over the climate map).
+  glm::ivec2 findSpawnColumn() const;
+
 private:
   void initializeChunk(int32_t x, int32_t z);
+  void markAllUnloaded();
 
   std::map<std::pair<int, int>, std::shared_ptr<LveChunk>> m_world{};
 
@@ -43,6 +50,6 @@ private:
   LveDeletionQueue &deletionQueue;
   LveUploadQueue &uploadQueue;
   LveWorldEdits edits;
-  WorldGenerator generator{1};
+  std::shared_ptr<const WorldGenerator> generator = std::make_shared<WorldGenerator>(1);
 };
 } // namespace lve

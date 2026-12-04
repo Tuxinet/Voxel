@@ -67,6 +67,11 @@ public:
     return snapshot;
   }
 
+  void clear() {
+    std::unique_lock lock(mutex);
+    buckets.clear();
+  }
+
   size_t count() const {
     std::shared_lock lock(mutex);
     size_t total = 0;

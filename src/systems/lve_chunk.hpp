@@ -47,10 +47,11 @@ public:
   // always shared (render system + meshing jobs keep them alive).
   static std::shared_ptr<LveChunk> createChunk(int32_t chunk_x, int32_t chunk_z, LveDevice &device,
                                                LveDeletionQueue &deletionQueue, LveUploadQueue &uploadQueue,
-                                               const LveWorldEdits &edits, const WorldGenerator &generator) {
+                                               const LveWorldEdits &edits,
+                                               std::shared_ptr<const WorldGenerator> generator) {
     static id_t currentId = 0;
     return std::shared_ptr<LveChunk>(
-        new LveChunk{chunk_x, chunk_z, currentId++, device, deletionQueue, uploadQueue, edits, generator});
+        new LveChunk{chunk_x, chunk_z, currentId++, device, deletionQueue, uploadQueue, edits, std::move(generator)});
   }
 
   LveChunk(const LveChunk &) = delete;
@@ -134,9 +135,10 @@ public:
 
 private:
   LveChunk(int32_t chunk_x, int32_t chunk_z, id_t objId, LveDevice &device, LveDeletionQueue &deletionQueue,
-           LveUploadQueue &uploadQueue, const LveWorldEdits &edits, const WorldGenerator &generator)
+           LveUploadQueue &uploadQueue, const LveWorldEdits &edits,
+           std::shared_ptr<const WorldGenerator> generator)
       : m_pos_x{chunk_x}, m_pos_z{chunk_z}, id{objId}, lveDevice(device), deletionQueue(deletionQueue),
-        uploadQueue(uploadQueue), edits(edits), generator(generator) {
+        uploadQueue(uploadQueue), edits(edits), generator(std::move(generator)) {
     transform.translation.x = chunk_x * CHUNK_SIZE_X;
     transform.translation.z = chunk_z * CHUNK_SIZE_Z;
   };
@@ -160,7 +162,8 @@ private:
   LveDeletionQueue &deletionQueue;
   LveUploadQueue &uploadQueue;
   const LveWorldEdits &edits;
-  const WorldGenerator &generator;
+  // Shared, so a world reset (new seed) can't pull it out from under a running mesh job.
+  std::shared_ptr<const WorldGenerator> generator;
 
   std::mutex m_dataMutex;
   std::shared_ptr<const ChunkData> m_data{};

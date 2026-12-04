@@ -96,6 +96,7 @@ FirstApp::FirstApp() {
     std::cout << "Settings: using defaults (" << settingsFilePath() << " not found)" << std::endl;
   savedSettings = serializeSettings(settings);
   applyEnvironmentOverrides(settings);
+  world.reset(settings.worldSeed);
 
   std::error_code error; // ImGui writes its layout file there too; make sure the folder exists
   std::filesystem::create_directories(settingsDirectory(), error);
@@ -162,8 +163,9 @@ void FirstApp::run() {
 
   auto viewerObject = LveGameObject::createGameObject();
   PlayerController player{lveWindow, world, settings.player};
-  // Spawn standing on the shore west of the sea at (-20, 0), facing the water (+x).
-  player.spawnOnSurface(-20, 0);
+  // Spawn standing on dry land near the origin.
+  const glm::ivec2 spawn = world.findSpawnColumn();
+  player.spawnOnSurface(spawn.x, spawn.y);
   player.setRotation({-0.2f, glm::half_pi<float>(), 0.f});
   // Dev aid: VOXEL_CAMERA="x,y,z,pitch,yaw" sets the eye pose and starts in creative mode so
   // the pose holds still (handy for screenshots).
@@ -280,7 +282,8 @@ void FirstApp::run() {
       player.setMode(stats.creative ? PlayerController::Mode::Survival : PlayerController::Mode::Creative);
     if (actions.respawn) {
       player.setMode(PlayerController::Mode::Survival);
-      player.spawnOnSurface(-20, 0);
+      const glm::ivec2 respawn = world.findSpawnColumn();
+      player.spawnOnSurface(respawn.x, respawn.y);
     }
     if (actions.remeshAll) {
       for (auto &chunk : world.getChunksAroundPosition(stats.chunk.x, stats.chunk.y, settings.renderDistanceChunks))

@@ -28,6 +28,7 @@ struct Settings {
   float fovDegrees = 50.f;
 
   // World / rendering
+  int worldSeed = 1337;
   int renderDistanceChunks = 15;
   bool distanceFog = true;
   float fogStartFraction = 0.55f; // fog starts at this fraction of the visible distance
@@ -56,7 +57,8 @@ bool loadSettings(Settings &settings, const std::string &path);
 bool saveSettings(const Settings &settings, const std::string &path);
 // The file's contents for `settings`. Also used to detect unsaved changes.
 std::string serializeSettings(const Settings &settings);
-// Env switches (VOXEL_NO_SORT, VOXEL_STRESS_REMESH) win over the file; apply after loading.
+// Env switches (VOXEL_SEED, VOXEL_NO_SORT, VOXEL_STRESS_REMESH) win over the file; apply after
+// loading. (A VOXEL_SEED override does get saved if settings are saved during that run.)
 void applyEnvironmentOverrides(Settings &settings);
 
 } // namespace lve

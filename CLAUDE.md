@@ -242,8 +242,8 @@ near via a sorted index buffer:
   (pose `16,124,28,-0.46,0` looks at it), a glass wall and a leaf block (pose
   `30,128,30,-0.3,0`), and a platform showing every block type in enum order 2 blocks apart
   at z = 61 (poses `34,135.5,45,-0.35,0` and `74,137.2,52,-0.3,0`); `VOXEL_NO_SORT=1` disables quad sorting to compare.
-- Good test poses for water: shore `-10,146,0,-0.35,1.5708`, underwater `90,165,0,0,1.5708`
-  (the coast runs along x ≈ 0 near z = 0; the sea deepens towards +x).
+- Test poses depend on the seed: get coordinates from `WorldPreview` (it prints a camera y per
+  biome).
 
 ## Fog and sky
 
@@ -272,8 +272,34 @@ near via a sorted index buffer:
   Vulkan) and `lve_block.hpp` (face geometry).
 - Timing: overlay/autofly log show average generate and mesh ms per chunk (`averageGenerateMs`,
   `averageMeshMs`). Baseline before the array refactor was ~17.9 ms combined; after, ~0.6 + ~3.2 ms.
-- Current terrain (step 1, same as before): height = `100 + noise(x*0.2, z*0.2) * 50`
-  (OpenSimplex2 FBm, 5 octaves, seed 1), rule in `blockFromHeight`.
+- **Terrain model** (`world_generator.cpp`), heights measured upward, `SEA_LEVEL` = 100:
+  1. `climateAt`: domain-warped 2D noises: continentalness, erosion, peaks (ridged), hills,
+     temperature, humidity, weirdness, river (|noise|).
+  2. `shapeAt`: continuous shape from climate: base height (continent spline + mountains on
+     low erosion up to ~245 + hills), 3D-noise amplitude (cliffs/overhangs in mountains,
+     pillars/arches in badlands), river valleys carving a channel below sea level, floating
+     islands (flat top ~190, hanging stone bottom) in high-weirdness spots. Shape is continuous,
+     so biome borders blend.
+  3. `density = baseHeight − h + amplitude·noise3D` (+ islands) sampled on a world-aligned
+     lattice (4×8×4) and trilinearly interpolated. World-aligned nodes = identical results
+     in neighbouring chunks.
+  4. `biomeAt` picks the biome (surface + decoration only). `foliageTint` gives the
+     grass/leaf colour multiplier stored per column in `ChunkData::tints`.
+  5. Surface rules top-down per column (depth below air/water): grass/dirt, sand (desert,
+     beaches, rivers, shores), red sand + rock bands (badlands), snow only in mountains/tundra
+     above a noisy snow line, stone on steep slopes, gravel/sand under water, greystone deep
+     down, ice on cold seas.
+- Each chunk is generated in a work volume with a 5-block margin (for features crossing
+  borders), then the chunk + 1-block border is copied into `ChunkData`.
+- Seed: `world.seed` setting (default 1337, `VOXEL_SEED` overrides). `LveWorld::reset(seed)`
+  drops all chunks and edits; the generator is a `shared_ptr` so running jobs keep theirs.
+  Spawn: `LveWorld::findSpawnColumn` spirals out for dry, gentle land (no island overhead).
+- Tools (no Vulkan, CMake targets): `WorldPreview <seed> [size] [blocks/px] [out.ppm]` renders a
+  biome map and prints biome shares plus example coordinates and `VOXEL_CAMERA` heights per
+  biome and for a floating island. `WorldGenTest [seed]` checks determinism and that
+  neighbouring chunks agree on every shared column (run it after any generator change).
+- Tuning workflow: change constants in `climateAt`/`shapeAt`/`biomeAt`, rebuild `WorldPreview`,
+  look at the map for 2–3 seeds, then screenshot in game with poses from its output.
 - Block color variation comes from a deterministic position hash (`blockNoise` in
   `lve_chunk.cpp`), so it's thread-safe and stable across remeshes.
 - Above height: WATER below sea level (100), else AIR. Surface: GRASS, then DIRT to depth 3,

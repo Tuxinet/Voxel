@@ -107,4 +107,34 @@ bool LveWorld::breakBlock(glm::ivec3 pos) {
     setBlock(above, BlockState::AIR);
   return true;
 }
+void LveWorld::markAllUnloaded() {
+  for (auto &[idx, chunk] : m_world)
+    chunk->unloaded = true;
+}
+
+void LveWorld::reset(int seed) {
+  markAllUnloaded(); // queued jobs for the old world become no-ops
+  m_world.clear();   // destructors retire GPU buffers to the deletion queue
+  edits.clear();
+  generator = std::make_shared<WorldGenerator>(seed);
+}
+
+glm::ivec2 LveWorld::findSpawnColumn() const {
+  // Walk outward in rings of 16 blocks; take the first dry, not-too-steep land column that
+  // isn't under a floating island.
+  for (int radius = 0; radius < 4096; radius += 16) {
+    for (int i = 0; i < std::max(1, radius / 2); i++) {
+      const float angle = static_cast<float>(i) / std::max(1, radius / 2) * 6.2831853f;
+      const int x = static_cast<int>(std::round(std::cos(angle) * radius));
+      const int z = static_cast<int>(std::round(std::sin(angle) * radius));
+      const ColumnInfo info = generator->describeColumn(x, z);
+      const bool land = info.biome != Biome::Ocean && info.biome != Biome::DeepOcean && info.biome != Biome::River &&
+                        info.biome != Biome::Beach;
+      if (land && info.shape.baseHeight > SEA_LEVEL + 3 && info.shape.baseHeight < 150.f &&
+          info.shape.amplitude < 12.f && info.shape.islandMask <= 0.f)
+        return {x, z};
+    }
+  }
+  return {0, 0};
+}
 } // namespace lve
