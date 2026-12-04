@@ -2,6 +2,7 @@
 
 // std
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 
 namespace lve {
@@ -47,5 +48,19 @@ std::vector<std::shared_ptr<LveChunk>> LveWorld::getChunksAroundPosition(int32_t
     std::cout << "Generated " << genCounter << " chunks" << std::endl;
 
   return chunks;
+}
+size_t LveWorld::unloadOutside(int32_t x, int32_t z, int32_t radius) {
+  size_t unloaded = 0;
+  for (auto it = m_world.begin(); it != m_world.end();) {
+    const auto [cx, cz] = it->first;
+    if (std::abs(cx - x) > radius || std::abs(cz - z) > radius) {
+      it->second->unloaded = true;
+      it = m_world.erase(it);
+      unloaded++;
+    } else {
+      ++it;
+    }
+  }
+  return unloaded;
 }
 } // namespace lve

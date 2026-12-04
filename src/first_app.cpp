@@ -152,6 +152,12 @@ void FirstApp::run() {
   auto currentTime = std::chrono::high_resolution_clock::now();
   const auto startTime = currentTime;
   const bool stressRemesh = std::getenv("VOXEL_STRESS_REMESH") != nullptr;
+  // Dev aid: VOXEL_AUTOFLY="vx,vz" moves the camera at a constant speed (blocks/s) and logs
+  // loaded-chunk counts, to exercise chunk streaming/unloading without input.
+  glm::vec2 autoFlyVelocity{0.f};
+  const char *autoFlyEnv = std::getenv("VOXEL_AUTOFLY");
+  const bool autoFly =
+      autoFlyEnv && std::sscanf(autoFlyEnv, "%f,%f", &autoFlyVelocity.x, &autoFlyVelocity.y) == 2;
   uint64_t frameCounter = 0;
 
   while (!lveWindow.shouldClose()) {
@@ -162,6 +168,13 @@ void FirstApp::run() {
     currentTime = newTime;
 
     cameraController.moveInPlaneXZ(lveWindow.getGLFWwindow(), frameTime, viewerObject);
+    if (autoFly) {
+      viewerObject.transform.translation += glm::vec3{autoFlyVelocity.x, 0.f, autoFlyVelocity.y} * frameTime;
+      if (frameCounter % 300 == 0)
+        std::cout << "autofly: at " << viewerObject.transform.translation.x << ","
+                  << viewerObject.transform.translation.z << ", " << world.loadedChunkCount() << " chunks loaded, "
+                  << deletionQueue.retiredCount() << " models retired" << std::endl;
+    }
     camera.setViewYXZ(viewerObject.transform.translation, viewerObject.transform.rotation);
 
     float aspect = lveRenderer.getAspectRatio();
@@ -189,6 +202,11 @@ void FirstApp::run() {
 
       // Dev aid: VOXEL_STRESS_REMESH=1 keeps remeshing the chunks around the camera, to
       // exercise deferred deletion (validation layers flag buffers freed while in use).
+      // Unload chunks a little beyond the render distance (the margin avoids load/unload
+      // churn when hovering at the edge).
+      world.unloadOutside(LveChunk::getChunkPositionX(camera.getPosition().x),
+                          LveChunk::getChunkPositionZ(camera.getPosition().z), RENDER_DISTANCE_CHUNKS + 2);
+
       if (stressRemesh && frameCounter % 10 == 0) {
         const auto cx = LveChunk::getChunkPositionX(camera.getPosition().x);
         const auto cz = LveChunk::getChunkPositionZ(camera.getPosition().z);

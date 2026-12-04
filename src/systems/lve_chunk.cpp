@@ -173,6 +173,8 @@ std::atomic<uint64_t> nextGeometryGeneration{1};
 } // namespace
 
 void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
+  if (unloaded)
+    return;
   hasStartedThread = true;
   dirtyMesh = false; // a remesh request arriving from now on schedules another run
 
@@ -286,7 +288,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
 
 void LveChunk::sortTranslucent(glm::vec3 cameraWorld) {
   const TranslucentDraw current = getTranslucent();
-  if (!current.geometry) {
+  if (unloaded || !current.geometry) {
     sortPending = false;
     return;
   }

@@ -56,6 +56,19 @@ public:
   LveChunk(const LveChunk &) = delete;
   LveChunk &operator=(const LveChunk &) = delete;
 
+  // In-flight frames may still draw this chunk's buffers, so they outlive it via the
+  // deletion queue. (Runs on whichever thread drops the last reference.)
+  ~LveChunk() {
+    std::lock_guard<std::mutex> lock(m_modelMutex);
+    for (auto &model : m_models)
+      deletionQueue.retire(std::move(model));
+    deletionQueue.retire(std::const_pointer_cast<TranslucentGeometry>(std::move(m_translucent.geometry)));
+    deletionQueue.retire(std::move(m_translucent.indices));
+  }
+
+  // Set by LveWorld when the chunk is unloaded; queued jobs for it become no-ops.
+  std::atomic<bool> unloaded{false};
+
   void addBlock(LveGameObject &block);
   using LayerModels = std::array<std::shared_ptr<LveModel>, RENDER_LAYER_COUNT>;
 

@@ -20,6 +20,12 @@ public:
   BlockState blockAtPosition(glm::vec3 position);
   std::vector<std::shared_ptr<LveChunk>> getChunksAroundPosition(int32_t x, int32_t z, int32_t radius);
 
+  // Drops chunks farther than `radius` chunks (Chebyshev) from chunk (x, z). Their GPU
+  // resources go through the deletion queue; jobs still holding them finish as no-ops.
+  // Returns the number unloaded.
+  size_t unloadOutside(int32_t x, int32_t z, int32_t radius);
+  size_t loadedChunkCount() const { return m_world.size(); }
+
 private:
   void initializeChunk(int32_t x, int32_t z);
 

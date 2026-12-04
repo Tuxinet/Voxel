@@ -35,7 +35,9 @@ cd build && ./LveEngine          # MUST run from build/ (see below)
 - No tests exist. Verify changes by building and running.
 
 Controls: WASD move, E/Q up/down, arrow keys look (`keyboard_movement_controller.hpp`).
-`VOXEL_CAMERA="x,y,z,pitch,yaw"` overrides the spawn pose. Useful for reproducible
+`VOXEL_CAMERA="x,y,z,pitch,yaw"` overrides the spawn pose. `VOXEL_AUTOFLY="vx,vz"` moves the
+camera at a constant speed (blocks/s) and logs loaded-chunk/retired-model counts (streaming
+test: steady at ~1023 chunks, ~365 MB RSS). Useful for reproducible
 screenshots (Hyprland: `hyprctl clients -j` for the window geometry, then `grim -g`). The
 window takes focus when it opens, so a user typing at that moment moves the camera.
 
@@ -71,7 +73,10 @@ models/                      .obj files from the tutorial (loaded but unused)
    copied in this frame's command buffer (before the render pass, with a barrier) and their
    `onReady` callbacks publish the new models. Only the main thread touches the queue.
 2. Gets all chunks within radius 15 of the camera's chunk from `LveWorld`
-   (31×31 = 961 chunks), creating missing `LveChunk`s on the fly (cheap; no data yet).
+   (31×31 = 961 chunks), creating missing `LveChunk`s on the fly (cheap; no data yet), and
+   unloads chunks beyond radius 17 (`LveWorld::unloadOutside`; the margin avoids churn).
+   An unloaded chunk's destructor retires its GPU buffers to the deletion queue (it can run
+   on any thread), and its `unloaded` flag turns queued jobs into no-ops.
 3. `ChunkRenderSystem::renderChunks`: for each chunk, if `dirtyMesh` and no job running,
    enqueue `generateMeshes()` on the thread pool and skip; otherwise draw its Solid model.
    Then `renderTranslucent` draws Translucent models, chunks sorted back to front.
@@ -189,7 +194,6 @@ near via a sorted index buffer:
 
 Not bugs to fix blindly — context for when touching nearby code.
 
-- Chunks are never unloaded (memory grows as you fly).
 - Every buffer is its own `vkAllocateMemory` (no sub-allocation). NVIDIA allows ~4096 live
   allocations; chunk unloading keeps us well under, but a VMA-style allocator would be the fix.
 - Meshes are non-indexed (6 verts/face, 60-byte vertices), so vertex compression is an
