@@ -259,7 +259,7 @@ void FirstApp::run() {
     stats.inWater = player.isInWater();
     stats.underwater = fog.underwater;
     stats.loadedChunks = world.loadedChunkCount();
-    stats.visibleChunks = visibleChunks;
+    stats.visibleChunks = chunkRenderSystem.getDrawnChunks();
     stats.pendingUploads = uploadQueue.pendingCount();
     stats.pendingDeletions = deletionQueue.pendingCount();
     stats.retiredModels = deletionQueue.retiredCount();
@@ -269,6 +269,10 @@ void FirstApp::run() {
     if (stats.hasTarget)
       stats.target = player.getTarget()->block;
     stats.blockEdits = world.getEdits().count();
+    stats.generator = world.getGeneratorShared();
+    stats.column = stats.generator->describeColumn(static_cast<int>(std::floor(stats.eye.x)),
+                                                   static_cast<int>(std::floor(stats.eye.z)));
+    stats.yaw = viewerObject.transform.rotation.y;
     stats.settingsPath = settingsFilePath();
     stats.settingsUnsaved = debugUi->isMenuOpen() && serializeSettings(settings) != savedSettings;
     const DebugActions actions = debugUi->build(settings, stats);
@@ -285,6 +289,14 @@ void FirstApp::run() {
       const glm::ivec2 respawn = world.findSpawnColumn();
       player.spawnOnSurface(respawn.x, respawn.y);
     }
+    if (actions.regenerateWorld) {
+      world.reset(settings.worldSeed);
+      const glm::ivec2 spawnColumn = world.findSpawnColumn();
+      player.spawnOnSurface(spawnColumn.x, spawnColumn.y);
+      std::cout << "World regenerated with seed " << settings.worldSeed << std::endl;
+    }
+    if (actions.teleport)
+      player.spawnOnSurface(actions.teleportTarget.x, actions.teleportTarget.y);
     if (actions.remeshAll) {
       for (auto &chunk : world.getChunksAroundPosition(stats.chunk.x, stats.chunk.y, settings.renderDistanceChunks))
         chunk->dirtyMesh = true;

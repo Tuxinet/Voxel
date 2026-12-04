@@ -8,6 +8,7 @@
 // std
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <stdexcept>
 #include <utility>
 
@@ -91,6 +92,8 @@ DebugActions LveDebugUi::build(Settings &settings, const DebugStats &stats) {
     buildMenu(settings, stats, actions);
   if (menuOpen && showDemoWindow)
     ImGui::ShowDemoWindow(&showDemoWindow);
+  if (showMap)
+    buildMap(stats, actions);
   return actions;
 }
 
@@ -171,6 +174,11 @@ void LveDebugUi::buildOverlay(const DebugStats &stats) {
                 stats.creative ? "" : (stats.inWater ? "  (swimming)" : (stats.onGround ? "  (on ground)" : "  (airborne)")));
     ImGui::Text("Eye   %.2f, %.2f, %.2f", stats.eye.x, stats.eye.y, stats.eye.z);
     ImGui::Text("Chunk %d, %d", stats.chunk.x, stats.chunk.y);
+    ImGui::Text("Biome %s", biomeName(stats.column.biome));
+    ImGui::Text("Climate T %.2f  H %.2f  C %.2f  E %.2f", stats.column.climate.temperature, stats.column.climate.humidity,
+                stats.column.climate.continentalness, stats.column.climate.erosion);
+    ImGui::Text("Terrain ~%.0f (sea %d)%s", stats.column.shape.baseHeight, SEA_LEVEL,
+                stats.column.shape.islandMask > 0.f ? "  floating island above" : "");
     ImGui::Text("Speed %.2f blocks/s", glm::length(stats.velocity));
     if (stats.underwater)
       ImGui::TextUnformatted("Underwater");
@@ -178,7 +186,7 @@ void LveDebugUi::buildOverlay(const DebugStats &stats) {
       ImGui::Text("Target %d, %d, %d", stats.target.x, stats.target.y, stats.target.z);
     ImGui::Text("Edits %zu blocks changed", stats.blockEdits);
     ImGui::Separator();
-    ImGui::Text("Chunks  %zu loaded, %zu in view", stats.loadedChunks, stats.visibleChunks);
+    ImGui::Text("Chunks  %zu loaded, %zu drawn (frustum culled)", stats.loadedChunks, stats.visibleChunks);
     ImGui::Text("Uploads %zu pending", stats.pendingUploads);
     ImGui::Text("Chunk  generate %.2f ms, mesh %.2f ms (avg)", stats.chunkGenerateMs, stats.chunkMeshMs);
     ImGui::Text("GPU frees %zu pending, %llu total", stats.pendingDeletions,
@@ -228,6 +236,66 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
       settings.player = PlayerTuning{};
   }
 
+  if (ImGui::CollapsingHeader("World generation", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (!seedInputInitialised) {
+      seedInput = settings.worldSeed;
+      seedInputInitialised = true;
+    }
+    ImGui::InputInt("Seed", &seedInput);
+    if (ImGui::Button("Generate with this seed")) {
+      settings.worldSeed = seedInput;
+      actions.regenerateWorld = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Random new world")) {
+      seedInput = static_cast<int>(ImGui::GetTime() * 1000003.0) ^ (stats.chunk.x * 7919 + stats.chunk.y);
+      settings.worldSeed = seedInput;
+      actions.regenerateWorld = true;
+    }
+    ImGui::TextDisabled("Regenerating drops all changes you made to the world.");
+
+    ImGui::InputInt2("Teleport x, z", teleportInput);
+    ImGui::SameLine();
+    if (ImGui::Button("Go")) {
+      actions.teleport = true;
+      actions.teleportTarget = {teleportInput[0], teleportInput[1]};
+    }
+
+    if (ImGui::BeginCombo("Find biome", biomeName(static_cast<Biome>(findBiomeIndex)))) {
+      for (int b = 0; b < static_cast<int>(Biome::Count); b++)
+        if (ImGui::Selectable(biomeName(static_cast<Biome>(b)), b == findBiomeIndex))
+          findBiomeIndex = b;
+      ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Find nearest") && stats.generator) {
+      // Spiral out from the player over the cheap climate map.
+      const Biome wanted = static_cast<Biome>(findBiomeIndex);
+      const glm::ivec2 origin{static_cast<int>(stats.eye.x), static_cast<int>(stats.eye.z)};
+      bool found = false;
+      for (int radius = 32; radius <= 8192 && !found; radius += 32) {
+        const int steps = std::max(8, radius / 8);
+        for (int i = 0; i < steps && !found; i++) {
+          const float angle = static_cast<float>(i) / steps * 6.2831853f;
+          const glm::ivec2 p = origin + glm::ivec2{static_cast<int>(std::cos(angle) * radius),
+                                                   static_cast<int>(std::sin(angle) * radius)};
+          if (stats.generator->describeColumn(p.x, p.y).biome == wanted) {
+            actions.teleport = true;
+            actions.teleportTarget = p;
+            findBiomeResult = std::string(biomeName(wanted)) + " at " + std::to_string(p.x) + ", " +
+                              std::to_string(p.y) + " (" + std::to_string(radius) + " blocks away)";
+            found = true;
+          }
+        }
+      }
+      if (!found)
+        findBiomeResult = std::string("No ") + biomeName(wanted) + " within 8192 blocks";
+    }
+    if (!findBiomeResult.empty())
+      ImGui::TextDisabled("%s", findBiomeResult.c_str());
+    ImGui::Checkbox("Biome map window", &showMap);
+  }
+
   if (ImGui::CollapsingHeader("World", ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::SliderInt("Render distance", &settings.renderDistanceChunks, 2, 32, "%d chunks");
     ImGui::Checkbox("Distance fog", &settings.distanceFog);
@@ -270,6 +338,97 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
   }
 
   ImGui::PopItemWidth();
+  ImGui::End();
+}
+
+void LveDebugUi::buildMap(const DebugStats &stats, DebugActions &actions) {
+  if (!stats.generator)
+    return;
+  const glm::ivec2 player{static_cast<int>(std::floor(stats.eye.x)), static_cast<int>(std::floor(stats.eye.z))};
+  const int seed = stats.generator->getSeed();
+
+  // Collect a finished map; start a new one if the player moved a quarter of the map away
+  // (or the seed changed) and none is running.
+  if (pendingMap.valid() && pendingMap.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    map = pendingMap.get();
+  const bool stale = !map || map->seed != seed ||
+                     std::abs(map->centre.x - player.x) > MAP_CELLS * MAP_SCALE / 4 ||
+                     std::abs(map->centre.y - player.y) > MAP_CELLS * MAP_SCALE / 4;
+  if (stale && !pendingMap.valid()) {
+    pendingMap = std::async(std::launch::async, [generator = stats.generator, player, seed] {
+      auto result = std::make_shared<BiomeMap>();
+      result->centre = player;
+      result->seed = seed;
+      result->cells.resize(static_cast<size_t>(MAP_CELLS) * MAP_CELLS);
+      for (int j = 0; j < MAP_CELLS; j++)
+        for (int i = 0; i < MAP_CELLS; i++)
+          result->cells[static_cast<size_t>(j) * MAP_CELLS + i] = generator->describeColumn(
+              player.x + (i - MAP_CELLS / 2) * MAP_SCALE, player.y + (j - MAP_CELLS / 2) * MAP_SCALE);
+      return std::shared_ptr<const BiomeMap>(result);
+    });
+  }
+
+  ImGui::SetNextWindowPos(ImVec2(10.f, 240.f), ImGuiCond_FirstUseEver); // below the stats overlay
+  ImGui::SetNextWindowSize(ImVec2(560.f, 620.f), ImGuiCond_FirstUseEver);
+  if (!ImGui::Begin("Biome map", &showMap)) {
+    ImGui::End();
+    return;
+  }
+  if (!map) {
+    ImGui::TextUnformatted("Generating map...");
+    ImGui::End();
+    return;
+  }
+
+  const float size = std::max(64.f, std::min(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y - 40.f));
+  const float cellPx = size / MAP_CELLS;
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  ImDrawList *draw = ImGui::GetWindowDrawList();
+  for (int j = 0; j < MAP_CELLS; j++) {
+    for (int i = 0; i < MAP_CELLS; i++) {
+      const ColumnInfo &cell = map->cells[static_cast<size_t>(j) * MAP_CELLS + i];
+      glm::vec3 c = biomeMapColor(cell.biome);
+      const float h = cell.shape.baseHeight;
+      c *= h >= SEA_LEVEL ? 0.75f + 0.35f * std::min((h - SEA_LEVEL) / 120.f, 1.f)
+                          : 0.55f + 0.45f * std::max(1.f - (SEA_LEVEL - h) / 60.f, 0.f);
+      if (cell.shape.islandMask > 0.f)
+        c = glm::mix(c, glm::vec3{1.f}, 0.45f);
+      // sRGB map colours into the sRGB swapchain: linearise like the ImGui style colours.
+      const ImU32 col = ImGui::ColorConvertFloat4ToU32(
+          ImVec4(std::pow(std::clamp(c.r, 0.f, 1.f), 2.2f), std::pow(std::clamp(c.g, 0.f, 1.f), 2.2f),
+                 std::pow(std::clamp(c.b, 0.f, 1.f), 2.2f), 1.f));
+      const ImVec2 a{origin.x + i * cellPx, origin.y + j * cellPx};
+      draw->AddRectFilled(a, ImVec2(a.x + cellPx + 0.5f, a.y + cellPx + 0.5f), col);
+    }
+  }
+
+  // Player arrow (the map's centre is where it was computed; the player may have moved since).
+  const ImVec2 p{origin.x + (MAP_CELLS / 2 + (player.x - map->centre.x) / static_cast<float>(MAP_SCALE)) * cellPx,
+                 origin.y + (MAP_CELLS / 2 + (player.y - map->centre.y) / static_cast<float>(MAP_SCALE)) * cellPx};
+  const ImVec2 dir{std::sin(stats.yaw), std::cos(stats.yaw)}; // +x right, +z down on the map
+  const ImVec2 side{-dir.y, dir.x};
+  draw->AddTriangleFilled(ImVec2(p.x + dir.x * 10.f, p.y + dir.y * 10.f),
+                          ImVec2(p.x - dir.x * 6.f + side.x * 6.f, p.y - dir.y * 6.f + side.y * 6.f),
+                          ImVec2(p.x - dir.x * 6.f - side.x * 6.f, p.y - dir.y * 6.f - side.y * 6.f),
+                          IM_COL32(255, 30, 30, 255));
+
+  ImGui::InvisibleButton("map", ImVec2(size, size));
+  if (ImGui::IsItemHovered()) {
+    const ImVec2 m = ImGui::GetIO().MousePos;
+    const int i = std::clamp(static_cast<int>((m.x - origin.x) / cellPx), 0, MAP_CELLS - 1);
+    const int j = std::clamp(static_cast<int>((m.y - origin.y) / cellPx), 0, MAP_CELLS - 1);
+    const glm::ivec2 world{map->centre.x + (i - MAP_CELLS / 2) * MAP_SCALE,
+                           map->centre.y + (j - MAP_CELLS / 2) * MAP_SCALE};
+    const ColumnInfo &cell = map->cells[static_cast<size_t>(j) * MAP_CELLS + i];
+    ImGui::SetTooltip("%s\nx %d, z %d\nterrain ~%.0f\nclick to teleport", biomeName(cell.biome), world.x, world.y,
+                      cell.shape.baseHeight);
+    if (ImGui::IsItemClicked()) {
+      actions.teleport = true;
+      actions.teleportTarget = world;
+    }
+  }
+  ImGui::TextDisabled("%d x %d blocks, north up (-z). Hover for details, click to teleport.", MAP_CELLS * MAP_SCALE,
+                      MAP_CELLS * MAP_SCALE);
   ImGui::End();
 }
 

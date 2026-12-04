@@ -89,7 +89,9 @@ models/                      .obj files from the tutorial (loaded but unused)
    on any thread), and its `unloaded` flag turns queued jobs into no-ops.
 3. `ChunkRenderSystem::renderChunks`: for each chunk, if `dirtyMesh` and no job running,
    enqueue `generateMeshes()` on the thread pool and skip; otherwise draw its Solid model.
-   Then `renderTranslucent` draws Translucent models, chunks sorted back to front.
+   Then `renderTranslucent` draws Translucent models, chunks sorted back to front. Both skip
+   chunks outside the view frustum (`ChunkRenderSystem::isVisible`, planes from proj×view,
+   box = chunk × the mesh's `meshMinY..meshMaxY`); typically ~1/3 of loaded chunks are drawn.
 4. Worker threads build vertices, create device-local + filled staging buffers (device-level
    calls, thread-safe) and `submit()` an `UploadBatch` to `LveUploadQueue`
    (`lve_upload_queue.hpp`). Nothing on a worker waits for the GPU.
@@ -107,8 +109,10 @@ chunk's own job. At shutdown, `ChunkRenderSystem::stopMeshing()` drops queued jo
 workers before `vkDeviceWaitIdle`.
 
 **Deferred deletion** (`lve_deletion_queue.hpp`): replaced models go to
-`LveDeletionQueue::retire()` (thread-safe) and are freed `MAX_FRAMES_IN_FLIGHT` frames later
-(`nextFrame()` runs right after `beginFrame()`'s fence wait). Anything GPU-visible that gets
+`LveDeletionQueue::retire()` (thread-safe) and are released `MAX_FRAMES_IN_FLIGHT` frames later
+(`nextFrame()` runs right after `beginFrame()`'s fence wait) to a **reaper thread** that does the
+actual `vkDestroyBuffer`/`vkFreeMemory` (they cost up to ~1 ms each and stalled frames by up to
+100 ms while flying). `flush()` waits for the reaper (shutdown, after `vkDeviceWaitIdle`). Anything GPU-visible that gets
 replaced at runtime should go through it, including anything an `onReady` callback drops
 (its copy is still pending). `VOXEL_STRESS_REMESH=1` continuously remeshes the chunks around
 the camera and logs retired/pending counts. With uploads async, skipping the queue makes
@@ -317,6 +321,11 @@ near via a sorted index buffer:
 - Seed: `world.seed` setting (default 1337, `VOXEL_SEED` overrides). `LveWorld::reset(seed)`
   drops all chunks and edits; the generator is a `shared_ptr` so running jobs keep theirs.
   Spawn: `LveWorld::findSpawnColumn` spirals out for dry, gentle land (no island overhead).
+- In game (F1 → "World generation"): seed field + "Generate with this seed" / "Random new
+  world" (`LveWorld::reset`, respawn), teleport to x/z, "Find nearest <biome>" (spiral over
+  `describeColumn`, teleports), and a **Biome map window** (128×128 cells × 8 blocks, computed
+  with `std::async` when the player moves a quarter map away; hover for info, click to
+  teleport). The stats overlay shows biome, climate values and terrain height at the player.
 - Tools (no Vulkan, CMake targets): `WorldPreview <seed> [size] [blocks/px] [out.ppm]` renders a
   biome map and prints biome shares plus example coordinates and `VOXEL_CAMERA` heights per
   biome and for a floating island. `WorldGenTest [seed]` checks determinism and that

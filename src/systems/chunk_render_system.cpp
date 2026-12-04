@@ -114,9 +114,35 @@ void ChunkRenderSystem::drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderL
   model->draw(frameInfo.commandBuffer);
 }
 
+void ChunkRenderSystem::updateFrustum(const glm::mat4 &viewProjection) {
+  // Gribb-Hartmann plane extraction for Vulkan clip space (depth 0..1). Rows of the matrix:
+  auto row = [&](int i) {
+    return glm::vec4{viewProjection[0][i], viewProjection[1][i], viewProjection[2][i], viewProjection[3][i]};
+  };
+  frustum = {row(3) + row(0), row(3) - row(0), row(3) + row(1), row(3) - row(1), row(2), row(3) - row(2)};
+}
+
+bool ChunkRenderSystem::isVisible(const LveChunk &chunk) const {
+  // Chunk mesh bounds in world space (blocks are centred on integer coordinates).
+  const glm::vec3 lo = chunk.transform.translation + glm::vec3{-0.5f, chunk.meshMinY - 0.5f, -0.5f};
+  const glm::vec3 hi = chunk.transform.translation +
+                       glm::vec3{CHUNK_SIZE_X - 0.5f, chunk.meshMaxY + 0.5f, CHUNK_SIZE_Z - 0.5f};
+  if (chunk.meshMaxY < chunk.meshMinY)
+    return false; // empty
+  for (const glm::vec4 &plane : frustum) {
+    // The box corner furthest along the plane normal; if even that is outside, the box is.
+    const glm::vec3 p{plane.x >= 0.f ? hi.x : lo.x, plane.y >= 0.f ? hi.y : lo.y, plane.z >= 0.f ? hi.z : lo.z};
+    if (glm::dot(glm::vec3(plane), p) + plane.w < 0.f)
+      return false;
+  }
+  return true;
+}
+
 void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo) {
+  updateFrustum(frameInfo.camera.getProjection() * frameInfo.camera.getView());
   solidPipeline->bind(frameInfo.commandBuffer);
   bindDescriptorSets(frameInfo);
+  drawnChunks = 0;
 
   for (auto &chunk : frameInfo.chunks) {
     // This should probably NOT be done here, but oh well...
@@ -132,12 +158,16 @@ void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo) {
     }
 
     // Draws the current models (old ones while a remesh is running; none before the first).
+    if (!isVisible(*chunk))
+      continue;
+    drawnChunks++;
     drawLayer(frameInfo, *chunk, RenderLayer::Solid);
   }
 
   cutoutPipeline->bind(frameInfo.commandBuffer);
   for (auto &chunk : frameInfo.chunks)
-    drawLayer(frameInfo, *chunk, RenderLayer::Cutout);
+    if (isVisible(*chunk))
+      drawLayer(frameInfo, *chunk, RenderLayer::Cutout);
 }
 
 void ChunkRenderSystem::renderTranslucent(FrameInfo &frameInfo) {
@@ -147,7 +177,7 @@ void ChunkRenderSystem::renderTranslucent(FrameInfo &frameInfo) {
   std::vector<std::pair<float, LveChunk *>> sorted;
   for (auto &chunk : frameInfo.chunks) {
     const TranslucentDraw draw = chunk->getTranslucent();
-    if (!draw.geometry)
+    if (!draw.geometry || !isVisible(*chunk))
       continue;
     const glm::vec3 centre = chunk->transform.translation + glm::vec3(CHUNK_SIZE_X / 2.f, 0.f, CHUNK_SIZE_Z / 2.f);
     const glm::vec2 offset{centre.x - camera.x, centre.z - camera.z};

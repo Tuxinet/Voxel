@@ -3,6 +3,7 @@
 #include "lve_device.hpp"
 #include "lve_settings.hpp"
 #include "lve_window.hpp"
+#include "world_generator.hpp"
 
 // libs
 #include <glm/glm.hpp>
@@ -11,6 +12,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <future>
+#include <memory>
+#include <vector>
 #include <optional>
 #include <string>
 
@@ -40,6 +44,11 @@ struct DebugStats {
 
   std::string settingsPath;
   bool settingsUnsaved = false;
+
+  // World generation at the player and the generator itself (for the biome map).
+  ColumnInfo column{};
+  std::shared_ptr<const WorldGenerator> generator;
+  float yaw = 0.f; // camera yaw, for the map's player arrow
 };
 
 // One-shot requests from the UI, handled by the app after build().
@@ -49,6 +58,9 @@ struct DebugActions {
   bool remeshAll = false;
   bool saveSettings = false;
   bool resetAllSettings = false;
+  bool regenerateWorld = false;   // with settings.worldSeed
+  bool teleport = false;          // to teleportTarget, standing on the top surface
+  glm::ivec2 teleportTarget{0};
 };
 
 // Dear ImGui debug UI: F1 opens the settings menu (releases the mouse); an optional stats
@@ -85,11 +97,32 @@ public:
 private:
   void buildMenu(Settings &settings, const DebugStats &stats, DebugActions &actions);
   void buildOverlay(const DebugStats &stats);
+  void buildMap(const DebugStats &stats, DebugActions &actions);
 
   LveWindow &window;
   std::string iniPath; // must outlive the ImGui context (ImGui keeps the pointer)
   bool menuOpen = false;
   bool showDemoWindow = false;
+  bool showMap = false;
+
+  // World section inputs.
+  int seedInput = 0;
+  bool seedInputInitialised = false;
+  int teleportInput[2] = {0, 0};
+  int findBiomeIndex = static_cast<int>(Biome::Forest);
+  std::string findBiomeResult;
+
+  // Biome map: computed on a worker thread when the player moves far enough; the last finished
+  // map stays on screen meanwhile.
+  struct BiomeMap {
+    glm::ivec2 centre{0};
+    int seed = 0;
+    std::vector<ColumnInfo> cells;
+  };
+  static constexpr int MAP_CELLS = 128;  // per side
+  static constexpr int MAP_SCALE = 8;    // blocks per cell (1024-block map)
+  std::shared_ptr<const BiomeMap> map;
+  std::future<std::shared_ptr<const BiomeMap>> pendingMap;
 
   std::array<float, 240> frameTimes{}; // ms, ring buffer for the graph
   size_t frameTimeOffset = 0;

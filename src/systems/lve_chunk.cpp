@@ -182,6 +182,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   std::vector<LveModel::Vertex> translucentVertices;
   std::vector<glm::vec3> translucentCentres;
 
+  int minY = CHUNK_SIZE_Y, maxY = -1; // rows that produced geometry
   const int global_x = m_pos_x * CHUNK_SIZE_X;
   const int global_z = m_pos_z * CHUNK_SIZE_Z;
 
@@ -192,6 +193,8 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
         const BlockProperties &props = blockProperties(state);
         if (props.layer == RenderLayer::None)
           continue;
+        minY = std::min(minY, y);
+        maxY = std::max(maxY, y);
 
         if (props.shape == BlockShape::Cross) {
           // Plants: always drawn (nothing hides them), slight brightness variation.
@@ -291,8 +294,10 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
     translucent.geometry = std::move(geometry);
   }
 
-  batch.onReady = [self = shared_from_this(), models = std::move(models),
-                   translucent = std::move(translucent)]() mutable {
+  batch.onReady = [self = shared_from_this(), models = std::move(models), translucent = std::move(translucent),
+                   minY, maxY]() mutable {
+    self->meshMinY = minY;
+    self->meshMaxY = maxY;
     self->setModels(std::move(models), std::move(translucent));
     self->hasStartedThread = false;
   };

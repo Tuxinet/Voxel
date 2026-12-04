@@ -37,6 +37,7 @@ public:
   // Throws away all chunks and edits and starts over with a new seed.
   void reset(int seed);
   const WorldGenerator &getGenerator() const { return *generator; }
+  std::shared_ptr<const WorldGenerator> getGeneratorShared() const { return generator; }
   // A dry land column near the origin to spawn on (spiral search over the climate map).
   glm::ivec2 findSpawnColumn() const;
 

@@ -133,6 +133,11 @@ public:
   // Remesh ahead of queued work (set with dirtyMesh after a block edit, so it feels instant).
   std::atomic<bool> urgentMesh{false};
 
+  // Vertical extent (chunk-local y, inclusive) of the current meshes, for frustum culling.
+  // Published together with the models; the full height until the first mesh lands.
+  std::atomic<int> meshMinY{0};
+  std::atomic<int> meshMaxY{CHUNK_SIZE_Y - 1};
+
 private:
   LveChunk(int32_t chunk_x, int32_t chunk_z, id_t objId, LveDevice &device, LveDeletionQueue &deletionQueue,
            LveUploadQueue &uploadQueue, const LveWorldEdits &edits,

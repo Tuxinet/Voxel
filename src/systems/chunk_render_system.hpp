@@ -9,6 +9,7 @@
 #include "lve_thread_pool.h"
 
 // std
+#include <array>
 #include <cstdlib>
 #include <memory>
 #include <vector>
@@ -37,12 +38,16 @@ public:
 
   // Per-quad translucent sorting (debug toggle; Settings::translucentSorting).
   bool sortingEnabled = true;
+  // Chunks that passed frustum culling last frame (stats).
+  size_t getDrawnChunks() const { return drawnChunks; }
 
 private:
   void createPipelineLayout(VkDescriptorSetLayout globalSetLayout, VkDescriptorSetLayout textureSetLayout);
   void createPipelines(VkRenderPass renderPass);
   void bindDescriptorSets(FrameInfo &frameInfo);
   void drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderLayer layer);
+  void updateFrustum(const glm::mat4 &viewProjection);
+  bool isVisible(const LveChunk &chunk) const;
   void drawTranslucent(FrameInfo &frameInfo, LveChunk &chunk);
   void scheduleSort(const std::shared_ptr<LveChunk> &chunk, const TranslucentDraw &draw, glm::vec3 camera,
                     float distanceSquared);
@@ -54,6 +59,8 @@ private:
   std::unique_ptr<LvePipeline> translucentPipeline;
   VkPipelineLayout pipelineLayout;
   VkDescriptorSet textureSet;
+  std::array<glm::vec4, 6> frustum{}; // world-space planes (xyz normal, w offset), inside >= 0
+  size_t drawnChunks = 0;
 
   LveThreadPool pool;
 };
