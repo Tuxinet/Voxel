@@ -42,5 +42,6 @@ private:
   LveDeletionQueue &deletionQueue;
   LveUploadQueue &uploadQueue;
   LveWorldEdits edits;
+  WorldGenerator generator{1};
 };
 } // namespace lve

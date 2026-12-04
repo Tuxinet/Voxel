@@ -1,6 +1,6 @@
 #pragma once
 
-#include "lve_block.hpp"
+#include "block_types.hpp"
 #include "lve_chunk_size.hpp"
 
 // libs

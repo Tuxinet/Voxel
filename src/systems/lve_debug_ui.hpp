@@ -31,6 +31,8 @@ struct DebugStats {
   size_t pendingUploads = 0;
   size_t pendingDeletions = 0;
   uint64_t retiredModels = 0;
+  double chunkGenerateMs = 0.0; // averages per chunk
+  double chunkMeshMs = 0.0;
 
   bool hasTarget = false;
   glm::ivec3 target{0};

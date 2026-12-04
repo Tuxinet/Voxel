@@ -232,7 +232,9 @@ void FirstApp::run() {
       if (frameCounter % 300 == 0)
         std::cout << "autofly: at " << viewerObject.transform.translation.x << ","
                   << viewerObject.transform.translation.z << ", " << world.loadedChunkCount() << " chunks loaded, "
-                  << deletionQueue.retiredCount() << " models retired" << std::endl;
+                  << deletionQueue.retiredCount() << " models retired, chunk generate "
+                  << WorldGenerator::averageGenerateMs() << " ms, mesh " << LveChunk::averageMeshMs() << " ms"
+                  << std::endl;
     }
     camera.setViewYXZ(viewerObject.transform.translation, viewerObject.transform.rotation);
 
@@ -259,6 +261,8 @@ void FirstApp::run() {
     stats.pendingUploads = uploadQueue.pendingCount();
     stats.pendingDeletions = deletionQueue.pendingCount();
     stats.retiredModels = deletionQueue.retiredCount();
+    stats.chunkGenerateMs = WorldGenerator::averageGenerateMs();
+    stats.chunkMeshMs = LveChunk::averageMeshMs();
     stats.hasTarget = player.getTarget().has_value();
     if (stats.hasTarget)
       stats.target = player.getTarget()->block;

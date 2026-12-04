@@ -61,7 +61,9 @@ src/systems/                 Everything else (engine + game, flat)
   lve_camera, keyboard_movement_controller
   lve_world        map<(cx,cz), shared_ptr<LveChunk>>; creates chunks lazily
   lve_chunk        Terrain sampling (getBlock) + per-render-layer mesh generation
-  lve_block        Block registry: BlockState, RenderLayer, BlockProperties, face culling, face vertices
+  block_types.hpp  Block registry: BlockState, RenderLayer, BlockProperties, face culling (no Vulkan)
+  lve_block        Cube face vertices
+  world_generator  Seeded terrain generation into ChunkData (chunk_data.hpp)
   block_textures.hpp  GENERATED tile indices for textures/blocks.png (tools/build_sheet.py)
   lve_thread_pool.h  Simple std::thread pool (6 workers, used for meshing)
   chunk_render_system   Draws chunks; also kicks off meshing jobs (!)
@@ -126,13 +128,12 @@ validation report `vkDestroyBuffer ... in use` within seconds under that stress 
 
 ## Block editing
 
-- Terrain is a pure function of position; player changes are **edits** layered on top
+- Generated terrain is deterministic (`WorldGenerator`); player changes are **edits** layered on top
   (`LveWorldEdits`, `lve_world_edits.hpp`): thread-safe, bucketed per chunk column, owned by
   `LveWorld`, kept when chunks unload (not saved to disk yet).
 - Who sees edits: `LveWorld::getBlock` (main thread: collision, raycasts, fog) checks them
-  first. A mesh job copies the edits of its chunk + 8 neighbours at its start
-  (`m_editSnapshot`), so `LveChunk::getBlock` stays lock-free. `LveChunk::sampleBlock` is
-  procedural only.
+  first, then the chunk's generated data. A mesh job copies the edits of its chunk + 8
+  neighbours at its start and applies them to a private copy of the chunk's `ChunkData`.
 - `LveWorld::breakBlock`: air/fluids/the bottom layer can't be broken; a broken block next to
   water (above or beside) becomes water. `setBlock` marks every loaded chunk within one block
   dirty + `urgentMesh`, and urgent jobs go to the front of the pool (`enqueueFront`).
@@ -248,21 +249,29 @@ near via a sorted index buffer:
   linear; the swapchain is sRGB.
 - `GlobalUbo` grew `time`, `fogColor`, `fogParams`, `skyColor`. glm vec4s need `alignas(16)` to match
   std140, so keep that pattern when adding fields, and update every shader's UBO block.
-- Main-thread terrain queries go through `LveWorld::getBlock`/`blockAtPosition` →
-  `LveChunk::sampleBlock` (uncached, thread-safe). Never call `LveChunk::getBlock` from the
-  main thread: it mutates the chunk's height cache, which the meshing job also uses.
+- Main-thread terrain queries go through `LveWorld::getBlock`/`blockAtPosition` (edits →
+  `LveChunk::data()`).
 
-## Terrain
+## World generation
 
-- Height = `100 + noise2D(x*0.2, z*0.2) * 50` (OpenSimplex2 FBm, 5 octaves, seed 1) in
-  `LveChunk::heightAt`, cached per (x,z) in `noiseValues` by `getBlock`. The block rule
-  is `blockFromHeight`.
+- **Pipeline**: `WorldGenerator::generate(cx, cz)` (`world_generator.*`, Vulkan-free, one shared
+  const instance owned by `LveWorld`) fills a `ChunkData` (`chunk_data.hpp`): the chunk's
+  32×256×32 blocks plus a one-block border of its neighbours (34×256×34 bytes ≈ 300 KB), so the
+  mesher culls faces at chunk edges with plain array reads. Immutable once made and shared as
+  `shared_ptr<const ChunkData>`.
+- `LveChunk::data()` generates on first use, under a per-chunk mutex: by a mesh job normally, or
+  by the main thread (`LveWorld::getBlock`) if collision/raycasts reach an ungenerated chunk.
+  Remeshes reuse it.
+- Block registry is split: `block_types.hpp` (enum, `BlockProperties`, layers, culling; no
+  Vulkan) and `lve_block.hpp` (face geometry).
+- Timing: overlay/autofly log show average generate and mesh ms per chunk (`averageGenerateMs`,
+  `averageMeshMs`). Baseline before the array refactor was ~17.9 ms combined; after, ~0.6 + ~3.2 ms.
+- Current terrain (step 1, same as before): height = `100 + noise(x*0.2, z*0.2) * 50`
+  (OpenSimplex2 FBm, 5 octaves, seed 1), rule in `blockFromHeight`.
 - Block color variation comes from a deterministic position hash (`blockNoise` in
   `lve_chunk.cpp`), so it's thread-safe and stable across remeshes.
 - Above height: WATER below sea level (100), else AIR. Surface: GRASS, then DIRT to depth 3,
   then STONE. Columns at or below sea level + 1 get 3 layers of SAND (beaches, seabed).
-- Neighbor lookups across chunk borders just evaluate the global noise function, so borders
-  mesh correctly without neighbor chunks.
 
 ## Known issues / tech debt
 

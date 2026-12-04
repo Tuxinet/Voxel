@@ -14,7 +14,7 @@ BlockState LveWorld::getBlock(int32_t x, int32_t y, int32_t z) {
   if (m_world.count(idx) == 0) {
     initializeChunk(idx.first, idx.second);
   }
-  return m_world[idx]->sampleBlock(x, y, z);
+  return m_world[idx]->data()->get(x, y, z);
 }
 
 BlockState LveWorld::blockAtPosition(glm::vec3 position) {
@@ -26,7 +26,7 @@ BlockState LveWorld::blockAtPosition(glm::vec3 position) {
 void LveWorld::initializeChunk(int32_t x, int32_t z) {
   auto idx = std::make_pair(x, z);
 
-  m_world[idx] = LveChunk::createChunk(x, z, lveDevice, deletionQueue, uploadQueue, edits);
+  m_world[idx] = LveChunk::createChunk(x, z, lveDevice, deletionQueue, uploadQueue, edits, generator);
 }
 
 // gets all chunks in the span {position-radius, position+radius}

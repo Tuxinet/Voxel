@@ -180,6 +180,7 @@ void LveDebugUi::buildOverlay(const DebugStats &stats) {
     ImGui::Separator();
     ImGui::Text("Chunks  %zu loaded, %zu in view", stats.loadedChunks, stats.visibleChunks);
     ImGui::Text("Uploads %zu pending", stats.pendingUploads);
+    ImGui::Text("Chunk  generate %.2f ms, mesh %.2f ms (avg)", stats.chunkGenerateMs, stats.chunkMeshMs);
     ImGui::Text("GPU frees %zu pending, %llu total", stats.pendingDeletions,
                 static_cast<unsigned long long>(stats.retiredModels));
     ImGui::TextDisabled("F1: debug menu   LMB: break block");

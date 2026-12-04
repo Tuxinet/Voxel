@@ -28,86 +28,19 @@ float blockNoise(int32_t x, int32_t y, int32_t z) {
 }
 } // namespace
 
-void LveChunk::addBlock(LveGameObject &block) {
-  blocks.emplace(block.getId(), std::move(block));
-  dirtyMesh = true;
+std::atomic<uint64_t> LveChunk::meshMicros{0};
+std::atomic<uint64_t> LveChunk::meshCount{0};
+
+std::shared_ptr<const ChunkData> LveChunk::data() {
+  std::lock_guard<std::mutex> lock(m_dataMutex);
+  if (!m_data)
+    m_data = generator.generate(m_pos_x, m_pos_z);
+  return m_data;
 }
 
-int LveChunk::heightAt(int32_t x, int32_t z) const {
-  const float noise = noise2D.GetNoise(static_cast<float>(x) * 0.2f, static_cast<float>(z) * 0.2f);
-  return static_cast<int>(100 + noise * 50);
-}
-
-BlockState LveChunk::blockFromHeight(int y, int height) {
-  constexpr int SEA_LEVEL = 100; // water fills air below this height
-  if (y > height)
-    return y < SEA_LEVEL ? BlockState::WATER : BlockState::AIR;
-
-  const int depth = height - y; // 0 = surface block
-  if (height <= SEA_LEVEL + 1) {
-    if (depth < 3)
-      return BlockState::SAND; // beaches and seabed
-  } else if (depth == 0) {
-    return BlockState::GRASS;
-  }
-  if (depth < 4)
-    return BlockState::DIRT;
-  return BlockState::STONE;
-}
-
-namespace {
-// Dev aid: VOXEL_TEST_STRUCTURES=1 floats test structures near spawn (local y 126..141):
-// - x 8..23, z 40..55: 3D checkerboard of separate ice and water cubes (translucent sorting)
-// - x 26..33, z 40: a glass wall; x 28..31, z 44..47: a block of leaves (cutout)
-bool testStructureBlock(int32_t x, int32_t y, int32_t z, BlockState &out) {
-  static const bool enabled = std::getenv("VOXEL_TEST_STRUCTURES") != nullptr;
-  if (!enabled || y < 126 || y >= 142)
-    return false;
-  if (x >= 8 && x < 24 && z >= 40 && z < 56) {
-    if (x % 2 != 0 || y % 2 != 0 || z % 2 != 0)
-      out = BlockState::AIR; // gaps between cubes
-    else
-      out = ((x + y + z) / 2) % 2 == 0 ? BlockState::ICE : BlockState::WATER;
-    return true;
-  }
-  if (x >= 26 && x < 34 && z == 40 && y >= 130) {
-    out = BlockState::GLASS;
-    return true;
-  }
-  if (x >= 28 && x < 32 && z >= 44 && z < 48 && y >= 134) {
-    out = BlockState::LEAVES;
-    return true;
-  }
-  return false;
-}
-} // namespace
-
-BlockInfo LveChunk::getBlock(int32_t x, int32_t y, int32_t z) {
-  if (!m_editSnapshot.empty()) {
-    if (auto it = m_editSnapshot.find({x, y, z}); it != m_editSnapshot.end())
-      return BlockInfo{it->second};
-  }
-  if (BlockState test; testStructureBlock(x, y, z, test))
-    return BlockInfo{test};
-
-  // Neighbor lookups outside this chunk just evaluate the global terrain function, so
-  // chunk borders mesh correctly without neighbor chunks.
-  auto idx = std::make_pair(x, z);
-  auto cached = noiseValues.find(idx);
-  int height;
-  if (cached != noiseValues.end()) {
-    height = static_cast<int>(cached->second);
-  } else {
-    height = heightAt(x, z);
-    noiseValues.emplace(idx, static_cast<float>(height));
-  }
-  return BlockInfo{blockFromHeight(CHUNK_SIZE_Y - y, height)};
-}
-
-BlockState LveChunk::sampleBlock(int32_t x, int32_t y, int32_t z) const {
-  if (BlockState test; testStructureBlock(x, y, z, test))
-    return test;
-  return blockFromHeight(CHUNK_SIZE_Y - y, heightAt(x, z));
+double LveChunk::averageMeshMs() {
+  const uint64_t count = meshCount.load();
+  return count ? static_cast<double>(meshMicros.load()) / count / 1000.0 : 0.0;
 }
 
 namespace {
@@ -191,7 +124,19 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
     return;
   hasStartedThread = true;
   dirtyMesh = false; // a remesh request arriving from now on schedules another run
-  m_editSnapshot = edits.snapshotAround(m_pos_x, m_pos_z);
+
+  // Blocks to mesh: the generated chunk, plus player edits on a private copy if there are any.
+  std::shared_ptr<const ChunkData> generated = data();
+  const auto meshStart = std::chrono::steady_clock::now();
+  const BlockEdits editSnapshot = edits.snapshotAround(m_pos_x, m_pos_z);
+  std::shared_ptr<const ChunkData> blocks = generated;
+  if (!editSnapshot.empty()) {
+    auto edited = std::make_shared<ChunkData>(*generated);
+    for (const auto &[pos, state] : editSnapshot)
+      edited->set(pos.x, pos.y, pos.z, state);
+    blocks = std::move(edited);
+  }
+  auto getBlock = [&blocks](int32_t x, int32_t y, int32_t z) { return blocks->get(x, y, z); };
 
   static const auto faceVertices = [] {
     std::array<std::array<LveModel::Vertex, 6>, 6> result{};
@@ -202,10 +147,10 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
 
   std::array<std::vector<LveModel::Vertex>, RENDER_LAYER_COUNT> layerVertices{};
   // How many blocks of `fluid` there are from (x, y, z) downward (+y is down).
-  auto fluidColumnDepth = [this](int32_t cx, int32_t cy, int32_t cz, BlockState fluid) {
+  auto fluidColumnDepth = [&getBlock](int32_t cx, int32_t cy, int32_t cz, BlockState fluid) {
     constexpr int MAX_DEPTH = 64; // beyond this the fluid is opaque anyway
     int depth = 0;
-    while (depth < MAX_DEPTH && cy + depth < CHUNK_SIZE_Y && getBlock(cx, cy + depth, cz).state == fluid)
+    while (depth < MAX_DEPTH && cy + depth < CHUNK_SIZE_Y && getBlock(cx, cy + depth, cz) == fluid)
       depth++;
     return static_cast<float>(depth);
   };
@@ -219,7 +164,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   for (auto x = global_x; x < global_x + CHUNK_SIZE_X; x++) {
     for (auto z = global_z; z < global_z + CHUNK_SIZE_Z; z++) {
       for (auto y = 0; y < CHUNK_SIZE_Y; y++) {
-        const BlockState state = getBlock(x, y, z).state;
+        const BlockState state = getBlock(x, y, z);
         const BlockProperties &props = blockProperties(state);
         if (props.layer == RenderLayer::None)
           continue;
@@ -234,7 +179,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
 
         for (size_t i = 0; i < FACES.size(); i++) {
           const FaceInfo &f = FACES[i];
-          const BlockState neighbor = getBlock(x + f.dx, y + f.dy, z + f.dz).state;
+          const BlockState neighbor = getBlock(x + f.dx, y + f.dy, z + f.dz);
           if (!shouldEmitFace(state, neighbor))
             continue;
           // Only the exposed top face sinks; side faces against air at the surface would need
@@ -268,6 +213,10 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
       }
     }
   }
+
+  meshMicros += static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - meshStart).count());
+  meshCount++;
 
   // Empty layers get no model. Old models keep being drawn until the swap in onReady.
   UploadBatch batch;
