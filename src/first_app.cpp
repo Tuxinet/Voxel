@@ -135,6 +135,8 @@ void FirstApp::run() {
 
   auto currentTime = std::chrono::high_resolution_clock::now();
   const auto startTime = currentTime;
+  const bool stressRemesh = std::getenv("VOXEL_STRESS_REMESH") != nullptr;
+  uint64_t frameCounter = 0;
 
   while (!lveWindow.shouldClose()) {
     glfwPollEvents();
@@ -155,6 +157,7 @@ void FirstApp::run() {
     lveRenderer.setClearColor(fog.color);
 
     if (auto commandBuffer = lveRenderer.beginFrame()) {
+      deletionQueue.nextFrame(); // beginFrame waited on the oldest in-flight frame's fence
       int frameIndex = lveRenderer.getFrameIndex();
       FrameInfo frameInfo{frameIndex,
                           frameTime,
@@ -165,6 +168,19 @@ void FirstApp::run() {
                           world.getChunksAroundPosition(LveChunk::getChunkPositionX(camera.getPosition().x),
                                                         LveChunk::getChunkPositionZ(camera.getPosition().z),
                                                         RENDER_DISTANCE_CHUNKS)};
+
+      // Dev aid: VOXEL_STRESS_REMESH=1 keeps remeshing the chunks around the camera, to
+      // exercise deferred deletion (validation layers flag buffers freed while in use).
+      if (stressRemesh && frameCounter % 10 == 0) {
+        const auto cx = LveChunk::getChunkPositionX(camera.getPosition().x);
+        const auto cz = LveChunk::getChunkPositionZ(camera.getPosition().z);
+        for (auto &chunk : world.getChunksAroundPosition(cx, cz, 1))
+          chunk->dirtyMesh = true;
+        if (frameCounter % 600 == 0)
+          std::cout << "stress remesh: " << deletionQueue.retiredCount() << " models retired, "
+                    << deletionQueue.pendingCount() << " awaiting deletion" << std::endl;
+      }
+      frameCounter++;
 
       // update
       GlobalUbo ubo{};
@@ -200,6 +216,7 @@ void FirstApp::run() {
   // Meshing workers submit uploads to the graphics queue; stop them before waiting idle.
   chunkRenderSystem.stopMeshing();
   vkDeviceWaitIdle(lveDevice.device());
+  deletionQueue.flush();
 }
 
 void FirstApp::loadChunks() {

@@ -109,6 +109,7 @@ void appendFace(std::vector<LveModel::Vertex> &out, const std::array<LveModel::V
 
 void LveChunk::generateMeshes() {
   hasStartedThread = true;
+  dirtyMesh = false; // a remesh request arriving from now on schedules another run
 
   static const auto faceVertices = [] {
     std::array<std::array<LveModel::Vertex, 6>, 6> result{};
@@ -150,15 +151,13 @@ void LveChunk::generateMeshes() {
     }
   }
 
-  // Publish the models before clearing the flags, so the main thread never sees a
-  // finished job without its meshes. Empty layers get no model.
+  // Empty layers get no model. Old models keep being drawn until this swap.
   LayerModels models{};
   for (size_t layer = 0; layer < RENDER_LAYER_COUNT; layer++) {
     if (!layerVertices[layer].empty())
       models[layer] = LveModel::createModelFromBuffers(lveDevice, layerVertices[layer], {});
   }
   setModels(std::move(models));
-  dirtyMesh = false;
   hasStartedThread = false;
 }
 } // namespace lve

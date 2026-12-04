@@ -23,7 +23,7 @@ BlockState LveWorld::blockAtPosition(glm::vec3 position) {
 void LveWorld::initializeChunk(int32_t x, int32_t z) {
   auto idx = std::make_pair(x, z);
 
-  m_world[idx] = LveChunk::createChunk(x, z, lveDevice);
+  m_world[idx] = LveChunk::createChunk(x, z, lveDevice, deletionQueue);
 }
 
 // gets all chunks in the span {position-radius, position+radius}

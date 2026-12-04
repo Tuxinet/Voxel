@@ -2,6 +2,7 @@
 
 #include "FastNoiseLite/FastNoiseLite.h"
 #include "lve_block.hpp"
+#include "lve_deletion_queue.hpp"
 #include "lve_game_object.hpp"
 #include "lve_model.hpp"
 #include "systems/lve_descriptors.hpp"
@@ -30,9 +31,10 @@ public:
 
   // Chunks hold atomics and a mutex, so they are neither copyable nor movable and are
   // always shared (render system + meshing jobs keep them alive).
-  static std::shared_ptr<LveChunk> createChunk(int32_t chunk_x, int32_t chunk_z, LveDevice &device) {
+  static std::shared_ptr<LveChunk> createChunk(int32_t chunk_x, int32_t chunk_z, LveDevice &device,
+                                               LveDeletionQueue &deletionQueue) {
     static id_t currentId = 0;
-    return std::shared_ptr<LveChunk>(new LveChunk{chunk_x, chunk_z, currentId++, device});
+    return std::shared_ptr<LveChunk>(new LveChunk{chunk_x, chunk_z, currentId++, device, deletionQueue});
   }
 
   LveChunk(const LveChunk &) = delete;
@@ -74,14 +76,16 @@ public:
     return m_models[static_cast<size_t>(layer)];
   }
 
-  // Set by the main thread before enqueueing a meshing job, cleared by the job when done.
+  // Set by the main thread before enqueueing a meshing job, cleared by the job after it
+  // has published its models.
   std::atomic<bool> hasStartedThread{false};
-  // Cleared by the meshing job *after* the new model is published.
+  // "Needs (re)meshing". Set by anyone; cleared by the job when it *starts*, so a request
+  // made while a job is running isn't lost and triggers another run.
   std::atomic<bool> dirtyMesh{true};
 
 private:
-  LveChunk(int32_t chunk_x, int32_t chunk_z, id_t objId, LveDevice &device)
-      : m_pos_x{chunk_x}, m_pos_z{chunk_z}, id{objId}, lveDevice(device) {
+  LveChunk(int32_t chunk_x, int32_t chunk_z, id_t objId, LveDevice &device, LveDeletionQueue &deletionQueue)
+      : m_pos_x{chunk_x}, m_pos_z{chunk_z}, id{objId}, lveDevice(device), deletionQueue(deletionQueue) {
     transform.translation.x = chunk_x * CHUNK_SIZE_X;
     transform.translation.z = chunk_z * CHUNK_SIZE_Z;
 
@@ -98,13 +102,19 @@ private:
   int heightAt(int32_t x, int32_t z) const; // terrain height (pure; noise is const)
   static BlockState blockFromHeight(int y, int height); // y measured upward
 
+  // Replaced models may still be in use by in-flight frames, so they go to the deletion
+  // queue instead of being destroyed here.
   void setModels(LayerModels models) {
     std::lock_guard<std::mutex> lock(m_modelMutex);
-    m_models = std::move(models);
+    for (size_t layer = 0; layer < RENDER_LAYER_COUNT; layer++) {
+      deletionQueue.retire(std::move(m_models[layer]));
+      m_models[layer] = std::move(models[layer]);
+    }
   }
 
   id_t id;
   LveDevice &lveDevice;
+  LveDeletionQueue &deletionQueue;
 
   std::mutex m_modelMutex;
   LayerModels m_models{};

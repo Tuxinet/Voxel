@@ -79,10 +79,20 @@ models/                      .obj files from the tutorial (loaded but unused)
 
 Chunk threading contract (`lve_chunk.hpp`): chunks are always `shared_ptr` (non-copyable).
 `hasStartedThread`/`dirtyMesh` are atomics; the per-layer models are behind `m_modelMutex` via
-`getModel(layer)`/`setModels()`. A job publishes the models *before* clearing
-`dirtyMesh`, then `hasStartedThread`. Per-chunk noise cache is only touched by the chunk's
-own job. At shutdown, `ChunkRenderSystem::stopMeshing()` drops queued jobs and joins
+`getModel(layer)`/`setModels()`. To (re)mesh, set `dirtyMesh = true`; the render system
+enqueues a job if none is running. The job clears `dirtyMesh` when it *starts* (so requests
+made mid-job aren't lost), publishes models, then clears `hasStartedThread`. Chunks keep
+drawing their old models until the swap. Per-chunk noise cache is only touched by the
+chunk's own job. At shutdown, `ChunkRenderSystem::stopMeshing()` drops queued jobs and joins
 workers before `vkDeviceWaitIdle`.
+
+**Deferred deletion** (`lve_deletion_queue.hpp`): replaced models go to
+`LveDeletionQueue::retire()` (thread-safe) and are freed `MAX_FRAMES_IN_FLIGHT` frames later
+(`nextFrame()` runs right after `beginFrame()`'s fence wait). Anything GPU-visible that gets
+replaced at runtime should go through it. Note: uploads currently end in `vkQueueWaitIdle`
+(`LveDevice::endSingleTimeCommands`), which masks early-free bugs, so validation won't catch
+them until uploads become asynchronous. `VOXEL_STRESS_REMESH=1` continuously remeshes the
+chunks around the camera and logs retired/pending counts.
 
 ## Coordinate conventions (easy to trip on)
 
@@ -147,8 +157,10 @@ table row (same order).
 
 Not bugs to fix blindly — context for when touching nearby code.
 
-- Chunks are never unloaded; mesh regeneration (nothing triggers it yet) would free a
-  model that may still be in use by an in-flight frame — needs deferred deletion first.
+- Chunks are never unloaded (memory grows as you fly).
+- Mesh uploads block on `vkQueueWaitIdle` while holding the frame mutex: simple, but it
+  stalls the frame. A transfer queue + fences would be the fix (deferred deletion is ready
+  for it).
 - Meshes are non-indexed (6 verts/face, 60-byte vertices), so vertex compression is an
   easy later win. Cull mode is NONE (needed for seeing the water surface from below).
 - Translucent faces *within* a chunk aren't sorted (fine for a flat sea).

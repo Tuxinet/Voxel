@@ -108,15 +108,12 @@ void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo) {
   for (auto &chunk : frameInfo.chunks) {
     // This should probably NOT be done here, but oh well...
     // TODO: Move mesh-generation to somewhere else (tm)
-    if (chunk->hasStartedThread)
-      continue;
-
-    if (chunk->dirtyMesh) {
+    if (chunk->dirtyMesh && !chunk->hasStartedThread) {
       chunk->hasStartedThread = true;
       pool.enqueue([chunk] { chunk->generateMeshes(); });
-      continue;
     }
 
+    // Draws the current models (old ones while a remesh is running; none before the first).
     drawLayer(frameInfo, *chunk, RenderLayer::Solid);
   }
 }
@@ -127,7 +124,7 @@ void ChunkRenderSystem::renderTranslucent(FrameInfo &frameInfo) {
   const glm::vec3 camera = frameInfo.camera.getPosition();
   std::vector<std::pair<float, LveChunk *>> sorted;
   for (auto &chunk : frameInfo.chunks) {
-    if (chunk->hasStartedThread || chunk->dirtyMesh || !chunk->getModel(RenderLayer::Translucent))
+    if (!chunk->getModel(RenderLayer::Translucent))
       continue;
     const glm::vec3 centre = chunk->transform.translation + glm::vec3(CHUNK_SIZE_X / 2.f, 0.f, CHUNK_SIZE_Z / 2.f);
     const glm::vec2 offset{centre.x - camera.x, centre.z - camera.z};

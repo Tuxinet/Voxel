@@ -1,6 +1,7 @@
 #pragma once
 
 #include "systems/lve_chunk.hpp"
+#include "systems/lve_deletion_queue.hpp"
 #include "systems/lve_descriptors.hpp"
 #include "systems/lve_device.hpp"
 #include "systems/lve_game_object.hpp"
@@ -34,11 +35,13 @@ private:
   LveWindow lveWindow{WIDTH, HEIGHT, "Hello Vulkan!"};
   LveDevice lveDevice{lveWindow};
   LveRenderer lveRenderer{lveWindow, lveDevice};
+  // Must outlive the world (chunks retire models into it) and die before the device.
+  LveDeletionQueue deletionQueue;
 
   // note: order of declarations matters
   std::unique_ptr<LveDescriptorPool> globalPool{};
   std::unique_ptr<LveTextureArray> blockTextures{};
   LveGameObject::Map gameObjects;
-  LveWorld world{lveDevice};
+  LveWorld world{lveDevice, deletionQueue};
 };
 } // namespace lve

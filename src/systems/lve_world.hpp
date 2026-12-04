@@ -2,6 +2,7 @@
 
 #include "lve_block.hpp"
 #include "lve_chunk.hpp"
+#include "lve_deletion_queue.hpp"
 #include "lve_device.hpp"
 
 // std
@@ -11,7 +12,7 @@ namespace lve {
 class LveWorld {
 
 public:
-  LveWorld(LveDevice &device) : lveDevice{device} {};
+  LveWorld(LveDevice &device, LveDeletionQueue &deletionQueue) : lveDevice{device}, deletionQueue{deletionQueue} {};
 
   // Main thread only (may create chunks). x/z world, y chunk-local (0 = top of world).
   BlockState getBlock(int32_t x, int32_t y, int32_t z);
@@ -24,5 +25,6 @@ private:
   std::map<std::pair<int, int>, std::shared_ptr<LveChunk>> m_world{};
 
   LveDevice &lveDevice;
+  LveDeletionQueue &deletionQueue;
 };
 } // namespace lve
