@@ -3,9 +3,49 @@
 // Voxel light level (0..1) to brightness: each level down is ~20% darker, like Minecraft.
 float levelBrightness(float level) { return level / (4.0 - 3.0 * level); }
 
-// Sky light also stands in for sun shadows until there are shadow maps: only places that see
-// (nearly) all of the sky get direct sun.
+// Beyond the shadow maps, sky light stands in for sun shadows: only places that see (nearly)
+// all of the sky get direct sun.
 float skyShadowApprox(float skyLevel) { return pow(skyLevel, 8.0); }
+
+layout(set = 0, binding = 1) uniform sampler2DArrayShadow shadowMap;
+
+const vec2 POISSON[12] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457), vec2(-0.203, 0.621),
+                                vec2(0.962, -0.195), vec2(0.473, -0.480), vec2(0.519, 0.767), vec2(0.185, -0.893),
+                                vec2(0.507, 0.064), vec2(0.896, 0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598));
+
+float interleavedGradientNoise(vec2 pixel) { return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715)))); }
+
+// Sun/moon visibility 0..1 from the shadow cascades: normal-offset lookup, rotated Poisson PCF
+// with a world-space radius (similar softness in every cascade), fading into the sky-light
+// approximation at the far end. viewDepth: distance along the camera's view axis.
+float sunShadow(vec3 worldPos, vec3 n, float viewDepth, float skyLevel, vec2 pixel) {
+  float approx = skyShadowApprox(skyLevel);
+  if (ubo.shadowParams.y < 0.5)
+    return approx;
+  int cascade = 0;
+  while (cascade < 4 && viewDepth > ubo.cascadeSplits[cascade])
+    cascade++;
+  if (cascade >= 4)
+    return approx;
+
+  float texel = ubo.cascadeTexel[cascade];
+  vec3 p = worldPos + n * texel * 1.5;
+  vec4 clip = ubo.shadowMatrices[cascade] * vec4(p, 1.0);
+  vec2 uv = clip.xy * 0.5 + 0.5;
+  float radius = clamp(ubo.shadowParams.x / texel, 1.0, 6.0) / 2048.0;
+  float angle = interleavedGradientNoise(pixel) * 6.2831853;
+  mat2 rotation = mat2(cos(angle), sin(angle), -sin(angle), cos(angle));
+  float lit = 0.0;
+  for (int i = 0; i < 12; i++)
+    lit += texture(shadowMap, vec4(uv + rotation * POISSON[i] * radius, float(cascade), clip.z));
+  lit /= 12.0;
+
+  // Fade the last cascade out into the approximation.
+  float fade = smoothstep(ubo.cascadeSplits[3] * 0.85, ubo.cascadeSplits[3], viewDepth);
+  // Fully enclosed places (no sky light at all) never see the sun, even if the map misses it.
+  lit *= clamp(skyLevel * 4.0, 0.0, 1.0);
+  return mix(lit, approx, fade);
+}
 
 vec3 ambientIrradiance(vec3 n) { return mix(ubo.ambientDown.rgb, ubo.ambientUp.rgb, clamp(-n.y * 0.5 + 0.5, 0.0, 1.0)); }
 

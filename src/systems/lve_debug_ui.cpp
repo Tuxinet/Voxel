@@ -330,7 +330,11 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
     ImGui::SliderFloat("Bloom", &settings.bloomStrength, 0.f, 0.5f, "%.3f");
     ImGui::SliderFloat("Block light", &settings.blockLightIntensity, 0.f, 10.f, "%.2f");
     ImGui::SliderFloat("Emissive", &settings.emissiveIntensity, 0.f, 20.f, "%.2f");
-    const char *views[] = {"Final", "Albedo", "Normals", "Ambient occlusion", "Sky light", "Block light"};
+    ImGui::Checkbox("Shadows", &settings.shadows);
+    ImGui::SliderFloat("Shadow distance", &settings.shadowDistance, 32.f, 1024.f, "%.0f blocks",
+                       ImGuiSliderFlags_Logarithmic);
+    ImGui::SliderFloat("Shadow softness", &settings.shadowSoftness, 0.f, 1.f, "%.2f blocks");
+    const char *views[] = {"Final", "Albedo", "Normals", "Ambient occlusion", "Sky light", "Block light", "Shadows"};
     ImGui::Combo("Debug view", &settings.debugView, views, IM_ARRAYSIZE(views));
     if (ImGui::Button("Reset rendering settings")) {
       const Settings defaults{};
@@ -340,6 +344,9 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
       settings.blockLightIntensity = defaults.blockLightIntensity;
       settings.emissiveIntensity = defaults.emissiveIntensity;
       settings.debugView = defaults.debugView;
+      settings.shadows = defaults.shadows;
+      settings.shadowDistance = defaults.shadowDistance;
+      settings.shadowSoftness = defaults.shadowSoftness;
     }
   }
 

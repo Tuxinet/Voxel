@@ -32,6 +32,9 @@ template <typename S, typename F> void visitSettings(S &s, F &&f) {
   f("render.bloom_strength", s.bloomStrength);
   f("render.block_light_intensity", s.blockLightIntensity);
   f("render.emissive_intensity", s.emissiveIntensity);
+  f("render.shadows", s.shadows);
+  f("render.shadow_distance", s.shadowDistance);
+  f("render.shadow_softness", s.shadowSoftness);
 
   f("player.walk_speed", s.player.walkSpeed);
   f("player.sprint_speed", s.player.sprintSpeed);
@@ -110,6 +113,8 @@ void sanitize(Settings &s) {
   s.bloomStrength = std::clamp(s.bloomStrength, 0.f, 1.f);
   s.blockLightIntensity = std::clamp(s.blockLightIntensity, 0.f, 20.f);
   s.emissiveIntensity = std::clamp(s.emissiveIntensity, 0.f, 50.f);
+  s.shadowDistance = std::clamp(s.shadowDistance, 32.f, 1024.f);
+  s.shadowSoftness = std::clamp(s.shadowSoftness, 0.f, 2.f);
 }
 } // namespace
 

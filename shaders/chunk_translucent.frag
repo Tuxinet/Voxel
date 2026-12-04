@@ -27,7 +27,8 @@ void main() {
   vec4 base = texture(blockTextures, vec3(fragUv, fragLayer)) * fragColor;
   vec3 n = normalize(fragNormalWorld);
   Material material = materials[fragBlock];
-  float shadow = skyShadowApprox(fragLight.x);
+  float viewDepth = (ubo.view * vec4(fragPosWorld, 1.0)).z;
+  float shadow = sunShadow(fragPosWorld, n, viewDepth, fragLight.x, gl_FragCoord.xy);
 
   vec3 color = shadeDiffuse(base.rgb, n, fragLight, fragAo, shadow) +
                base.rgb * material.emission.rgb * ubo.lightParams.y;

@@ -49,6 +49,13 @@ struct GlobalUbo {
   alignas(16) glm::vec4 renderParams{0.f};
   // x block light intensity, y emissive intensity, z frame counter, w distance fog on (0/1)
   alignas(16) glm::vec4 lightParams{0.f};
+  // Cascaded shadow maps (ShadowMaps): light viewProj per cascade, cascade end distances
+  // (view depth), world size of a texel per cascade, x softness (blocks), y enabled, z light
+  // fade (0 when the sun/moon is at the horizon).
+  alignas(16) glm::mat4 shadowMatrices[4]{};
+  alignas(16) glm::vec4 cascadeSplits{0.f};
+  alignas(16) glm::vec4 cascadeTexel{0.f};
+  alignas(16) glm::vec4 shadowParams{0.f};
   // Keep in sync with the GlobalUbo block in every shader (std140: append scalars/vec4s at the end).
 };
 

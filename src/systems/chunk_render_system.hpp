@@ -35,6 +35,8 @@ public:
   // Translucent layer (water). Call after all opaque geometry: blended, no depth writes,
   // chunks drawn back to front.
   void renderTranslucent(FrameInfo &frameInfo);
+  // Opaque layers into the current shadow cascade, culled to its light-space box.
+  void renderShadowCasters(FrameInfo &frameInfo, const glm::mat4 &lightViewProjection);
 
   // Drops queued meshing jobs and waits for running ones. Call before vkDeviceWaitIdle at
   // shutdown, since workers submit to the graphics queue. Safe to call more than once.
@@ -65,6 +67,8 @@ private:
   std::unique_ptr<LvePipeline> solidPipeline;
   std::unique_ptr<LvePipeline> cutoutPipeline;
   std::unique_ptr<LvePipeline> translucentPipeline;
+  std::unique_ptr<LvePipeline> shadowSolidPipeline;
+  std::unique_ptr<LvePipeline> shadowCutoutPipeline;
   VkPipelineLayout pipelineLayout;
   VkDescriptorSet textureSet;
   // Set 2: per-block material table (emission, fluid absorption, texture animation).

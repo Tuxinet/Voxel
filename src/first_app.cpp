@@ -9,6 +9,7 @@
 #include "systems/lve_swap_chain.hpp"
 #include "systems/deferred_renderer.hpp"
 #include "systems/lve_sky.hpp"
+#include "systems/shadow_maps.hpp"
 #include "systems/block_textures.hpp"
 #include <glm/geometric.hpp>
 #include <memory>
@@ -132,15 +133,22 @@ void FirstApp::run() {
     uboBuffers[i]->map();
   }
 
+  // Set 0 everywhere: the frame UBO and the shadow cascades.
   auto globalSetLayout = LveDescriptorSetLayout::Builder(lveDevice)
                              .addBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_ALL)
+                             .addBinding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_ALL)
                              .build();
+  ShadowMaps shadowMaps(lveDevice);
 
   std::vector<VkDescriptorSet> globalDescriptorSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT);
 
   for (int i = 0; i < globalDescriptorSets.size(); i++) {
     auto bufferInfo = uboBuffers[i]->descriptorInfo();
-    LveDescriptorWriter(*globalSetLayout, *globalPool).writeBuffer(0, &bufferInfo).build(globalDescriptorSets[i]);
+    auto shadowInfo = shadowMaps.descriptorInfo();
+    LveDescriptorWriter(*globalSetLayout, *globalPool)
+        .writeBuffer(0, &bufferInfo)
+        .writeImage(1, &shadowInfo)
+        .build(globalDescriptorSets[i]);
   }
 
   auto textureSetLayout = LveDescriptorSetLayout::Builder(lveDevice)
@@ -386,11 +394,29 @@ void FirstApp::run() {
                                    settings.autoExposure ? 1.f : 0.f, static_cast<float>(settings.debugView));
       ubo.lightParams = glm::vec4(settings.blockLightIntensity, settings.emissiveIntensity,
                                   static_cast<float>(frameCounter), settings.distanceFog ? 1.f : 0.f);
+      // Shadows follow whichever of sun and moon is up, fading out as it reaches the horizon.
+      const bool sunUp = sky.sunDirection.y < 0.f;
+      const glm::vec3 toLight = sunUp ? sky.sunDirection : sky.moonDirection;
+      shadowMaps.update(camera.getInverseView(), glm::radians(settings.fovDegrees), aspect, toLight,
+                        settings.shadowDistance);
+      for (int c = 0; c < ShadowMaps::CASCADES; c++) {
+        ubo.shadowMatrices[c] = shadowMaps.cascadeMatrix(c);
+        ubo.cascadeSplits[c] = shadowMaps.cascadeEnd(c);
+        ubo.cascadeTexel[c] = shadowMaps.texelSize(c);
+      }
+      ubo.shadowParams = glm::vec4(settings.shadowSoftness, settings.shadows ? 1.f : 0.f, 1.f, 0.f);
       uboBuffers[frameIndex]->writeToBuffer(&ubo);
       uboBuffers[frameIndex]->flush();
 
       // render: G-buffer -> lighting -> translucent -> post -> swapchain (tonemap + UI)
       deferred.resize(extent);
+      shadowMaps.beginFrame(commandBuffer);
+      for (int c = 0; c < ShadowMaps::CASCADES && settings.shadows; c++) {
+        shadowMaps.beginCascade(commandBuffer, c);
+        chunkRenderSystem.renderShadowCasters(frameInfo, shadowMaps.cascadeMatrix(c));
+        shadowMaps.endCascade(commandBuffer);
+      }
+      shadowMaps.endFrame(commandBuffer);
       deferred.beginGBuffer(commandBuffer);
       chunkRenderSystem.renderChunks(frameInfo);
       deferred.endGBuffer(commandBuffer);

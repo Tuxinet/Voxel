@@ -1,5 +1,6 @@
 #include "chunk_render_system.hpp"
 #include "deferred_renderer.hpp"
+#include "shadow_maps.hpp"
 #include <cstddef>
 #include <vulkan/vulkan_core.h>
 
@@ -138,6 +139,65 @@ void ChunkRenderSystem::createPipelines() {
   translucentPipeline =
       std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk_translucent.frag.spv",
                                     translucentConfig);
+
+  // Shadow casters: depth only, slope-scaled bias against acne, depth clamp so casters
+  // between the light and the cascade's near plane still land in the map.
+  PipelineConfigInfo shadowConfig{};
+  LvePipeline::defaultPipelineConfigInfo(shadowConfig);
+  shadowConfig.pipelineLayout = pipelineLayout;
+  shadowConfig.bindingDescriptions = ChunkVertex::bindingDescriptions();
+  shadowConfig.attributeDescriptions = ChunkVertex::attributeDescriptions();
+  shadowConfig.depthFormat = ShadowMaps::FORMAT;
+  shadowConfig.rasterizationInfo.depthClampEnable = VK_TRUE;
+  shadowConfig.rasterizationInfo.depthBiasEnable = VK_TRUE;
+  shadowConfig.rasterizationInfo.depthBiasConstantFactor = 1.f;
+  shadowConfig.rasterizationInfo.depthBiasSlopeFactor = 1.75f;
+  shadowSolidPipeline = std::make_unique<LvePipeline>(lveDevice, "shaders/shadow.vert.spv", "", shadowConfig);
+  shadowCutoutPipeline = std::make_unique<LvePipeline>(lveDevice, "shaders/shadow.vert.spv",
+                                                       "shaders/shadow_cutout.frag.spv", shadowConfig);
+}
+
+void ChunkRenderSystem::renderShadowCasters(FrameInfo &frameInfo, const glm::mat4 &lightViewProjection) {
+  VkCommandBuffer cmd = frameInfo.commandBuffer;
+  // A chunk can cast into the cascade if its box overlaps the cascade's square (depth: anything
+  // in front of the far plane; the near side is depth-clamped).
+  auto overlaps = [&](const LveChunk &chunk) {
+    if (chunk.meshMaxY < chunk.meshMinY)
+      return false;
+    const glm::vec3 lo = chunk.transform.translation + glm::vec3{-0.5f, chunk.meshMinY - 0.5f, -0.5f};
+    const glm::vec3 hi = chunk.transform.translation +
+                         glm::vec3{CHUNK_SIZE_X - 0.5f, chunk.meshMaxY + 0.5f, CHUNK_SIZE_Z - 0.5f};
+    glm::vec3 minClip{1e9f}, maxClip{-1e9f};
+    for (int corner = 0; corner < 8; corner++) {
+      const glm::vec3 p{corner & 1 ? hi.x : lo.x, corner & 2 ? hi.y : lo.y, corner & 4 ? hi.z : lo.z};
+      const glm::vec3 clip = glm::vec3(lightViewProjection * glm::vec4(p, 1.f)); // orthographic: w = 1
+      minClip = glm::min(minClip, clip);
+      maxClip = glm::max(maxClip, clip);
+    }
+    return maxClip.x >= -1.f && minClip.x <= 1.f && maxClip.y >= -1.f && minClip.y <= 1.f && minClip.z <= 1.f;
+  };
+
+  std::vector<LveChunk *> casters;
+  for (auto &chunk : frameInfo.chunks)
+    if (overlaps(*chunk))
+      casters.push_back(chunk.get());
+
+  bindDescriptorSets(frameInfo);
+  for (auto [pipeline, layer] : {std::pair{shadowSolidPipeline.get(), RenderLayer::Solid},
+                                 std::pair{shadowCutoutPipeline.get(), RenderLayer::Cutout}}) {
+    pipeline->bind(cmd);
+    for (LveChunk *chunk : casters) {
+      auto model = chunk->getModel(layer);
+      if (!model)
+        continue;
+      SimplePushConstantData push{};
+      push.modelMatrix = lightViewProjection * chunk->transform.mat4();
+      vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(SimplePushConstantData), &push);
+      model->bind(cmd);
+      model->draw(cmd);
+    }
+  }
 }
 
 void ChunkRenderSystem::bindDescriptorSets(FrameInfo &frameInfo) {

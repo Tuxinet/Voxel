@@ -41,7 +41,8 @@ void main() {
   vec3 n = NORMALS[normalBlock.x & 7u];
   Material material = materials[normalBlock.y];
 
-  vec3 color = shadeDiffuse(albedoAo.rgb, n, light, albedoAo.a, skyShadowApprox(light.x)) +
+  float shadow = sunShadow(worldPos, n, viewPos.z, light.x, vec2(pixel));
+  vec3 color = shadeDiffuse(albedoAo.rgb, n, light, albedoAo.a, shadow) +
                albedoAo.rgb * material.emission.rgb * ubo.lightParams.y;
   color = applyFog(color, worldPos, cameraPos);
 
@@ -55,5 +56,7 @@ void main() {
     color = vec3(light.x);
   else if (debugView == 5)
     color = light.yzw;
+  else if (debugView == 6)
+    color = vec3(shadow);
   imageStore(hdrOut, pixel, vec4(color, 1.0));
 }

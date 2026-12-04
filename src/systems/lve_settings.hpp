@@ -44,7 +44,10 @@ struct Settings {
   float bloomStrength = 0.06f;
   float blockLightIntensity = 1.5f;
   float emissiveIntensity = 3.f;
-  int debugView = 0; // 0 final, 1 albedo, 2 normals, 3 AO, 4 sky light, 5 block light; not persisted
+  bool shadows = true;
+  float shadowDistance = 256.f; // blocks covered by the shadow cascades
+  float shadowSoftness = 0.12f; // PCF radius in blocks
+  int debugView = 0; // 0 final, 1 albedo, 2 normals, 3 AO, 4 sky light, 5 block light, 6 shadows; not persisted
 
   PlayerTuning player{};
 
