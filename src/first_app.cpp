@@ -91,7 +91,9 @@ FirstApp::FirstApp() {
   globalPool = LveDescriptorPool::Builder(lveDevice)
                    .setMaxSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT + 1)
                    .addPoolSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, LveSwapChain::MAX_FRAMES_IN_FLIGHT)
-                   .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1)
+                   // per frame: shadow map; plus the block texture set
+                   .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, LveSwapChain::MAX_FRAMES_IN_FLIGHT + 1)
+                   .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, LveSwapChain::MAX_FRAMES_IN_FLIGHT) // sky SH
                    .build();
   // Settings: defaults <- file <- environment switches.
   if (loadSettings(settings, settingsFilePath()))
@@ -138,7 +140,11 @@ void FirstApp::run() {
   auto globalSetLayout = LveDescriptorSetLayout::Builder(lveDevice)
                              .addBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_ALL)
                              .addBinding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_ALL)
+                             .addBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_ALL)
                              .build();
+  // Sky irradiance as spherical harmonics (9 vec4), written by DeferredRenderer::skyIrradiance.
+  LveBuffer skyShBuffer(lveDevice, sizeof(glm::vec4), 9, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   ShadowMaps shadowMaps(lveDevice);
 
   std::vector<VkDescriptorSet> globalDescriptorSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT);
@@ -146,9 +152,11 @@ void FirstApp::run() {
   for (int i = 0; i < globalDescriptorSets.size(); i++) {
     auto bufferInfo = uboBuffers[i]->descriptorInfo();
     auto shadowInfo = shadowMaps.descriptorInfo();
+    auto skyShInfo = skyShBuffer.descriptorInfo();
     LveDescriptorWriter(*globalSetLayout, *globalPool)
         .writeBuffer(0, &bufferInfo)
         .writeImage(1, &shadowInfo)
+        .writeBuffer(2, &skyShInfo)
         .build(globalDescriptorSets[i]);
   }
 
@@ -410,9 +418,12 @@ void FirstApp::run() {
                                    settings.autoExposure ? 1.f : 0.f, static_cast<float>(settings.debugView));
       ubo.lightParams = glm::vec4(settings.blockLightIntensity, settings.emissiveIntensity,
                                   static_cast<float>(frameCounter), settings.distanceFog ? 1.f : 0.f);
-      // Shadows follow whichever of sun and moon is up, fading out as it reaches the horizon.
-      const bool sunUp = sky.sunDirection.y < 0.f;
-      const glm::vec3 toLight = sunUp ? sky.sunDirection : sky.moonDirection;
+      // One main light for shading and shadows: the brighter of sun and moon.
+      const glm::vec3 luma{0.2126f, 0.7152f, 0.0722f};
+      const bool sunMain = glm::dot(sky.sunRadiance, luma) >= glm::dot(sky.moonRadiance, luma);
+      const glm::vec3 toLight = sunMain ? sky.sunDirection : sky.moonDirection;
+      ubo.lightDirection = glm::vec4(toLight, 0.f);
+      ubo.lightRadiance = glm::vec4(sunMain ? sky.sunRadiance : sky.moonRadiance, 0.f);
       shadowMaps.update(camera.getInverseView(), glm::radians(settings.fovDegrees), aspect, toLight,
                         settings.shadowDistance);
       for (int c = 0; c < ShadowMaps::CASCADES; c++) {
@@ -427,6 +438,7 @@ void FirstApp::run() {
       // render: G-buffer -> lighting -> translucent -> post -> swapchain (tonemap + UI)
       deferred.resize(extent);
       const int renderPath = rtScene ? settings.renderPath : 0;
+      deferred.skyIrradiance(commandBuffer, frameInfo.globaleDescriptorSet);
       if (rtScene)
         rtScene->update(commandBuffer, frameIndex, frameInfo.chunks); // kept current in every path
       shadowMaps.beginFrame(commandBuffer);

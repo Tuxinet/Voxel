@@ -43,6 +43,8 @@ public:
   void resize(VkExtent2D extent);
   VkExtent2D extent() const { return size; }
 
+  // Projects this frame's sky onto spherical harmonics (global set binding 2) for ambient light.
+  void skyIrradiance(VkCommandBuffer cmd, VkDescriptorSet globalSet);
   void beginGBuffer(VkCommandBuffer cmd);
   void endGBuffer(VkCommandBuffer cmd);
   void lighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, VkDescriptorSet materialSet);
@@ -93,7 +95,7 @@ private:
   std::unique_ptr<LveBuffer> exposureBuffer;     // adapted luminance, exposure
   bool exposureInitialized = false;
 
-  Pass lightingPass, exposurePass, bloomDownPass, bloomUpPass;
+  Pass lightingPass, exposurePass, bloomDownPass, bloomUpPass, skyShPass;
   VkDescriptorSet lightingSet = VK_NULL_HANDLE, exposureSet = VK_NULL_HANDLE;
   std::array<VkDescriptorSet, BLOOM_LEVELS> bloomDownSets{}, bloomUpSets{};
 

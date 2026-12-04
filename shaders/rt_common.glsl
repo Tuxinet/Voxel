@@ -128,9 +128,8 @@ vec3 coneSample(vec3 axis, float angle, inout uint rng) {
 
 // Direct sun + moon light on a surface (one shadow ray toward whichever is up).
 vec3 directLight(vec3 position, vec3 n, float coneAngle, inout uint rng) {
-  bool sunUp = ubo.sunDirection.y < 0.0;
-  vec3 toLight = sunUp ? ubo.sunDirection.xyz : ubo.moonDirection.xyz;
-  vec3 radiance = sunUp ? ubo.sunRadiance.rgb : ubo.moonRadiance.rgb;
+  vec3 toLight = ubo.lightDirection.xyz;
+  vec3 radiance = ubo.lightRadiance.rgb;
   float nDotL = dot(n, toLight);
   if (nDotL <= 0.0 || dot(radiance, radiance) == 0.0)
     return vec3(0.0);

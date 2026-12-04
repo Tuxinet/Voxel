@@ -306,8 +306,18 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   History images live in GENERAL and ping-pong by frame parity (two descriptor sets).
 - Water in RT paths: `chunk_translucent_rt.frag` (same body, `#define RT_REFLECTIONS`) traces a
   mirror reflection ray and a sun shadow ray.
-- Debug views (F1): albedo, normals, AO, sky light, block light, shadows (raster), light only and
-  accumulated samples (RT).
+- Debug views (F1, or `VOXEL_DEBUG_VIEW=<n>`): 1 albedo, 2 normals, 3 AO, 4 sky light, 5 block
+  light, 6 shadows (raster), 7 light only, 8 accumulated samples (RT).
+- **One main light**: `GlobalUbo::lightDirection/lightRadiance` = the brighter of sun and moon
+  (around sunrise the sun can win while still just below the horizon). All paths shade and shadow
+  with it; the sky shader still draws both discs.
+- **Sky ambient** (`ambientIrradiance`): L2 spherical harmonics of the actual sky (+ a ground
+  bounce below the horizon), projected each frame by `sky_sh.comp` into global set binding 2. It's
+  directional (at dawn the sun side gets more), matching what RT rays see. Raster can only
+  occlude it through the voxel sky light (straight-up visibility), so side faces in valleys stay
+  brighter than in the RT paths.
+- RT ray origins: G-buffer positions are snapped onto the block face plane along the normal
+  (depth reconstruction is off by ~0.01 far away, which started rays inside blocks: black faces).
 - Exposure: `exposure.comp` adapts to a centre-weighted log average clamped to [0.045, 3] so nights
   and caves stay dark; key 0.11, plus `exposureCompensation` EV.
 

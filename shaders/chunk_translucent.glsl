@@ -30,7 +30,7 @@ void main() {
   vec3 n = normalize(fragNormalWorld);
   Material material = materials[fragBlock];
 #ifdef RT_REFLECTIONS
-  vec3 toLight = ubo.sunDirection.y < 0.0 ? ubo.sunDirection.xyz : ubo.moonDirection.xyz;
+  vec3 toLight = ubo.lightDirection.xyz;
   float shadow = dot(n, toLight) > 0.0 ? traceVisibility(fragPosWorld + n * 0.01, toLight, 1000.0) : 0.0;
 #else
   float viewDepth = (ubo.view * vec4(fragPosWorld, 1.0)).z;
@@ -64,7 +64,7 @@ void main() {
                         vec3(levelBrightness(hit.light.y), levelBrightness(hit.light.z), levelBrightness(hit.light.w)) *
                             ubo.lightParams.x;
         if (dot(hit.normal, toLight) > 0.0)
-          hitLight += (ubo.sunDirection.y < 0.0 ? ubo.sunRadiance.rgb : ubo.moonRadiance.rgb) * dot(hit.normal, toLight) *
+          hitLight += ubo.lightRadiance.rgb * dot(hit.normal, toLight) *
                       traceVisibility(hit.position + hit.normal * 0.002, toLight, 1000.0);
         reflected = hit.albedo * hitLight + hit.albedo * materials[hit.block].emission.rgb * ubo.lightParams.y;
         reflected = applyFog(reflected, hit.position, cameraPos);

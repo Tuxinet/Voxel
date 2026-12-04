@@ -56,6 +56,10 @@ struct GlobalUbo {
   alignas(16) glm::vec4 cascadeSplits{0.f};
   alignas(16) glm::vec4 cascadeTexel{0.f};
   alignas(16) glm::vec4 shadowParams{0.f};
+  // The one directional light everything is lit and shadowed by: the brighter of sun and moon
+  // (around sunrise the sun can be brighter while still just below the horizon).
+  alignas(16) glm::vec4 lightDirection{0.f};
+  alignas(16) glm::vec4 lightRadiance{0.f};
   // Keep in sync with the GlobalUbo block in every shader (std140: append scalars/vec4s at the end).
 };
 

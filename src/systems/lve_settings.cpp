@@ -197,6 +197,9 @@ void applyEnvironmentOverrides(Settings &settings) {
     settings.translucentSorting = false;
   if (std::getenv("VOXEL_STRESS_REMESH"))
     settings.stressRemesh = true;
+  // VOXEL_DEBUG_VIEW=<n>: start in that debug view (see Settings::debugView)
+  if (const char *view = std::getenv("VOXEL_DEBUG_VIEW"))
+    settings.debugView = std::atoi(view);
   // VOXEL_RENDER_PATH=raster|hybrid|pathtraced|reference
   if (const char *path = std::getenv("VOXEL_RENDER_PATH")) {
     const std::string p = path;

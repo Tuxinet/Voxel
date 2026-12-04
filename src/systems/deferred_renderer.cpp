@@ -78,8 +78,8 @@ DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout glob
 
 DeferredRenderer::~DeferredRenderer() {
   VkDevice dev = lveDevice.device();
-  for (Pass *pass : {&lightingPass, &exposurePass, &bloomDownPass, &bloomUpPass, &rtTrace, &rtTemporal, &rtAtrous,
-                     &rtResolve}) {
+  for (Pass *pass : {&lightingPass, &exposurePass, &bloomDownPass, &bloomUpPass, &skyShPass, &rtTrace, &rtTemporal,
+                     &rtAtrous, &rtResolve}) {
     pass->pipeline.reset();
     vkDestroyPipelineLayout(dev, pass->layout, nullptr);
   }
@@ -132,6 +132,9 @@ void DeferredRenderer::createPasses(VkDescriptorSetLayout globalSetLayout, VkDes
       makeLayout({globalSetLayout, lightingPass.setLayout->getDescriptorSetLayout(), materialSetLayout}, 0);
   lightingPass.pipeline =
       std::make_unique<LveComputePipeline>(lveDevice, "shaders/lighting.comp.spv", lightingPass.layout);
+
+  skyShPass.layout = makeLayout({globalSetLayout}, 0);
+  skyShPass.pipeline = std::make_unique<LveComputePipeline>(lveDevice, "shaders/sky_sh.comp.spv", skyShPass.layout);
 
   exposurePass.setLayout = LveDescriptorSetLayout::Builder(lveDevice)
                                .addBinding(0, SAMPLED, COMPUTE)
@@ -312,6 +315,14 @@ void DeferredRenderer::setViewport(VkCommandBuffer cmd) {
   VkRect2D scissor{{0, 0}, size};
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
+}
+
+void DeferredRenderer::skyIrradiance(VkCommandBuffer cmd, VkDescriptorSet globalSet) {
+  fullBarrier(cmd); // last frame's readers of the SH buffer are done (same queue)
+  skyShPass.pipeline->bind(cmd);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyShPass.layout, 0, 1, &globalSet, 0, nullptr);
+  vkCmdDispatch(cmd, 1, 1, 1);
+  fullBarrier(cmd);
 }
 
 void DeferredRenderer::beginGBuffer(VkCommandBuffer cmd) {

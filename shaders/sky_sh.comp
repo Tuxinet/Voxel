@@ -1,0 +1,63 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Projects the sky (and a ground-bounce lower hemisphere) onto L2 spherical harmonics, convolved
+// to irradiance / pi: ambientIrradiance(n) in lighting.glsl then sees the same directional sky
+// as the path tracer (bright towards the sun at dawn, darker opposite). Once per frame.
+layout(local_size_x = 256) in;
+
+#include "global_ubo.glsl"
+#include "sky.glsl"
+
+layout(std430, set = 0, binding = 2) buffer SkySh { vec4 skySh[9]; };
+
+const int SAMPLES = 1024; // Fibonacci sphere directions, 4 per thread
+shared vec3 partial[256][9];
+
+void basis(vec3 d, out float y[9]) {
+  y[0] = 0.282095;
+  y[1] = 0.488603 * d.y;
+  y[2] = 0.488603 * d.z;
+  y[3] = 0.488603 * d.x;
+  y[4] = 1.092548 * d.x * d.y;
+  y[5] = 1.092548 * d.y * d.z;
+  y[6] = 0.315392 * (3.0 * d.z * d.z - 1.0);
+  y[7] = 1.092548 * d.x * d.z;
+  y[8] = 0.546274 * (d.x * d.x - d.y * d.y);
+}
+
+void main() {
+  uint id = gl_LocalInvocationIndex;
+  vec3 sum[9];
+  for (int i = 0; i < 9; i++)
+    sum[i] = vec3(0.0);
+  // Light coming up from the ground: the ground lit by the sun/moon and the sky (albedo ~0.25).
+  float sunUp = max(-ubo.sunDirection.y, 0.0), moonUp = max(-ubo.moonDirection.y, 0.0);
+  vec3 ground = 0.25 * (ubo.sunRadiance.rgb * sunUp + ubo.moonRadiance.rgb * moonUp + ubo.ambientUp.rgb);
+  for (int s = 0; s < SAMPLES / 256; s++) {
+    float k = float(id * uint(SAMPLES / 256) + uint(s)) + 0.5;
+    float cosTheta = 1.0 - 2.0 * k / float(SAMPLES);
+    float phi = 2.39996323 * k;
+    float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+    vec3 d = vec3(sinTheta * cos(phi), cosTheta, sinTheta * sin(phi));
+    vec3 radiance = d.y < 0.0 ? skyRadiance(d, false) : mix(ubo.skyHorizon.rgb * 0.5, ground, smoothstep(0.0, 0.2, d.y));
+    float y[9];
+    basis(d, y);
+    for (int i = 0; i < 9; i++)
+      sum[i] += radiance * y[i];
+  }
+  for (int i = 0; i < 9; i++)
+    partial[id][i] = sum[i];
+  barrier();
+  for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+    if (id < stride)
+      for (int i = 0; i < 9; i++)
+        partial[id][i] += partial[id + stride][i];
+    barrier();
+  }
+  if (id < 9u) {
+    // Monte Carlo weight 4pi/N, cosine-lobe convolution (pi, 2pi/3, pi/4 per band), then / pi.
+    const float BAND[9] = float[](1.0, 2.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 0.25, 0.25, 0.25, 0.25, 0.25);
+    skySh[id] = vec4(partial[0][id] * (4.0 * 3.14159265 / float(SAMPLES)) * BAND[id], 0.0);
+  }
+}

@@ -36,5 +36,7 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
   vec4 cascadeSplits; // view depth where each cascade ends
   vec4 cascadeTexel;  // blocks per shadow texel, per cascade
   vec4 shadowParams;  // x softness (blocks), y enabled, z light fade
+  vec4 lightDirection; // the main directional light (sun or moon, whichever is brighter)
+  vec4 lightRadiance;
 }
 ubo;

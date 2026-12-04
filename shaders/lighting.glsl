@@ -47,15 +47,24 @@ float sunShadow(vec3 worldPos, vec3 n, float viewDepth, float skyLevel, vec2 pix
   return mix(lit, approx, fade);
 }
 
-vec3 ambientIrradiance(vec3 n) { return mix(ubo.ambientDown.rgb, ubo.ambientUp.rgb, clamp(-n.y * 0.5 + 0.5, 0.0, 1.0)); }
+// Unoccluded sky + ground-bounce irradiance / pi on a surface facing n: L2 spherical harmonics
+// of the actual sky, rebuilt every frame by sky_sh.comp (directional: brighter towards the sun).
+layout(std430, set = 0, binding = 2) buffer SkySh { vec4 skySh[9]; };
+
+vec3 ambientIrradiance(vec3 n) {
+  vec3 e = skySh[0].rgb * 0.282095 + skySh[1].rgb * 0.488603 * n.y + skySh[2].rgb * 0.488603 * n.z +
+           skySh[3].rgb * 0.488603 * n.x + skySh[4].rgb * 1.092548 * n.x * n.y + skySh[5].rgb * 1.092548 * n.y * n.z +
+           skySh[6].rgb * 0.315392 * (3.0 * n.z * n.z - 1.0) + skySh[7].rgb * 1.092548 * n.x * n.z +
+           skySh[8].rgb * 0.546274 * (n.x * n.x - n.y * n.y);
+  return max(e, vec3(0.0));
+}
 
 // Diffuse lighting of an opaque surface. light = (sky, block r, g, b) levels 0..1, ao 0..1,
 // shadow 0..1 for the sun/moon.
 vec3 shadeDiffuse(vec3 albedo, vec3 n, vec4 light, float ao, float shadow) {
   float aoFactor = mix(0.3, 1.0, ao);
   vec3 ambient = ambientIrradiance(n) * levelBrightness(light.x) * aoFactor;
-  vec3 direct = (ubo.sunRadiance.rgb * max(dot(n, ubo.sunDirection.xyz), 0.0) +
-                 ubo.moonRadiance.rgb * max(dot(n, ubo.moonDirection.xyz), 0.0)) *
+  vec3 direct = ubo.lightRadiance.rgb * max(dot(n, ubo.lightDirection.xyz), 0.0) *
                 shadow * mix(0.6, 1.0, ao);
   vec3 block = vec3(levelBrightness(light.y), levelBrightness(light.z), levelBrightness(light.w)) *
                ubo.lightParams.x * aoFactor;

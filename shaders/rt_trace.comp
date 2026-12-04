@@ -37,7 +37,15 @@ void main() {
     n = -n; // plants are seen from both sides
   vec4 light = texelFetch(gLight, pixel, 0);
   float ao = texelFetch(gAlbedo, pixel, 0).a;
-  position += n * 0.002; // off the surface (and out of depth precision noise)
+  // Positions rebuilt from depth are off by up to a few hundredths of a block far away, enough
+  // to start rays inside the block (black faces). Cube faces lie exactly on half-integer planes,
+  // so snap onto the face plane along the normal (not for plants: their quads are diagonal).
+  if (materials[normalBlock.y].params.z < 0.5) {
+    vec3 axis = abs(n);
+    vec3 snapped = round(position - 0.5) + 0.5;
+    position = mix(position, snapped, axis);
+  }
+  position += n * 0.002; // off the surface
 
   uint rng = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uint(ubo.lightParams.z) * 26699u;
   rng = pcg(rng);
