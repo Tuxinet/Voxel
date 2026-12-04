@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace lve {
 
@@ -29,6 +30,9 @@ struct DebugStats {
   size_t pendingUploads = 0;
   size_t pendingDeletions = 0;
   uint64_t retiredModels = 0;
+
+  std::string settingsPath;
+  bool settingsUnsaved = false;
 };
 
 // One-shot requests from the UI, handled by the app after build().
@@ -36,6 +40,8 @@ struct DebugActions {
   bool toggleMode = false;
   bool respawn = false;
   bool remeshAll = false;
+  bool saveSettings = false;
+  bool resetAllSettings = false;
 };
 
 // Dear ImGui debug UI: F1 opens the settings menu (releases the mouse); an optional stats
@@ -43,7 +49,9 @@ struct DebugActions {
 // backends, and draws inside the swapchain render pass.
 class LveDebugUi {
 public:
-  LveDebugUi(LveWindow &window, LveDevice &device, VkRenderPass renderPass, uint32_t imageCount);
+  // `iniPath`: where ImGui keeps its window layout (next to the settings file).
+  LveDebugUi(LveWindow &window, LveDevice &device, VkRenderPass renderPass, uint32_t imageCount,
+             std::string iniPath);
   ~LveDebugUi();
 
   LveDebugUi(const LveDebugUi &) = delete;
@@ -67,6 +75,7 @@ private:
   void buildOverlay(const DebugStats &stats);
 
   LveWindow &window;
+  std::string iniPath; // must outlive the ImGui context (ImGui keeps the pointer)
   bool menuOpen = false;
   bool showDemoWindow = false;
 

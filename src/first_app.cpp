@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
@@ -88,13 +89,35 @@ FirstApp::FirstApp() {
                    .addPoolSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, LveSwapChain::MAX_FRAMES_IN_FLIGHT)
                    .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1)
                    .build();
+  // Settings: defaults <- file <- environment switches.
+  if (loadSettings(settings, settingsFilePath()))
+    std::cout << "Settings: loaded " << settingsFilePath() << std::endl;
+  else
+    std::cout << "Settings: using defaults (" << settingsFilePath() << " not found)" << std::endl;
+  savedSettings = serializeSettings(settings);
+  applyEnvironmentOverrides(settings);
+
+  std::error_code error; // ImGui writes its layout file there too; make sure the folder exists
+  std::filesystem::create_directories(settingsDirectory(), error);
   debugUi = std::make_unique<LveDebugUi>(lveWindow, lveDevice, lveRenderer.getSwapChainRenderPass(),
-                                         lveRenderer.getImageCount());
+                                         lveRenderer.getImageCount(), settingsDirectory() + "/imgui.ini");
   blockTextures = LveTextureArray::createFromSheet(lveDevice, "textures/blocks.png", tex::TILE_SIZE, tex::TILE_COUNT);
   loadChunks();
 }
 
-FirstApp::~FirstApp() {}
+FirstApp::~FirstApp() { saveSettingsIfChanged(); }
+
+void FirstApp::saveSettingsIfChanged() {
+  const std::string current = serializeSettings(settings);
+  if (current == savedSettings)
+    return;
+  if (saveSettings(settings, settingsFilePath())) {
+    savedSettings = current;
+    std::cout << "Settings: saved " << settingsFilePath() << std::endl;
+  } else {
+    std::cerr << "Settings: could not write " << settingsFilePath() << std::endl;
+  }
+}
 void FirstApp::run() {
 
   std::vector<std::unique_ptr<LveBuffer>> uboBuffers(LveSwapChain::MAX_FRAMES_IN_FLIGHT);
@@ -182,6 +205,7 @@ void FirstApp::run() {
   float logTimer = 0.f;
   uint64_t frameCounter = 0;
   size_t visibleChunks = 0;
+  bool menuOpenLastFrame = false;
 
   while (!lveWindow.shouldClose()) {
     glfwPollEvents();
@@ -230,7 +254,15 @@ void FirstApp::run() {
     stats.pendingUploads = uploadQueue.pendingCount();
     stats.pendingDeletions = deletionQueue.pendingCount();
     stats.retiredModels = deletionQueue.retiredCount();
+    stats.settingsPath = settingsFilePath();
+    stats.settingsUnsaved = debugUi->isMenuOpen() && serializeSettings(settings) != savedSettings;
     const DebugActions actions = debugUi->build(settings, stats);
+    if (actions.resetAllSettings)
+      settings = Settings{};
+    // Save on request, or when the menu was closed since last frame (F1 or its close button).
+    if (actions.saveSettings || (menuOpenLastFrame && !debugUi->isMenuOpen()))
+      saveSettingsIfChanged();
+    menuOpenLastFrame = debugUi->isMenuOpen();
     if (actions.toggleMode)
       player.setMode(stats.creative ? PlayerController::Mode::Survival : PlayerController::Mode::Creative);
     if (actions.respawn) {

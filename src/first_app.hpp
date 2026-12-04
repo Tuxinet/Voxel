@@ -16,6 +16,7 @@
 
 // std
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace lve {
@@ -34,11 +35,13 @@ public:
 
 private:
   void loadChunks();
+  void saveSettingsIfChanged();
 
   LveWindow lveWindow{WIDTH, HEIGHT, "Hello Vulkan!"};
   LveDevice lveDevice{lveWindow};
   LveRenderer lveRenderer{lveWindow, lveDevice};
   Settings settings{};
+  std::string savedSettings; // serialized form last loaded/saved, to detect changes
   std::unique_ptr<LveDebugUi> debugUi{}; // destroyed before the renderer/device
   // Must outlive the world (chunks retire models into it) and die before the device.
   LveDeletionQueue deletionQueue;

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 namespace lve {
 
@@ -29,11 +30,13 @@ void linearizeStyleColors(ImGuiStyle &style) {
 }
 } // namespace
 
-LveDebugUi::LveDebugUi(LveWindow &window, LveDevice &device, VkRenderPass renderPass, uint32_t imageCount)
-    : window{window} {
+LveDebugUi::LveDebugUi(LveWindow &window, LveDevice &device, VkRenderPass renderPass, uint32_t imageCount,
+                       std::string iniPath)
+    : window{window}, iniPath{std::move(iniPath)} {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGuiIO &io = ImGui::GetIO();
+  io.IniFilename = this->iniPath.c_str();
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
   ImGui::StyleColorsDark();
   linearizeStyleColors(ImGui::GetStyle());
@@ -185,6 +188,16 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
       settings.sunIntensity = defaults.sunIntensity;
       settings.ambientIntensity = defaults.ambientIntensity;
     }
+  }
+
+  if (ImGui::CollapsingHeader("Settings file")) {
+    ImGui::TextWrapped("%s", stats.settingsPath.c_str());
+    ImGui::TextDisabled(stats.settingsUnsaved ? "Unsaved changes (saved when this menu closes)" : "Saved");
+    if (ImGui::Button("Save now"))
+      actions.saveSettings = true;
+    ImGui::SameLine();
+    if (ImGui::Button("Reset ALL to defaults"))
+      actions.resetAllSettings = true;
   }
 
   if (ImGui::CollapsingHeader("Debug")) {

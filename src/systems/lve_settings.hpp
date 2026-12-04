@@ -4,7 +4,7 @@
 #include <glm/glm.hpp>
 
 // std
-#include <cstdlib>
+#include <string>
 
 namespace lve {
 
@@ -39,8 +39,23 @@ struct Settings {
 
   // Debug
   bool showStatsOverlay = true;
-  bool translucentSorting = std::getenv("VOXEL_NO_SORT") == nullptr;
-  bool stressRemesh = std::getenv("VOXEL_STRESS_REMESH") != nullptr;
+  bool translucentSorting = true; // not persisted
+  bool stressRemesh = false;      // not persisted
 };
+
+// Persistence: a plain "key = value" file. Unknown keys are ignored and missing keys keep their
+// defaults, so adding/removing settings never breaks an existing file.
+//
+// Directory: $VOXEL_CONFIG_DIR, else $XDG_CONFIG_HOME/voxel, else ~/.config/voxel.
+std::string settingsDirectory();
+std::string settingsFilePath();
+// Returns false if the file doesn't exist or can't be read (settings stay as they are).
+bool loadSettings(Settings &settings, const std::string &path);
+// Writes atomically (temp file + rename). Returns false on failure.
+bool saveSettings(const Settings &settings, const std::string &path);
+// The file's contents for `settings`. Also used to detect unsaved changes.
+std::string serializeSettings(const Settings &settings);
+// Env switches (VOXEL_NO_SORT, VOXEL_STRESS_REMESH) win over the file; apply after loading.
+void applyEnvironmentOverrides(Settings &settings);
 
 } // namespace lve

@@ -1,0 +1,176 @@
+#include "lve_settings.hpp"
+
+// std
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <system_error>
+
+namespace lve {
+
+namespace {
+// Calls `f(key, field)` for every persisted setting. One list drives both load and save, so
+// adding a setting means adding one line here (and a widget in the debug UI).
+template <typename S, typename F> void visitSettings(S &s, F &&f) {
+  f("camera.fov_degrees", s.fovDegrees);
+  f("camera.mouse_sensitivity", s.player.mouseSensitivity);
+  f("camera.invert_mouse_y", s.player.invertMouseY);
+
+  f("world.render_distance_chunks", s.renderDistanceChunks);
+  f("world.distance_fog", s.distanceFog);
+  f("world.fog_start_fraction", s.fogStartFraction);
+  f("world.sky_color", s.skyColor);
+  f("world.sun_direction", s.sunDirection);
+  f("world.sun_intensity", s.sunIntensity);
+  f("world.ambient_intensity", s.ambientIntensity);
+
+  f("player.walk_speed", s.player.walkSpeed);
+  f("player.sprint_speed", s.player.sprintSpeed);
+  f("player.swim_speed", s.player.swimSpeed);
+  f("player.fly_speed", s.player.flySpeed);
+  f("player.gravity", s.player.gravity);
+  f("player.jump_speed", s.player.jumpSpeed);
+
+  f("debug.show_stats_overlay", s.showStatsOverlay);
+  // Not persisted: translucentSorting / stressRemesh are debug toggles that env switches force,
+  // and saving them would bake a test run's override into the file.
+}
+
+std::string format(float value) {
+  char buffer[32];
+  std::snprintf(buffer, sizeof(buffer), "%g", value);
+  return buffer;
+}
+std::string format(int value) { return std::to_string(value); }
+std::string format(bool value) { return value ? "true" : "false"; }
+std::string format(const glm::vec3 &v) { return format(v.x) + ", " + format(v.y) + ", " + format(v.z); }
+
+bool parse(const std::string &text, float &out) {
+  char *end = nullptr;
+  const float value = std::strtof(text.c_str(), &end);
+  if (end == text.c_str())
+    return false;
+  out = value;
+  return true;
+}
+bool parse(const std::string &text, int &out) {
+  char *end = nullptr;
+  const long value = std::strtol(text.c_str(), &end, 10);
+  if (end == text.c_str())
+    return false;
+  out = static_cast<int>(value);
+  return true;
+}
+bool parse(const std::string &text, bool &out) {
+  if (text == "true" || text == "1") {
+    out = true;
+    return true;
+  }
+  if (text == "false" || text == "0") {
+    out = false;
+    return true;
+  }
+  return false;
+}
+bool parse(const std::string &text, glm::vec3 &out) {
+  glm::vec3 value;
+  if (std::sscanf(text.c_str(), "%f , %f , %f", &value.x, &value.y, &value.z) != 3)
+    return false;
+  out = value;
+  return true;
+}
+
+std::string trim(const std::string &text) {
+  const auto begin = text.find_first_not_of(" \t\r");
+  if (begin == std::string::npos)
+    return "";
+  const auto end = text.find_last_not_of(" \t\r");
+  return text.substr(begin, end - begin + 1);
+}
+
+// Keep hand-edited or old files from producing broken values.
+void sanitize(Settings &s) {
+  s.fovDegrees = std::clamp(s.fovDegrees, 10.f, 150.f);
+  s.renderDistanceChunks = std::clamp(s.renderDistanceChunks, 2, 32);
+  s.fogStartFraction = std::clamp(s.fogStartFraction, 0.f, 0.95f);
+  s.player.mouseSensitivity = std::clamp(s.player.mouseSensitivity, 0.0001f, 0.05f);
+  if (glm::dot(s.sunDirection, s.sunDirection) < 1e-4f)
+    s.sunDirection = Settings{}.sunDirection;
+}
+} // namespace
+
+std::string settingsDirectory() {
+  if (const char *dir = std::getenv("VOXEL_CONFIG_DIR"))
+    return dir;
+  if (const char *xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
+    return std::string(xdg) + "/voxel";
+  if (const char *home = std::getenv("HOME"))
+    return std::string(home) + "/.config/voxel";
+  return "."; // last resort: working directory
+}
+
+std::string settingsFilePath() { return settingsDirectory() + "/settings.ini"; }
+
+std::string serializeSettings(const Settings &settings) {
+  std::ostringstream out;
+  out << "# Voxel settings. Written by the game (F1 menu); safe to edit while it's not running.\n"
+         "# Unknown keys are ignored; delete a line to get its default back.\n";
+  visitSettings(settings, [&](const char *key, const auto &value) { out << key << " = " << format(value) << "\n"; });
+  return out.str();
+}
+
+bool loadSettings(Settings &settings, const std::string &path) {
+  std::ifstream file{path};
+  if (!file)
+    return false;
+
+  std::map<std::string, std::string> values;
+  std::string line;
+  while (std::getline(file, line)) {
+    line = trim(line);
+    if (line.empty() || line[0] == '#')
+      continue;
+    const auto equals = line.find('=');
+    if (equals == std::string::npos)
+      continue;
+    values[trim(line.substr(0, equals))] = trim(line.substr(equals + 1));
+  }
+
+  visitSettings(settings, [&](const char *key, auto &value) {
+    if (auto it = values.find(key); it != values.end())
+      parse(it->second, value); // bad values keep the current setting
+  });
+  sanitize(settings);
+  return true;
+}
+
+bool saveSettings(const Settings &settings, const std::string &path) {
+  namespace fs = std::filesystem;
+  std::error_code error;
+  fs::create_directories(fs::path(path).parent_path(), error);
+
+  const std::string temporary = path + ".tmp";
+  {
+    std::ofstream file{temporary, std::ios::trunc};
+    if (!file)
+      return false;
+    file << serializeSettings(settings);
+    if (!file.flush())
+      return false;
+  }
+  fs::rename(temporary, path, error); // atomic replace: a crash never leaves a half-written file
+  return !error;
+}
+
+void applyEnvironmentOverrides(Settings &settings) {
+  if (std::getenv("VOXEL_NO_SORT"))
+    settings.translucentSorting = false;
+  if (std::getenv("VOXEL_STRESS_REMESH"))
+    settings.stressRemesh = true;
+}
+
+} // namespace lve

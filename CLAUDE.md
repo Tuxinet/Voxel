@@ -132,7 +132,15 @@ validation report `vkDestroyBuffer ... in use` within seconds under that stress 
 - Runtime-tweakable values live in `Settings` (`lve_settings.hpp`), owned by `FirstApp` and
   read every frame; `PlayerController` reads `Settings::player`. To expose something new,
   add a field there, use it instead of a constant, and add a widget in `buildMenu`.
-  Settings aren't persisted yet; ImGui writes its window layout to `imgui.ini` (gitignored).
+- **Persistence** (`lve_settings.cpp`): `settings.ini` in `$VOXEL_CONFIG_DIR`, else
+  `$XDG_CONFIG_HOME/voxel`, else `~/.config/voxel` (ImGui's `imgui.ini` goes there too). Plain
+  `key = value`; one `visitSettings` list drives load and save, so a new persisted setting is
+  one line there. Unknown keys are ignored, bad values keep defaults, loads are clamped
+  (`sanitize`), and writes are atomic (tmp + rename). Order at startup: defaults → file → env
+  switches (`applyEnvironmentOverrides`). It saves when the F1 menu closes (if changed), on
+  "Save now", and on normal exit. `translucentSorting`/`stressRemesh` are deliberately not
+  persisted. **Use `VOXEL_CONFIG_DIR=<scratch dir>` for test runs** so they never touch the
+  user's real settings.
 - While the menu is open the mouse is released, and keys go to ImGui instead of the player
   whenever an ImGui window has keyboard focus (click the world to move again).
 - ImGui draws last inside the swapchain render pass. Its style colours are converted to
