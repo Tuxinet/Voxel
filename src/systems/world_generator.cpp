@@ -15,9 +15,14 @@ std::atomic<uint64_t> WorldGenerator::generateMicros{0};
 std::atomic<uint64_t> WorldGenerator::generateCount{0};
 
 namespace {
-// Work volume margin around the chunk: features (trees etc.) rooted this far outside a chunk can
-// still reach into it, so every chunk sees the same features along its borders.
-constexpr int MARGIN = 5;
+// Work volume margin around the chunk. Features (trees etc.) have a radius of at most
+// FEATURE_RADIUS and are rooted at most FEATURE_MARGIN outside the chunk, so any feature that
+// reaches a chunk's 1-block border is rooted inside its work volume, and every chunk stamps the
+// same features along shared borders. The outermost ring only feeds slope calculations.
+constexpr int FEATURE_RADIUS = 4;
+constexpr int FEATURE_MARGIN = FEATURE_RADIUS + 1;
+constexpr int MARGIN = FEATURE_MARGIN + 1;
+constexpr int FEATURE_CELL = 5; // one feature candidate per 5x5 cell of a world-aligned grid
 constexpr int WORK = CHUNK_SIZE_X + 2 * MARGIN;
 // Density lattice spacing (world-aligned, so neighbouring chunks sample identical nodes).
 constexpr int CELL_XZ = 4;
@@ -62,6 +67,258 @@ void configure(FastNoiseLite &noise, int seed, float frequency, int octaves, flo
     noise.SetFractalOctaves(octaves);
     noise.SetFractalGain(gain);
   }
+}
+
+// Deterministic random in [0, 1) for a position and purpose (`salt`).
+float random01(int x, int z, int salt, int seed) {
+  return static_cast<float>(hash(x, salt, z, seed) >> 8) / static_cast<float>(1u << 24);
+}
+
+bool isLeaves(BlockState s) { return s == BlockState::LEAVES || s == BlockState::AUTUMN_LEAVES; }
+bool isReplaceable(BlockState s) { return s == BlockState::AIR || isPlant(s); }
+
+// Writes into the generator's work volume (heights measured upward). Priority rules make the
+// result independent of stamping order between different features' blocks of different kinds:
+// wood/caps overwrite air, plants and leaves; leaves only fill air or plants.
+struct FeatureCanvas {
+  BlockState *volume;
+  int size;
+  void place(int lx, int height, int lz, BlockState state, bool solidPart) {
+    if (lx < 0 || lz < 0 || lx >= size || lz >= size || height < 1 || height > CHUNK_SIZE_Y)
+      return;
+    BlockState &target = volume[(static_cast<size_t>(lx) * size + lz) * CHUNK_SIZE_Y + (CHUNK_SIZE_Y - height)];
+    if (isReplaceable(target) || (solidPart && isLeaves(target)))
+      target = state;
+  }
+  void wood(int lx, int h, int lz, BlockState s) { place(lx, h, lz, s, true); }
+  void leaves(int lx, int h, int lz, BlockState s) { place(lx, h, lz, s, false); }
+};
+
+enum class Feature { None, Oak, BigOak, Birch, Autumn, Spruce, Cactus, GiantMushroom, Boulder };
+
+// Stamps a feature whose ground block is at height `ground` (it grows from ground + 1).
+void stampFeature(FeatureCanvas &c, Feature feature, int lx, int ground, int lz, uint32_t rng) {
+  auto roll = [&rng](int range) { // small deterministic dice for shape variation
+    rng = rng * 1664525u + 1013904223u;
+    return static_cast<int>((rng >> 16) % static_cast<uint32_t>(range));
+  };
+  switch (feature) {
+  case Feature::Oak:
+  case Feature::Autumn:
+  case Feature::Birch: {
+    const BlockState log = feature == Feature::Birch ? BlockState::BIRCH_LOG : BlockState::LOG;
+    const BlockState leaf = feature == Feature::Autumn ? BlockState::AUTUMN_LEAVES : BlockState::LEAVES;
+    const int trunk = (feature == Feature::Birch ? 5 : 4) + roll(3);
+    const int top = ground + trunk;
+    for (int dy = -2; dy <= 1; dy++) {
+      const int radius = dy <= -1 ? 2 : 1;
+      for (int dx = -radius; dx <= radius; dx++)
+        for (int dz = -radius; dz <= radius; dz++) {
+          const bool corner = std::abs(dx) == radius && std::abs(dz) == radius;
+          if (corner && (radius == 1 ? dy == 1 : roll(2) == 0))
+            continue; // rounded canopy
+          c.leaves(lx + dx, top + dy, lz + dz, leaf);
+        }
+    }
+    for (int h = ground + 1; h <= top; h++)
+      c.wood(lx, h, lz, log);
+    break;
+  }
+  case Feature::BigOak: {
+    const int trunk = 8 + roll(4);
+    const int top = ground + trunk;
+    for (int dy = -3; dy <= 2; dy++) {
+      const int radius = dy <= 0 ? 4 - (dy == -3) : 3 - dy; // 3,4,4,4,2,1
+      for (int dx = -radius; dx <= radius; dx++)
+        for (int dz = -radius; dz <= radius; dz++)
+          if (dx * dx + dz * dz <= radius * radius + 1)
+            c.leaves(lx + dx, top + dy, lz + dz, BlockState::LEAVES);
+    }
+    for (int h = ground + 1; h <= top; h++)
+      c.wood(lx, h, lz, BlockState::LOG);
+    break;
+  }
+  case Feature::Spruce: {
+    const int trunk = 6 + roll(4);
+    const int top = ground + trunk;
+    for (int h = ground + 3; h <= top + 1; h++) {
+      const int fromTop = top + 1 - h;
+      const int radius = std::min(3, (fromTop + 1) / 2 - (fromTop % 2 == 0 && fromTop > 0 ? 1 : 0));
+      for (int dx = -radius; dx <= radius; dx++)
+        for (int dz = -radius; dz <= radius; dz++)
+          if (std::abs(dx) + std::abs(dz) <= radius + 1)
+            c.leaves(lx + dx, h, lz + dz, BlockState::LEAVES);
+    }
+    for (int h = ground + 1; h <= top; h++)
+      c.wood(lx, h, lz, BlockState::LOG);
+    break;
+  }
+  case Feature::Cactus: {
+    const int height = 2 + roll(3);
+    for (int h = ground + 1; h <= ground + height; h++)
+      c.wood(lx, h, lz, BlockState::CACTUS);
+    break;
+  }
+  case Feature::GiantMushroom: {
+    const int stem = 5 + roll(4);
+    const int radius = 3 + roll(2);
+    const BlockState cap = roll(2) ? BlockState::MUSHROOM_CAP_RED : BlockState::MUSHROOM_CAP_TAN;
+    const int top = ground + stem + 1;
+    for (int dx = -radius; dx <= radius; dx++)
+      for (int dz = -radius; dz <= radius; dz++) {
+        const int d2 = dx * dx + dz * dz;
+        if (d2 <= radius * radius)
+          c.wood(lx + dx, top, lz + dz, cap); // cap disc
+        if (d2 <= radius * radius && d2 >= (radius - 1) * (radius - 1))
+          c.wood(lx + dx, top - 1, lz + dz, cap); // hanging rim
+      }
+    for (int h = ground + 1; h < top; h++)
+      c.wood(lx, h, lz, BlockState::MUSHROOM_STEM);
+    break;
+  }
+  case Feature::Boulder: {
+    const BlockState rock = roll(2) ? BlockState::STONE : BlockState::GREYSTONE;
+    for (int dx = -1; dx <= 1; dx++)
+      for (int dz = -1; dz <= 1; dz++)
+        for (int dy = 0; dy <= 1; dy++)
+          if (std::abs(dx) + std::abs(dz) + dy <= 2)
+            c.wood(lx + dx, ground + dy, lz + dz, rock);
+    break;
+  }
+  case Feature::None:
+    break;
+  }
+}
+
+// What may grow at a candidate spot, by biome and ground block (nullopt-like: Feature::None).
+Feature chooseFeature(Biome biome, BlockState ground, int height, float chance, float variant) {
+  const bool grassy = ground == BlockState::GRASS || ground == BlockState::SNOWY_GRASS;
+  switch (biome) {
+  case Biome::Forest:
+    if (grassy && chance < 0.8f)
+      return variant < 0.06f ? Feature::BigOak : (variant < 0.25f ? Feature::Birch : Feature::Oak);
+    break;
+  case Biome::BirchForest:
+    if (grassy && chance < 0.7f)
+      return variant < 0.85f ? Feature::Birch : Feature::Oak;
+    break;
+  case Biome::AutumnForest:
+    if (grassy && chance < 0.75f)
+      return variant < 0.7f ? Feature::Autumn : (variant < 0.85f ? Feature::Birch : Feature::Oak);
+    break;
+  case Biome::Plains:
+    if (grassy && chance < 0.05f)
+      return variant < 0.15f ? Feature::BigOak : Feature::Oak;
+    if (grassy && chance < 0.07f)
+      return Feature::Boulder;
+    break;
+  case Biome::SnowyTundra:
+    if (grassy && chance < 0.3f)
+      return Feature::Spruce;
+    break;
+  case Biome::Mountains:
+    if (grassy && height < 165 && chance < 0.25f)
+      return Feature::Spruce;
+    if (!grassy && ground == BlockState::STONE && chance < 0.03f)
+      return Feature::Boulder;
+    break;
+  case Biome::Desert:
+    if (ground == BlockState::SAND && chance < 0.1f)
+      return Feature::Cactus;
+    break;
+  case Biome::MushroomFields:
+    if (grassy && chance < 0.14f)
+      return Feature::GiantMushroom;
+    break;
+  default:
+    break;
+  }
+  return Feature::None;
+}
+
+// Ground cover for one column (grass, flowers, dead bushes...), or AIR.
+BlockState choosePlant(Biome biome, BlockState ground, float r, float patch, float flowerPick) {
+  const bool grassy = ground == BlockState::GRASS;
+  auto flower = [&]() {
+    // Flowers grow in single-colour patches (patch noise), a few mixed in.
+    const float pick = flowerPick < 0.8f ? patch : flowerPick;
+    if (pick < 0.25f)
+      return BlockState::FLOWER_RED;
+    if (pick < 0.5f)
+      return BlockState::FLOWER_YELLOW;
+    if (pick < 0.7f)
+      return BlockState::FLOWER_BLUE;
+    if (pick < 0.85f)
+      return BlockState::FLOWER_WHITE;
+    return BlockState::LAVENDER;
+  };
+  switch (biome) {
+  case Biome::Plains:
+    if (!grassy)
+      break;
+    if (r < 0.06f)
+      return flower();
+    if (r < 0.07f && patch > 0.85f)
+      return BlockState::WHEAT;
+    if (r < 0.3f)
+      return BlockState::TALL_GRASS;
+    if (r < 0.42f)
+      return BlockState::SHORT_GRASS;
+    break;
+  case Biome::Forest:
+  case Biome::BirchForest:
+  case Biome::AutumnForest:
+    if (!grassy)
+      break;
+    if (r < 0.02f)
+      return flower();
+    if (r < 0.04f)
+      return biome == Biome::AutumnForest ? BlockState::MUSHROOM_BROWN : BlockState::MUSHROOM_RED;
+    if (r < 0.14f)
+      return BlockState::FERN;
+    if (r < 0.32f)
+      return BlockState::TALL_GRASS;
+    break;
+  case Biome::MushroomFields:
+    if (!grassy)
+      break;
+    if (r < 0.08f)
+      return BlockState::MUSHROOM_RED;
+    if (r < 0.16f)
+      return BlockState::MUSHROOM_BROWN;
+    if (r < 0.3f)
+      return BlockState::TALL_GRASS;
+    break;
+  case Biome::Mountains:
+    if (grassy && r < 0.15f)
+      return BlockState::SHORT_GRASS;
+    if (grassy && r < 0.18f)
+      return BlockState::FLOWER_BLUE;
+    if (ground == BlockState::STONE && r < 0.02f)
+      return BlockState::PEBBLES;
+    break;
+  case Biome::SnowyTundra:
+    if (r < 0.02f)
+      return BlockState::PEBBLES;
+    break;
+  case Biome::Desert:
+    if (ground == BlockState::SAND && r < 0.015f)
+      return BlockState::DEAD_BUSH;
+    if (ground == BlockState::SAND && r < 0.035f)
+      return BlockState::DRY_GRASS;
+    break;
+  case Biome::Badlands:
+    if (ground == BlockState::RED_SAND && r < 0.03f)
+      return BlockState::DEAD_BUSH;
+    break;
+  case Biome::Beach:
+    if (ground == BlockState::SAND && r < 0.01f)
+      return BlockState::MOSSY_PEBBLES;
+    break;
+  default:
+    break;
+  }
+  return BlockState::AIR;
 }
 
 // Badlands rock bands by height (dramatic stripes on cliffs and pillars).
@@ -422,7 +679,64 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
     }
   }
 
-  // --- 4. Copy the chunk plus its one-block border into ChunkData.
+  // --- 4. Plants (per column) and features (trees etc., possibly crossing chunk borders).
+  // Ground = topmost solid block of each column, found before anything is placed, so all
+  // decisions depend only on terrain (identical in every chunk that sees the column).
+  std::vector<int> groundY(static_cast<size_t>(WORK) * WORK, -1);
+  for (int lx = 0; lx < WORK; lx++) {
+    for (int lz = 0; lz < WORK; lz++) {
+      const BlockState *blocks = column(lx, lz);
+      for (int y = 1; y < CHUNK_SIZE_Y; y++) {
+        if (blocks[y] != BlockState::AIR && blocks[y] != BlockState::WATER) {
+          if (blocks[y - 1] == BlockState::AIR && !isFluid(blocks[y]) && blocks[y] != BlockState::ICE)
+            groundY[lx * WORK + lz] = y;
+          break;
+        }
+      }
+    }
+  }
+
+  for (int lx = 0; lx < WORK; lx++) {
+    for (int lz = 0; lz < WORK; lz++) {
+      const int y = groundY[lx * WORK + lz];
+      if (y < 1)
+        continue;
+      const int x = x0 + lx, z = z0 + lz;
+      BlockState *blocks = column(lx, lz);
+      const float patch = random01(floorDiv(x, 12), floorDiv(z, 12), 3, seed); // same per 12x12 patch
+      const BlockState plant = choosePlant(columns[lx * WORK + lz].biome, blocks[y], random01(x, z, 1, seed), patch,
+                                           random01(x, z, 2, seed));
+      if (plant != BlockState::AIR)
+        blocks[y - 1] = plant;
+    }
+  }
+
+  FeatureCanvas canvas{work.data(), WORK};
+  const int cellX0 = floorDiv(x0, FEATURE_CELL), cellX1 = floorDiv(x0 + WORK - 1, FEATURE_CELL);
+  const int cellZ0 = floorDiv(z0, FEATURE_CELL), cellZ1 = floorDiv(z0 + WORK - 1, FEATURE_CELL);
+  for (int cx = cellX0; cx <= cellX1; cx++) { // global cell order: same in every chunk
+    for (int cz = cellZ0; cz <= cellZ1; cz++) {
+      const uint32_t h = hash(cx, 911, cz, seed);
+      const int x = cx * FEATURE_CELL + static_cast<int>(h % FEATURE_CELL);
+      const int z = cz * FEATURE_CELL + static_cast<int>((h >> 8) % FEATURE_CELL);
+      const int lx = x - x0, lz = z - z0;
+      if (lx < MARGIN - FEATURE_MARGIN || lz < MARGIN - FEATURE_MARGIN || lx >= WORK - (MARGIN - FEATURE_MARGIN) ||
+          lz >= WORK - (MARGIN - FEATURE_MARGIN))
+        continue; // origins in the outermost ring are never needed (and lack slope data)
+      const int y = groundY[lx * WORK + lz];
+      if (y < 1)
+        continue;
+      const int ground = CHUNK_SIZE_Y - y;
+      if (ground <= SEA_LEVEL)
+        continue;
+      const Feature feature = chooseFeature(columns[lx * WORK + lz].biome, column(lx, lz)[y], ground,
+                                            random01(x, z, 4, seed), random01(x, z, 5, seed));
+      if (feature != Feature::None)
+        stampFeature(canvas, feature, lx, ground, lz, hash(x, 6, z, seed));
+    }
+  }
+
+  // --- 5. Copy the chunk plus its one-block border into ChunkData.
   auto data = std::make_shared<ChunkData>();
   data->chunkX = chunkX;
   data->chunkZ = chunkZ;

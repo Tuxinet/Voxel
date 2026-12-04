@@ -85,7 +85,7 @@ inline BlockProperties plant(uint32_t tile, bool biomeTint = false) {
   p.solid = false;
   p.biomeTint = biomeTint;
   if (biomeTint)
-    p.tint = {0.45f, 0.75f, 0.3f, 1.f}; // fallback when no biome colour is known
+    p.tint = {0.06f, 0.36f, 0.09f, 1.f}; // linear colour (shading is linear; output is sRGB)
   return p;
 }
 inline BlockProperties with(BlockProperties p, glm::vec4 tint) {

@@ -13,7 +13,7 @@
 using namespace lve;
 int main(int argc, char **argv) {
   const WorldGenerator g(argc > 1 ? std::atoi(argv[1]) : 1337);
-  long mismatches = 0, compared = 0; int pairs = 0;
+  long mismatches = 0, compared = 0, featureBlocks = 0; int pairs = 0;
   double ms = 0; int gens = 0;
   for (int cx = -40; cx <= 40; cx += 8) for (int cz = -40; cz <= 40; cz += 8) {
     auto t0 = std::chrono::steady_clock::now();
@@ -30,11 +30,13 @@ int main(int argc, char **argv) {
           for (int y = 0; y < CHUNK_SIZE_Y; y++) {
             compared++;
             if (a->get(x, y, z) != b->get(x, y, z)) mismatches++;
+            { auto s = a->get(x, y, z); if (s == BlockState::LOG || s == BlockState::BIRCH_LOG || s == BlockState::LEAVES || s == BlockState::AUTUMN_LEAVES || s == BlockState::MUSHROOM_CAP_RED || s == BlockState::MUSHROOM_CAP_TAN || s == BlockState::CACTUS) featureBlocks++; }
           }
         }
     }
   }
   std::printf("%d chunk pairs, %ld overlapping blocks compared, %ld mismatches; generate avg %.2f ms (1 thread)\n",
               pairs, compared, mismatches, ms / gens);
+  std::printf("feature blocks in compared overlap: %ld\n", featureBlocks);
   return mismatches ? 1 : 0;
 }
