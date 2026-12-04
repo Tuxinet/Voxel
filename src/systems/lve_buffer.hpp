@@ -46,7 +46,7 @@ class LveBuffer {
   LveDevice& lveDevice;
   void* mapped = nullptr;
   VkBuffer buffer = VK_NULL_HANDLE;
-  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VmaAllocation allocation = VK_NULL_HANDLE; // sub-allocated by VMA (LveDevice::allocator)
  
   VkDeviceSize bufferSize;
   uint32_t instanceCount;

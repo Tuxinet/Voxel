@@ -2,6 +2,9 @@
 
 #include "lve_window.hpp"
 
+// libs
+#include "vma/vk_mem_alloc.h"
+
 // std lib headers
 #include <string>
 #include <vector>
@@ -45,6 +48,9 @@ class LveDevice {
   VkQueue graphicsQueue() { return graphicsQueue_; }
   VkQueue presentQueue() { return presentQueue_; }
   VkInstance getInstance() { return instance; }
+  // Sub-allocates buffers from large memory blocks (thread-safe). Use it instead of
+  // vkAllocateMemory per buffer: those calls are slow and stalled frames while streaming.
+  VmaAllocator allocator() { return allocator_; }
   VkPhysicalDevice getPhysicalDevice() { return physicalDevice; }
 
   SwapChainSupportDetails getSwapChainSupport() { return querySwapChainSupport(physicalDevice); }
@@ -111,6 +117,7 @@ class LveDevice {
   VkSurfaceKHR surface_;
   VkQueue graphicsQueue_;
   VkQueue presentQueue_;
+  VmaAllocator allocator_ = VK_NULL_HANDLE;
 
   const std::vector<const char *> validationLayers = {"VK_LAYER_KHRONOS_validation"};
   const std::vector<const char *> deviceExtensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};

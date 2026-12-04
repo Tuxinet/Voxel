@@ -55,9 +55,18 @@ LveDevice::LveDevice(LveWindow &window) : window{window} {
   pickPhysicalDevice();
   createLogicalDevice();
   createCommandPool();
+
+  VmaAllocatorCreateInfo allocatorInfo{};
+  allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_0; // matches the instance
+  allocatorInfo.instance = instance;
+  allocatorInfo.physicalDevice = physicalDevice;
+  allocatorInfo.device = device_;
+  if (vmaCreateAllocator(&allocatorInfo, &allocator_) != VK_SUCCESS)
+    throw std::runtime_error("failed to create the memory allocator");
 }
 
 LveDevice::~LveDevice() {
+  vmaDestroyAllocator(allocator_);
   vkDestroyCommandPool(device_, commandPool, nullptr);
   vkDestroyDevice(device_, nullptr);
 

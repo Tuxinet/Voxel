@@ -11,7 +11,8 @@ Dependencies (system packages on Arch): `vulkan-devel`/Vulkan SDK, `glfw`, `glm`
 `glslang` (for `glslangValidator`). Header-only libs are vendored in `external/`
 (`tinyobjloader`, `FastNoiseLite`, `stb/stb_image.h` pinned to nothings/stb@013ac3be), plus
 Dear ImGui v1.92.9b in `external/imgui` (core + GLFW/Vulkan backends only; compiled via an
-explicit list in CMakeLists.txt).
+explicit list in CMakeLists.txt), and VulkanMemoryAllocator v3.3.0 in `external/vma`
+(implementation compiled in `src/systems/vma_impl.cpp`).
 
 ```sh
 cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=1
@@ -341,8 +342,10 @@ near via a sorted index buffer:
 
 Not bugs to fix blindly — context for when touching nearby code.
 
-- Every buffer is its own `vkAllocateMemory` (no sub-allocation). NVIDIA allows ~4096 live
-  allocations; chunk unloading keeps us well under, but a VMA-style allocator would be the fix.
+- **Buffers are sub-allocated with VMA** (`LveDevice::allocator()`, used by `LveBuffer`).
+  Per-buffer `vkAllocateMemory`/`vkFreeMemory` caused 30–40 ms submit/present stalls while
+  streaming chunks. Images (texture array, depth) still use plain `vkAllocateMemory`; they're
+  created rarely. Release build flying at 30 blocks/s: median 0.4 ms, p95 4.9, p99 9.5 ms.
 - Meshes are non-indexed (6 verts/face, 60-byte vertices), so vertex compression is an
   easy later win. Cull mode is NONE (needed for seeing the water surface from below).
 - Sorting is per quad centre, so intersecting or very large translucent faces could still

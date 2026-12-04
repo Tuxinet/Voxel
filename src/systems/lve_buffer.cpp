@@ -10,6 +10,7 @@
 // std
 #include <cassert>
 #include <cstring>
+#include <stdexcept>
  
 namespace lve {
  
@@ -43,13 +44,22 @@ LveBuffer::LveBuffer(
       memoryPropertyFlags{memoryPropertyFlags} {
   alignmentSize = getAlignment(instanceSize, minOffsetAlignment);
   bufferSize = alignmentSize * instanceCount;
-  device.createBuffer(bufferSize, usageFlags, memoryPropertyFlags, buffer, memory);
+
+  VkBufferCreateInfo bufferInfo{};
+  bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+  bufferInfo.size = bufferSize;
+  bufferInfo.usage = usageFlags;
+  bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  VmaAllocationCreateInfo allocationInfo{};
+  allocationInfo.usage = VMA_MEMORY_USAGE_UNKNOWN; // memory type chosen by the flags below
+  allocationInfo.requiredFlags = memoryPropertyFlags;
+  if (vmaCreateBuffer(device.allocator(), &bufferInfo, &allocationInfo, &buffer, &allocation, nullptr) != VK_SUCCESS)
+    throw std::runtime_error("failed to create buffer");
 }
  
 LveBuffer::~LveBuffer() {
   unmap();
-  vkDestroyBuffer(lveDevice.device(), buffer, nullptr);
-  vkFreeMemory(lveDevice.device(), memory, nullptr);
+  vmaDestroyBuffer(lveDevice.allocator(), buffer, allocation);
 }
  
 /**
@@ -62,8 +72,10 @@ LveBuffer::~LveBuffer() {
  * @return VkResult of the buffer mapping call
  */
 VkResult LveBuffer::map(VkDeviceSize size, VkDeviceSize offset) {
-  assert(buffer && memory && "Called map on buffer before create");
-  return vkMapMemory(lveDevice.device(), memory, offset, size, 0, &mapped);
+  assert(buffer && allocation && "Called map on buffer before create");
+  // VMA maps the whole allocation; partial mapping isn't used anywhere.
+  assert(size == VK_WHOLE_SIZE && offset == 0 && "only whole-buffer mapping is supported");
+  return vmaMapMemory(lveDevice.allocator(), allocation, &mapped);
 }
  
 /**
@@ -73,7 +85,7 @@ VkResult LveBuffer::map(VkDeviceSize size, VkDeviceSize offset) {
  */
 void LveBuffer::unmap() {
   if (mapped) {
-    vkUnmapMemory(lveDevice.device(), memory);
+    vmaUnmapMemory(lveDevice.allocator(), allocation);
     mapped = nullptr;
   }
 }
@@ -111,12 +123,7 @@ void LveBuffer::writeToBuffer(void *data, VkDeviceSize size, VkDeviceSize offset
  * @return VkResult of the flush call
  */
 VkResult LveBuffer::flush(VkDeviceSize size, VkDeviceSize offset) {
-  VkMappedMemoryRange mappedRange = {};
-  mappedRange.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-  mappedRange.memory = memory;
-  mappedRange.offset = offset;
-  mappedRange.size = size;
-  return vkFlushMappedMemoryRanges(lveDevice.device(), 1, &mappedRange);
+  return vmaFlushAllocation(lveDevice.allocator(), allocation, offset, size);
 }
  
 /**
@@ -131,12 +138,7 @@ VkResult LveBuffer::flush(VkDeviceSize size, VkDeviceSize offset) {
  * @return VkResult of the invalidate call
  */
 VkResult LveBuffer::invalidate(VkDeviceSize size, VkDeviceSize offset) {
-  VkMappedMemoryRange mappedRange = {};
-  mappedRange.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-  mappedRange.memory = memory;
-  mappedRange.offset = offset;
-  mappedRange.size = size;
-  return vkInvalidateMappedMemoryRanges(lveDevice.device(), 1, &mappedRange);
+  return vmaInvalidateAllocation(lveDevice.allocator(), allocation, offset, size);
 }
  
 /**
