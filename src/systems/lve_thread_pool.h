@@ -3,11 +3,11 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
-#include <queue>
+#include <deque>
 #include <thread>
 #include <vector>
 
-// Simple fixed-size thread pool. Tasks run in FIFO order.
+// Simple fixed-size thread pool. Tasks run in FIFO order, except enqueueFront() jumps the queue.
 class LveThreadPool {
 public:
   explicit LveThreadPool(size_t numThreads = std::thread::hardware_concurrency()) {
@@ -21,7 +21,7 @@ public:
             if (stop_)
               return;
             task = std::move(tasks_.front());
-            tasks_.pop();
+            tasks_.pop_front();
           }
           task();
         }
@@ -39,7 +39,18 @@ public:
       std::unique_lock<std::mutex> lock(queueMutex_);
       if (stop_)
         return;
-      tasks_.emplace(std::move(task));
+      tasks_.push_back(std::move(task));
+    }
+    cv_.notify_one();
+  }
+
+  // Runs `task` before everything already queued (e.g. remeshing after a block edit).
+  void enqueueFront(std::function<void()> task) {
+    {
+      std::unique_lock<std::mutex> lock(queueMutex_);
+      if (stop_)
+        return;
+      tasks_.push_front(std::move(task));
     }
     cv_.notify_one();
   }
@@ -50,7 +61,7 @@ public:
     {
       std::unique_lock<std::mutex> lock(queueMutex_);
       stop_ = true;
-      std::queue<std::function<void()>>().swap(tasks_);
+      tasks_.clear();
     }
     cv_.notify_all();
     for (auto &thread : threads_) {
@@ -61,7 +72,7 @@ public:
 
 private:
   std::vector<std::thread> threads_;
-  std::queue<std::function<void()>> tasks_;
+  std::deque<std::function<void()>> tasks_;
   std::mutex queueMutex_;
   std::condition_variable cv_;
   bool stop_ = false;

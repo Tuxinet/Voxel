@@ -16,6 +16,7 @@ struct PlayerTuning {
   float flySpeed = 150.f; // creative
   float gravity = 32.f;
   float jumpSpeed = 9.f; // ~1.25 block jump at the default gravity
+  float reach = 4.5f;               // block interaction distance in survival (creative: +0.5)
   float mouseSensitivity = 0.0025f; // radians per pixel
   bool invertMouseY = false;
 };

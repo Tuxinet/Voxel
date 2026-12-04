@@ -38,7 +38,8 @@ cd build && ./LveEngine          # MUST run from build/ (see below)
 
 Controls (`player_controller.hpp`): WASD move, mouse look after **left-click** into the window
 (Esc releases; the mouse is deliberately not grabbed at startup), arrow keys also look,
-Space jump / swim up, Left Ctrl sprint, **C toggles creative** (fast free flight, no collision,
+Space jump / swim up, Left Ctrl sprint, **left click breaks the targeted block** (hold to repeat
+every 0.25 s; the click that captures the mouse doesn't break), **C toggles creative** (fast free flight, no collision,
 E/Q up/down, via the original `KeyboardMovementController`). Survival is the default and spawns
 standing on the shore at (−20, 0).
 `VOXEL_CAMERA="x,y,z,pitch,yaw"` overrides the spawn (eye) pose and starts in creative so it
@@ -122,6 +123,25 @@ validation report `vkDestroyBuffer ... in use` within seconds under that stress 
 - Chunk world origin = `(cx * CHUNK_SIZE_X, 0, cz * CHUNK_SIZE_Z)` via the chunk transform;
   mesh vertices are chunk-local.
 - Use floor division for world→chunk (`LveChunk::getChunkPositionX/Z`), not `/`.
+
+## Block editing
+
+- Terrain is a pure function of position; player changes are **edits** layered on top
+  (`LveWorldEdits`, `lve_world_edits.hpp`): thread-safe, bucketed per chunk column, owned by
+  `LveWorld`, kept when chunks unload (not saved to disk yet).
+- Who sees edits: `LveWorld::getBlock` (main thread: collision, raycasts, fog) checks them
+  first. A mesh job copies the edits of its chunk + 8 neighbours at its start
+  (`m_editSnapshot`), so `LveChunk::getBlock` stays lock-free. `LveChunk::sampleBlock` is
+  procedural only.
+- `LveWorld::breakBlock`: air/fluids/the bottom layer can't be broken; a broken block next to
+  water (above or beside) becomes water. `setBlock` marks every loaded chunk within one block
+  dirty + `urgentMesh`, and urgent jobs go to the front of the pool (`enqueueFront`).
+- Targeting: `raycastBlocks` (`lve_raycast.hpp`, Amanatides–Woo DDA on the +0.5-shifted grid),
+  reach `PlayerTuning::reach` (+0.5 in creative), fluids are looked through.
+- HUD: crosshair + target outline are drawn with ImGui's background draw list (no depth test,
+  so only edges of exposed, camera-facing faces are drawn).
+- Testing: `VOXEL_AUTOBREAK=<seconds>` breaks the target at that interval; `VOXEL_PLAYER_LOG`
+  prints the target.
 
 ## Debug UI and settings
 

@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace lve {
@@ -30,6 +31,10 @@ struct DebugStats {
   size_t pendingUploads = 0;
   size_t pendingDeletions = 0;
   uint64_t retiredModels = 0;
+
+  bool hasTarget = false;
+  glm::ivec3 target{0};
+  size_t blockEdits = 0;
 
   std::string settingsPath;
   bool settingsUnsaved = false;
@@ -61,6 +66,11 @@ public:
   void beginFrame();
   // Build the menu/overlay. Edits `settings` directly; returns requested actions.
   DebugActions build(Settings &settings, const DebugStats &stats);
+  // In-world HUD, drawn behind the UI windows: a crosshair while the mouse is captured, and an
+  // outline around `outlinedBlock` (projected with `viewProjection`). There's no depth test, so
+  // only edges of faces in `visibleFaces` are drawn (bit axis * 2 + side, side 1 = + direction).
+  void drawHud(const glm::mat4 &viewProjection, const std::optional<glm::ivec3> &outlinedBlock,
+               uint8_t visibleFaces, bool crosshair);
   // Finish the UI frame. Call once per frame, even when nothing gets drawn.
   void endFrame();
   // Record draw commands; inside the swapchain render pass, after the scene.

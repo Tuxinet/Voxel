@@ -26,6 +26,13 @@ public:
   size_t unloadOutside(int32_t x, int32_t z, int32_t radius);
   size_t loadedChunkCount() const { return m_world.size(); }
 
+  // Player edits. Breaking replaces the block with air, or with water if water is next to it
+  // (above or beside), so the sea doesn't get air pockets. Returns false if the block can't be
+  // broken (air, fluids, the bottom layer). Affected chunks remesh urgently.
+  bool breakBlock(glm::ivec3 pos);
+  void setBlock(glm::ivec3 pos, BlockState state);
+  const LveWorldEdits &getEdits() const { return edits; }
+
 private:
   void initializeChunk(int32_t x, int32_t z);
 
@@ -34,5 +41,6 @@ private:
   LveDevice &lveDevice;
   LveDeletionQueue &deletionQueue;
   LveUploadQueue &uploadQueue;
+  LveWorldEdits edits;
 };
 } // namespace lve

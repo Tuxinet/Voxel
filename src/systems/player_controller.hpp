@@ -2,6 +2,7 @@
 
 #include "keyboard_movement_controller.hpp"
 #include "lve_game_object.hpp"
+#include "lve_raycast.hpp"
 #include "lve_window.hpp"
 #include "lve_settings.hpp"
 #include "lve_world.hpp"
@@ -46,6 +47,18 @@ public:
   bool isOnGround() const { return onGround; }
   bool isInWater() const { return bodyInWater(); }
 
+  // The block under the crosshair (updated every frame), if any is within reach.
+  const std::optional<BlockHit> &getTarget() const { return target; }
+  // A block the player asked to break this frame (left click while the mouse is captured;
+  // holding repeats). Cleared by reading it.
+  std::optional<glm::ivec3> takeBreakRequest() {
+    auto request = breakRequest;
+    breakRequest.reset();
+    return request;
+  }
+  bool isMouseCaptured() const { return cursorCaptured; }
+  glm::vec3 lookDirection() const;
+
   // Places the player so its eyes are at `eye`, looking along `rotation` (pitch, yaw, roll).
   void setPose(glm::vec3 eye, glm::vec3 rotation);
   // Places the player standing on the topmost solid block (or water) of column (x, z).
@@ -65,6 +78,8 @@ public:
     scriptedWish = wishVelocity;
     scriptedJump = jump;
   }
+  // Dev aid: break the targeted block every `interval` seconds, as if holding the button.
+  void setScriptedBreak(float interval) { scriptedBreakInterval = interval; }
   void printState(std::ostream &out) const;
 
 private:
@@ -102,6 +117,16 @@ private:
   double lastCursorX = 0.0;
   double lastCursorY = 0.0;
   bool toggleKeyWasDown = false;
+
+  void updateTargetAndBreaking(GLFWwindow *glfwWindow, float dt);
+
+  std::optional<BlockHit> target;
+  std::optional<glm::ivec3> breakRequest;
+  float breakCooldown = 0.f;
+  bool ignoreMouseUntilRelease = false; // the click that captured the mouse doesn't break
+
+  float scriptedBreakInterval = 0.f;
+  float scriptedBreakTimer = 0.f;
 
   bool scripted = false;
   glm::vec2 scriptedWish{0.f};

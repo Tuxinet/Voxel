@@ -7,6 +7,8 @@
 
 namespace lve {
 BlockState LveWorld::getBlock(int32_t x, int32_t y, int32_t z) {
+  if (BlockState edited; edits.get({x, y, z}, edited))
+    return edited;
   const auto idx = std::make_pair(LveChunk::getChunkPositionX(static_cast<float>(x)),
                                   LveChunk::getChunkPositionZ(static_cast<float>(z)));
   if (m_world.count(idx) == 0) {
@@ -24,7 +26,7 @@ BlockState LveWorld::blockAtPosition(glm::vec3 position) {
 void LveWorld::initializeChunk(int32_t x, int32_t z) {
   auto idx = std::make_pair(x, z);
 
-  m_world[idx] = LveChunk::createChunk(x, z, lveDevice, deletionQueue, uploadQueue);
+  m_world[idx] = LveChunk::createChunk(x, z, lveDevice, deletionQueue, uploadQueue, edits);
 }
 
 // gets all chunks in the span {position-radius, position+radius}
@@ -62,5 +64,42 @@ size_t LveWorld::unloadOutside(int32_t x, int32_t z, int32_t radius) {
     }
   }
   return unloaded;
+}
+void LveWorld::setBlock(glm::ivec3 pos, BlockState state) {
+  edits.set(pos, state);
+
+  // Remesh every loaded chunk that can see this block: its own, plus neighbours within one
+  // block (faces across the border, and water depth averaging at corners).
+  for (int dx = -1; dx <= 1; dx++) {
+    for (int dz = -1; dz <= 1; dz++) {
+      const auto idx = std::make_pair(LveChunk::getChunkPositionX(static_cast<float>(pos.x + dx)),
+                                      LveChunk::getChunkPositionZ(static_cast<float>(pos.z + dz)));
+      if (auto it = m_world.find(idx); it != m_world.end()) {
+        it->second->urgentMesh = true;
+        it->second->dirtyMesh = true;
+      }
+    }
+  }
+}
+
+bool LveWorld::breakBlock(glm::ivec3 pos) {
+  if (pos.y < 0 || pos.y >= CHUNK_SIZE_Y - 1)
+    return false; // nothing above the world; the bottom layer is unbreakable
+  const BlockState current = getBlock(pos.x, pos.y, pos.z);
+  if (current == BlockState::AIR || blockProperties(current).absorption > 0.f)
+    return false; // air and fluids can't be broken
+
+  // -Y is up: (0, -1, 0) is the block above.
+  static constexpr glm::ivec3 WATER_SOURCES[] = {{0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
+  BlockState replacement = BlockState::AIR;
+  for (const glm::ivec3 &offset : WATER_SOURCES) {
+    const glm::ivec3 n = pos + offset;
+    if (getBlock(n.x, n.y, n.z) == BlockState::WATER) {
+      replacement = BlockState::WATER;
+      break;
+    }
+  }
+  setBlock(pos, replacement);
+  return true;
 }
 } // namespace lve

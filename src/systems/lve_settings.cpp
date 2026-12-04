@@ -34,6 +34,7 @@ template <typename S, typename F> void visitSettings(S &s, F &&f) {
   f("player.fly_speed", s.player.flySpeed);
   f("player.gravity", s.player.gravity);
   f("player.jump_speed", s.player.jumpSpeed);
+  f("player.reach", s.player.reach);
 
   f("debug.show_stats_overlay", s.showStatsOverlay);
   // Not persisted: translucentSorting / stressRemesh are debug toggles that env switches force,
@@ -98,6 +99,7 @@ void sanitize(Settings &s) {
   s.renderDistanceChunks = std::clamp(s.renderDistanceChunks, 2, 32);
   s.fogStartFraction = std::clamp(s.fogStartFraction, 0.f, 0.95f);
   s.player.mouseSensitivity = std::clamp(s.player.mouseSensitivity, 0.0001f, 0.05f);
+  s.player.reach = std::clamp(s.player.reach, 1.f, 64.f);
   if (glm::dot(s.sunDirection, s.sunDirection) < 1e-4f)
     s.sunDirection = Settings{}.sunDirection;
 }

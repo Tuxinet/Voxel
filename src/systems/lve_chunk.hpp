@@ -2,6 +2,8 @@
 
 #include "FastNoiseLite/FastNoiseLite.h"
 #include "lve_block.hpp"
+#include "lve_chunk_size.hpp"
+#include "lve_world_edits.hpp"
 #include "lve_deletion_queue.hpp"
 #include "lve_upload_queue.hpp"
 #include "lve_game_object.hpp"
@@ -19,9 +21,6 @@
 #include <map>
 #include <mutex>
 
-#define CHUNK_SIZE_X 32
-#define CHUNK_SIZE_Z 32
-#define CHUNK_SIZE_Y 256
 
 namespace lve {
 
@@ -47,10 +46,11 @@ public:
   // Chunks hold atomics and a mutex, so they are neither copyable nor movable and are
   // always shared (render system + meshing jobs keep them alive).
   static std::shared_ptr<LveChunk> createChunk(int32_t chunk_x, int32_t chunk_z, LveDevice &device,
-                                               LveDeletionQueue &deletionQueue, LveUploadQueue &uploadQueue) {
+                                               LveDeletionQueue &deletionQueue, LveUploadQueue &uploadQueue,
+                                               const LveWorldEdits &edits) {
     static id_t currentId = 0;
     return std::shared_ptr<LveChunk>(
-        new LveChunk{chunk_x, chunk_z, currentId++, device, deletionQueue, uploadQueue});
+        new LveChunk{chunk_x, chunk_z, currentId++, device, deletionQueue, uploadQueue, edits});
   }
 
   LveChunk(const LveChunk &) = delete;
@@ -76,10 +76,12 @@ public:
   // the new models are published on the main thread once their upload is recorded.
   // Translucent quads are pre-sorted far to near for `cameraWorld`.
   void generateMeshes(glm::vec3 cameraWorld);
-  // World x/z, chunk-local y (0 = top of world). Caches column heights in noiseValues, so
-  // only the chunk's own meshing job may call it.
+  // World x/z, chunk-local y (0 = top of world). Includes player edits (from the snapshot the
+  // current mesh job took). Caches column heights in noiseValues, so only the chunk's own
+  // meshing job may call it.
   BlockInfo getBlock(int32_t x, int32_t y, int32_t z);
-  // Same result without touching the cache: safe from any thread (e.g. main-thread queries).
+  // Procedural terrain only (no edits; LveWorld::getBlock adds those), without touching the
+  // cache: safe from any thread (e.g. main-thread queries).
   BlockState sampleBlock(int32_t x, int32_t y, int32_t z) const;
 
   static std::pair<uint32_t, uint32_t> getChunkPosition(float x, float z) {
@@ -129,12 +131,14 @@ public:
   // "Needs (re)meshing". Set by anyone; cleared by the job when it *starts*, so a request
   // made while a job is running isn't lost and triggers another run.
   std::atomic<bool> dirtyMesh{true};
+  // Remesh ahead of queued work (set with dirtyMesh after a block edit, so it feels instant).
+  std::atomic<bool> urgentMesh{false};
 
 private:
   LveChunk(int32_t chunk_x, int32_t chunk_z, id_t objId, LveDevice &device, LveDeletionQueue &deletionQueue,
-           LveUploadQueue &uploadQueue)
+           LveUploadQueue &uploadQueue, const LveWorldEdits &edits)
       : m_pos_x{chunk_x}, m_pos_z{chunk_z}, id{objId}, lveDevice(device), deletionQueue(deletionQueue),
-        uploadQueue(uploadQueue) {
+        uploadQueue(uploadQueue), edits(edits) {
     transform.translation.x = chunk_x * CHUNK_SIZE_X;
     transform.translation.z = chunk_z * CHUNK_SIZE_Z;
 
@@ -169,6 +173,9 @@ private:
   LveDevice &lveDevice;
   LveDeletionQueue &deletionQueue;
   LveUploadQueue &uploadQueue;
+  const LveWorldEdits &edits;
+  // Edits visible to the running mesh job (taken at its start; only that job touches it).
+  BlockEdits m_editSnapshot{};
 
   std::mutex m_modelMutex;
   LayerModels m_models{};

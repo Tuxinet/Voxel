@@ -96,6 +96,61 @@ DebugActions LveDebugUi::build(Settings &settings, const DebugStats &stats) {
 
 void LveDebugUi::endFrame() { ImGui::Render(); }
 
+void LveDebugUi::drawHud(const glm::mat4 &viewProjection, const std::optional<glm::ivec3> &outlinedBlock,
+                         uint8_t visibleFaces, bool crosshair) {
+  ImDrawList *draw = ImGui::GetBackgroundDrawList(); // behind the menu/overlay windows
+  const ImVec2 size = ImGui::GetIO().DisplaySize;
+
+  if (outlinedBlock) {
+    // The 12 edges of the block, slightly enlarged so the lines sit just outside its faces.
+    const glm::vec3 lo = glm::vec3(*outlinedBlock) - glm::vec3{0.505f};
+    const glm::vec3 hi = glm::vec3(*outlinedBlock) + glm::vec3{0.505f};
+    glm::vec3 corners[8];
+    for (int i = 0; i < 8; i++)
+      corners[i] = {(i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z};
+    static constexpr int EDGES[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
+                                         {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    constexpr float NEAR_W = 0.01f;
+    for (const auto &edge : EDGES) {
+      // Corner index bits are (x, y, z) sides. An edge runs along the axis where its corners
+      // differ and borders the faces given by the other two shared bits.
+      const int along = (edge[0] ^ edge[1]) == 1 ? 0 : (edge[0] ^ edge[1]) == 2 ? 1 : 2;
+      bool visible = false;
+      for (int axis = 0; axis < 3; axis++) {
+        if (axis == along)
+          continue;
+        const int side = (edge[0] >> axis) & 1;
+        visible |= (visibleFaces >> (axis * 2 + side)) & 1;
+      }
+      if (!visible)
+        continue;
+
+      glm::vec4 a = viewProjection * glm::vec4(corners[edge[0]], 1.f);
+      glm::vec4 b = viewProjection * glm::vec4(corners[edge[1]], 1.f);
+      if (a.w < NEAR_W && b.w < NEAR_W)
+        continue; // entirely behind the camera
+      // Clip the part behind the camera so it doesn't project to garbage.
+      if (a.w < NEAR_W)
+        a = glm::mix(a, b, (NEAR_W - a.w) / (b.w - a.w));
+      else if (b.w < NEAR_W)
+        b = glm::mix(b, a, (NEAR_W - b.w) / (a.w - b.w));
+      // Vulkan NDC: x right, y down, both -1..1.
+      const ImVec2 pa{(a.x / a.w * 0.5f + 0.5f) * size.x, (a.y / a.w * 0.5f + 0.5f) * size.y};
+      const ImVec2 pb{(b.x / b.w * 0.5f + 0.5f) * size.x, (b.y / b.w * 0.5f + 0.5f) * size.y};
+      draw->AddLine(pa, pb, IM_COL32(0, 0, 0, 170), 2.f);
+    }
+  }
+
+  if (crosshair) {
+    const ImVec2 c{size.x * 0.5f, size.y * 0.5f};
+    constexpr float ARM = 9.f;
+    for (const auto &[color, thickness] : {std::pair{IM_COL32(0, 0, 0, 160), 4.f}, std::pair{IM_COL32(255, 255, 255, 230), 2.f}}) {
+      draw->AddLine({c.x - ARM, c.y}, {c.x + ARM + 1.f, c.y}, color, thickness);
+      draw->AddLine({c.x, c.y - ARM}, {c.x, c.y + ARM + 1.f}, color, thickness);
+    }
+  }
+}
+
 void LveDebugUi::render(VkCommandBuffer commandBuffer) {
   ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), commandBuffer);
 }
@@ -119,12 +174,15 @@ void LveDebugUi::buildOverlay(const DebugStats &stats) {
     ImGui::Text("Speed %.2f blocks/s", glm::length(stats.velocity));
     if (stats.underwater)
       ImGui::TextUnformatted("Underwater");
+    if (stats.hasTarget)
+      ImGui::Text("Target %d, %d, %d", stats.target.x, stats.target.y, stats.target.z);
+    ImGui::Text("Edits %zu blocks changed", stats.blockEdits);
     ImGui::Separator();
     ImGui::Text("Chunks  %zu loaded, %zu in view", stats.loadedChunks, stats.visibleChunks);
     ImGui::Text("Uploads %zu pending", stats.pendingUploads);
     ImGui::Text("GPU frees %zu pending, %llu total", stats.pendingDeletions,
                 static_cast<unsigned long long>(stats.retiredModels));
-    ImGui::TextDisabled("F1: debug menu");
+    ImGui::TextDisabled("F1: debug menu   LMB: break block");
   }
   ImGui::End();
 }
@@ -160,6 +218,7 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
     ImGui::SliderFloat("Fly speed", &settings.player.flySpeed, 5.f, 400.f, "%.0f b/s");
     ImGui::SliderFloat("Gravity", &settings.player.gravity, 0.f, 80.f, "%.1f b/s^2");
     ImGui::SliderFloat("Jump speed", &settings.player.jumpSpeed, 0.f, 30.f, "%.1f b/s");
+    ImGui::SliderFloat("Reach", &settings.player.reach, 1.f, 20.f, "%.1f blocks");
     const float jumpHeight = settings.player.gravity > 0.f
                                  ? settings.player.jumpSpeed * settings.player.jumpSpeed / (2.f * settings.player.gravity)
                                  : 0.f;

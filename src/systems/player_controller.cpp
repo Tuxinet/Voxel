@@ -23,6 +23,8 @@ constexpr float AIR_ACCEL = 5.f;
 constexpr float PHYSICS_STEP = 1.f / 240.f;   // fixed step: fast falls can't tunnel through blocks
 constexpr float MAX_FRAME_TIME = 0.1f;        // don't simulate huge catch-up after a hitch
 constexpr float SKIN = 1e-3f;                 // gap kept between the hitbox and block faces
+constexpr float BREAK_REPEAT = 0.25f;         // seconds between breaks while holding the button
+constexpr float CREATIVE_EXTRA_REACH = 0.5f;
 
 // Blocks are unit cubes centred on integer coordinates: block b spans [b - 0.5, b + 0.5].
 int blockIndex(float coordinate) { return static_cast<int>(std::floor(coordinate + 0.5f)); }
@@ -70,6 +72,7 @@ void PlayerController::update(float dt, LveGameObject &viewer) {
       flyController.moveInPlaneXZ(glfwWindow, dt, viewer);
     rotation = viewer.transform.rotation;
     feet = viewer.transform.translation + glm::vec3{0.f, EYE_HEIGHT, 0.f};
+    updateTargetAndBreaking(glfwWindow, dt);
     return;
   }
 
@@ -89,9 +92,48 @@ void PlayerController::update(float dt, LveGameObject &viewer) {
   rotation.y = glm::mod(rotation.y, glm::two_pi<float>());
 
   updateSurvival(glfwWindow, dt);
+  updateTargetAndBreaking(glfwWindow, dt);
 
   viewer.transform.translation = feet - glm::vec3{0.f, EYE_HEIGHT, 0.f};
   viewer.transform.rotation = rotation;
+}
+
+glm::vec3 PlayerController::lookDirection() const {
+  // Same basis as LveCamera::setViewYXZ (its w axis), -Y up.
+  const float c1 = std::cos(rotation.y), s1 = std::sin(rotation.y);
+  const float c2 = std::cos(rotation.x), s2 = std::sin(rotation.x);
+  return {c2 * s1, -s2, c1 * c2};
+}
+
+void PlayerController::updateTargetAndBreaking(GLFWwindow *glfwWindow, float dt) {
+  const float reach = tuning.reach + (mode == Mode::Creative ? CREATIVE_EXTRA_REACH : 0.f);
+  const glm::vec3 eye = feet - glm::vec3{0.f, EYE_HEIGHT, 0.f};
+  // Anything solid can be targeted; air and fluids are looked through.
+  target = raycastBlocks(world, eye, lookDirection(), reach, [](BlockState state) {
+    const BlockProperties &props = blockProperties(state);
+    return props.layer != RenderLayer::None && props.absorption == 0.f;
+  });
+
+  if (scriptedBreakInterval > 0.f && (scriptedBreakTimer += dt) >= scriptedBreakInterval) {
+    scriptedBreakTimer = 0.f;
+    if (target)
+      breakRequest = target->block;
+  }
+
+  breakCooldown = std::max(breakCooldown - dt, 0.f);
+  const bool buttonDown = glfwGetMouseButton(glfwWindow, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+  if (ignoreMouseUntilRelease) {
+    ignoreMouseUntilRelease = buttonDown;
+    return;
+  }
+  if (!cursorCaptured || uiBlocksMouse || !buttonDown) {
+    breakCooldown = 0.f; // next click breaks immediately
+    return;
+  }
+  if (target && breakCooldown <= 0.f) {
+    breakRequest = target->block;
+    breakCooldown = BREAK_REPEAT;
+  }
 }
 
 void PlayerController::handleToggles(GLFWwindow *glfwWindow) {
@@ -111,6 +153,7 @@ void PlayerController::handleToggles(GLFWwindow *glfwWindow) {
       glfwSetInputMode(glfwWindow, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
     glfwGetCursorPos(glfwWindow, &lastCursorX, &lastCursorY);
     cursorCaptured = true;
+    ignoreMouseUntilRelease = true;
   } else if (cursorCaptured &&
              (uiBlocksMouse || !focused || glfwGetKey(glfwWindow, GLFW_KEY_ESCAPE) == GLFW_PRESS)) {
     releaseCursor(glfwWindow);
@@ -267,7 +310,10 @@ bool PlayerController::collides(glm::vec3 p) const {
 void PlayerController::printState(std::ostream &out) const {
   out << "player: " << (mode == Mode::Creative ? "creative" : "survival") << " feet=(" << feet.x << ", " << feet.y
       << ", " << feet.z << ") vel=(" << velocity.x << ", " << velocity.y << ", " << velocity.z
-      << ") onGround=" << onGround << " inWater=" << bodyInWater() << std::endl;
+      << ") onGround=" << onGround << " inWater=" << bodyInWater();
+  if (target)
+    out << " target=(" << target->block.x << ", " << target->block.y << ", " << target->block.z << ")";
+  out << std::endl;
 }
 
 bool PlayerController::feetInWater() const {

@@ -124,7 +124,11 @@ void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo) {
     if (chunk->dirtyMesh && !chunk->hasStartedThread) {
       chunk->hasStartedThread = true;
       const glm::vec3 camera = frameInfo.camera.getPosition();
-      pool.enqueue([chunk, camera] { chunk->generateMeshes(camera); });
+      auto job = [chunk, camera] { chunk->generateMeshes(camera); };
+      if (chunk->urgentMesh.exchange(false))
+        pool.enqueueFront(std::move(job)); // block edit: jump the queue
+      else
+        pool.enqueue(std::move(job));
     }
 
     // Draws the current models (old ones while a remesh is running; none before the first).

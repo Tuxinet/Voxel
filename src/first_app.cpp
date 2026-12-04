@@ -201,6 +201,9 @@ void FirstApp::run() {
     if (std::sscanf(walkEnv, "%f,%f,%d", &wish.x, &wish.y, &jump) >= 2)
       player.setScriptedInput(wish, jump != 0);
   }
+  //   VOXEL_AUTOBREAK=<seconds>     breaks the targeted block at that interval
+  if (const char *breakEnv = std::getenv("VOXEL_AUTOBREAK"))
+    player.setScriptedBreak(std::strtof(breakEnv, nullptr));
   const bool logPlayer = std::getenv("VOXEL_PLAYER_LOG") != nullptr;
   float logTimer = 0.f;
   uint64_t frameCounter = 0;
@@ -219,6 +222,8 @@ void FirstApp::run() {
     if (autoFly)
       player.translate(glm::vec3{autoFlyVelocity.x, 0.f, autoFlyVelocity.y} * frameTime);
     player.update(frameTime, viewerObject);
+    if (auto block = player.takeBreakRequest())
+      world.breakBlock(*block);
     if (logPlayer && (logTimer += frameTime) >= 0.5f) {
       logTimer = 0.f;
       player.printState(std::cout);
@@ -254,6 +259,10 @@ void FirstApp::run() {
     stats.pendingUploads = uploadQueue.pendingCount();
     stats.pendingDeletions = deletionQueue.pendingCount();
     stats.retiredModels = deletionQueue.retiredCount();
+    stats.hasTarget = player.getTarget().has_value();
+    if (stats.hasTarget)
+      stats.target = player.getTarget()->block;
+    stats.blockEdits = world.getEdits().count();
     stats.settingsPath = settingsFilePath();
     stats.settingsUnsaved = debugUi->isMenuOpen() && serializeSettings(settings) != savedSettings;
     const DebugActions actions = debugUi->build(settings, stats);
@@ -273,6 +282,25 @@ void FirstApp::run() {
       for (auto &chunk : world.getChunksAroundPosition(stats.chunk.x, stats.chunk.y, settings.renderDistanceChunks))
         chunk->dirtyMesh = true;
     }
+    std::optional<glm::ivec3> outlined;
+    uint8_t visibleFaces = 0;
+    if (player.getTarget()) {
+      outlined = player.getTarget()->block;
+      // A face shows if nothing solid covers it and the camera is in front of it.
+      for (int axis = 0; axis < 3; axis++) {
+        for (int side = 0; side < 2; side++) {
+          glm::ivec3 normal{0};
+          normal[axis] = side ? 1 : -1;
+          const glm::ivec3 n = *outlined + normal;
+          const BlockProperties &neighbor = blockProperties(world.getBlock(n.x, n.y, n.z));
+          const bool covered = neighbor.layer == RenderLayer::Solid;
+          const glm::vec3 toCamera = camera.getPosition() - (glm::vec3(*outlined) + 0.5f * glm::vec3(normal));
+          if (!covered && glm::dot(toCamera, glm::vec3(normal)) > 0.f)
+            visibleFaces |= static_cast<uint8_t>(1u << (axis * 2 + side));
+        }
+      }
+    }
+    debugUi->drawHud(camera.getProjection() * camera.getView(), outlined, visibleFaces, player.isMouseCaptured());
     debugUi->endFrame();
 
     if (auto commandBuffer = lveRenderer.beginFrame()) {

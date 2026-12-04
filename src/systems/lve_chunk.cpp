@@ -83,6 +83,10 @@ bool testStructureBlock(int32_t x, int32_t y, int32_t z, BlockState &out) {
 } // namespace
 
 BlockInfo LveChunk::getBlock(int32_t x, int32_t y, int32_t z) {
+  if (!m_editSnapshot.empty()) {
+    if (auto it = m_editSnapshot.find({x, y, z}); it != m_editSnapshot.end())
+      return BlockInfo{it->second};
+  }
   if (BlockState test; testStructureBlock(x, y, z, test))
     return BlockInfo{test};
 
@@ -187,6 +191,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
     return;
   hasStartedThread = true;
   dirtyMesh = false; // a remesh request arriving from now on schedules another run
+  m_editSnapshot = edits.snapshotAround(m_pos_x, m_pos_z);
 
   static const auto faceVertices = [] {
     std::array<std::array<LveModel::Vertex, 6>, 6> result{};
