@@ -12,7 +12,8 @@ namespace lve {
 class LveWorld {
 
 public:
-  LveWorld(LveDevice &device, LveDeletionQueue &deletionQueue) : lveDevice{device}, deletionQueue{deletionQueue} {};
+  LveWorld(LveDevice &device, LveDeletionQueue &deletionQueue, LveUploadQueue &uploadQueue)
+      : lveDevice{device}, deletionQueue{deletionQueue}, uploadQueue{uploadQueue} {};
 
   // Main thread only (may create chunks). x/z world, y chunk-local (0 = top of world).
   BlockState getBlock(int32_t x, int32_t y, int32_t z);
@@ -26,5 +27,6 @@ private:
 
   LveDevice &lveDevice;
   LveDeletionQueue &deletionQueue;
+  LveUploadQueue &uploadQueue;
 };
 } // namespace lve

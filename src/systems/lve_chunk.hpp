@@ -3,6 +3,7 @@
 #include "FastNoiseLite/FastNoiseLite.h"
 #include "lve_block.hpp"
 #include "lve_deletion_queue.hpp"
+#include "lve_upload_queue.hpp"
 #include "lve_game_object.hpp"
 #include "lve_model.hpp"
 #include "systems/lve_descriptors.hpp"
@@ -38,7 +39,7 @@ struct TranslucentDraw {
   uint32_t indexCount = 0;
 };
 
-class LveChunk {
+class LveChunk : public std::enable_shared_from_this<LveChunk> {
 public:
   using id_t = unsigned int;
   using Map = std::unordered_map<id_t, LveChunk>;
@@ -46,9 +47,10 @@ public:
   // Chunks hold atomics and a mutex, so they are neither copyable nor movable and are
   // always shared (render system + meshing jobs keep them alive).
   static std::shared_ptr<LveChunk> createChunk(int32_t chunk_x, int32_t chunk_z, LveDevice &device,
-                                               LveDeletionQueue &deletionQueue) {
+                                               LveDeletionQueue &deletionQueue, LveUploadQueue &uploadQueue) {
     static id_t currentId = 0;
-    return std::shared_ptr<LveChunk>(new LveChunk{chunk_x, chunk_z, currentId++, device, deletionQueue});
+    return std::shared_ptr<LveChunk>(
+        new LveChunk{chunk_x, chunk_z, currentId++, device, deletionQueue, uploadQueue});
   }
 
   LveChunk(const LveChunk &) = delete;
@@ -57,7 +59,8 @@ public:
   void addBlock(LveGameObject &block);
   using LayerModels = std::array<std::shared_ptr<LveModel>, RENDER_LAYER_COUNT>;
 
-  // Builds one mesh per render layer. Runs on meshing worker threads.
+  // Builds one mesh per render layer and submits the upload. Runs on meshing worker threads;
+  // the new models are published on the main thread once their upload is recorded.
   void generateMeshes();
   // World x/z, chunk-local y (0 = top of world). Caches column heights in noiseValues, so
   // only the chunk's own meshing job may call it.
@@ -106,16 +109,18 @@ public:
   glm::vec3 lastSortCamera{0.f};
   uint64_t lastSortGeneration = 0;
 
-  // Set by the main thread before enqueueing a meshing job, cleared by the job after it
-  // has published its models.
+  // Set by the main thread before enqueueing a meshing job, cleared once the job's models
+  // are uploaded and published.
   std::atomic<bool> hasStartedThread{false};
   // "Needs (re)meshing". Set by anyone; cleared by the job when it *starts*, so a request
   // made while a job is running isn't lost and triggers another run.
   std::atomic<bool> dirtyMesh{true};
 
 private:
-  LveChunk(int32_t chunk_x, int32_t chunk_z, id_t objId, LveDevice &device, LveDeletionQueue &deletionQueue)
-      : m_pos_x{chunk_x}, m_pos_z{chunk_z}, id{objId}, lveDevice(device), deletionQueue(deletionQueue) {
+  LveChunk(int32_t chunk_x, int32_t chunk_z, id_t objId, LveDevice &device, LveDeletionQueue &deletionQueue,
+           LveUploadQueue &uploadQueue)
+      : m_pos_x{chunk_x}, m_pos_z{chunk_z}, id{objId}, lveDevice(device), deletionQueue(deletionQueue),
+        uploadQueue(uploadQueue) {
     transform.translation.x = chunk_x * CHUNK_SIZE_X;
     transform.translation.z = chunk_z * CHUNK_SIZE_Z;
 
@@ -149,6 +154,7 @@ private:
   id_t id;
   LveDevice &lveDevice;
   LveDeletionQueue &deletionQueue;
+  LveUploadQueue &uploadQueue;
 
   std::mutex m_modelMutex;
   LayerModels m_models{};

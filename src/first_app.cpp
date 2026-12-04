@@ -156,7 +156,6 @@ void FirstApp::run() {
 
   while (!lveWindow.shouldClose()) {
     glfwPollEvents();
-    std::lock_guard<std::mutex> guard(LveModel::m_createBuffersMutex);
 
     auto newTime = std::chrono::high_resolution_clock::now();
     float frameTime = std::chrono::duration<float, std::chrono::seconds::period>(newTime - currentTime).count();
@@ -174,6 +173,9 @@ void FirstApp::run() {
 
     if (auto commandBuffer = lveRenderer.beginFrame()) {
       deletionQueue.nextFrame(); // beginFrame waited on the oldest in-flight frame's fence
+      // Mesh uploads from workers: copies go into this frame's command buffer (before the
+      // render pass), then their models are published and can be drawn this frame.
+      uploadQueue.record(commandBuffer);
       int frameIndex = lveRenderer.getFrameIndex();
       FrameInfo frameInfo{frameIndex,
                           frameTime,
@@ -230,9 +232,9 @@ void FirstApp::run() {
     }
   }
 
-  // Meshing workers submit uploads to the graphics queue; stop them before waiting idle.
   chunkRenderSystem.stopMeshing();
   vkDeviceWaitIdle(lveDevice.device());
+  uploadQueue.clear();
   deletionQueue.flush();
 }
 

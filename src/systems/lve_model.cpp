@@ -33,10 +33,18 @@ template <> struct hash<lve::LveModel::Vertex> {
 } // namespace std
 
 namespace lve {
-LveModel::LveModel(LveDevice &device, const LveModel::Builder &builder) : lveDevice{device}, builder{builder} {
-  std::lock_guard<std::mutex> guard(m_createBuffersMutex);
-  createVertexBuffers(builder.m_vertices);
-  createIndexBuffers(builder.m_indices);
+LveModel::LveModel(LveDevice &device, const LveModel::Builder &builder, UploadBatch *batch) : lveDevice{device} {
+  vertexCount = static_cast<uint32_t>(builder.m_vertices.size());
+  assert(vertexCount >= 3 && "Vertex count must be at least 3");
+  vertexBuffer = createDeviceBuffer(device, builder.m_vertices.data(), sizeof(Vertex), vertexCount,
+                                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, batch);
+
+  indexCount = static_cast<uint32_t>(builder.m_indices.size());
+  hasIndexBuffer = indexCount > 0;
+  if (hasIndexBuffer) {
+    indexBuffer = createDeviceBuffer(device, builder.m_indices.data(), sizeof(uint32_t), indexCount,
+                                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT, batch);
+  }
 }
 
 LveModel::~LveModel() {}
@@ -56,66 +64,38 @@ std::unique_ptr<LveModel> LveModel::createModelFromVertices(LveDevice &device, c
 }
 
 std::unique_ptr<LveModel> LveModel::createModelFromBuffers(LveDevice &device, const std::vector<Vertex> &vertices,
-                                                           const std::vector<uint32_t> &indices) {
+                                                           const std::vector<uint32_t> &indices, UploadBatch *batch) {
   Builder builder{};
   builder.loadBuffers(vertices, indices);
 
-  return std::make_unique<LveModel>(device, builder);
+  return std::make_unique<LveModel>(device, builder, batch);
 }
 
-void LveModel::createVertexBuffers(const std::vector<Vertex> &vertices) {
-  vertexCount = static_cast<uint32_t>(vertices.size());
-  assert(vertexCount >= 3 && "Vertex count must be at least 3");
-  VkDeviceSize bufferSize = sizeof(vertices[0]) * vertexCount;
-  uint32_t vertexSize = sizeof(vertices[0]);
+std::unique_ptr<LveBuffer> LveModel::createDeviceBuffer(LveDevice &device, const void *data, uint32_t elementSize,
+                                                         uint32_t count, VkBufferUsageFlags usage, UploadBatch *batch) {
+  auto staging = std::make_shared<LveBuffer>(device, elementSize, count, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  staging->map();
+  staging->writeToBuffer(const_cast<void *>(data));
 
-  LveBuffer stagingBuffer{
-      lveDevice,
-      vertexSize,
-      vertexCount,
-      VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-  };
-
-  stagingBuffer.map();
-  stagingBuffer.writeToBuffer((void *)vertices.data());
-
-  vertexBuffer = std::make_unique<LveBuffer>(lveDevice, vertexSize, vertexCount,
-                                             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-
-  lveDevice.copyBuffer(stagingBuffer.getBuffer(), vertexBuffer->getBuffer(), bufferSize);
-}
-
-void LveModel::createIndexBuffers(const std::vector<uint32_t> &indices) {
-  indexCount = static_cast<uint32_t>(indices.size());
-  hasIndexBuffer = indexCount > 0;
-  if (hasIndexBuffer) {
-    indexBuffer = uploadIndexBuffer(lveDevice, indices);
-  }
-}
-
-// Caller must hold m_createBuffersMutex.
-std::unique_ptr<LveBuffer> LveModel::uploadIndexBuffer(LveDevice &device, const std::vector<uint32_t> &indices) {
-  const uint32_t count = static_cast<uint32_t>(indices.size());
-  const uint32_t indexSize = sizeof(indices[0]);
-
-  LveBuffer stagingBuffer{device, indexSize, count, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT};
-  stagingBuffer.map();
-  stagingBuffer.writeToBuffer((void *)indices.data());
-
-  auto buffer = std::make_unique<LveBuffer>(device, indexSize, count,
-                                            VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+  auto buffer = std::make_unique<LveBuffer>(device, elementSize, count, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  device.copyBuffer(stagingBuffer.getBuffer(), buffer->getBuffer(), static_cast<VkDeviceSize>(indexSize) * count);
+  const VkDeviceSize size = static_cast<VkDeviceSize>(elementSize) * count;
+
+  if (batch) {
+    batch->copies.push_back({std::move(staging), buffer->getBuffer(), size});
+  } else {
+    std::lock_guard<std::mutex> guard(m_createBuffersMutex);
+    device.copyBuffer(staging->getBuffer(), buffer->getBuffer(), size);
+  }
   return buffer;
 }
 
-std::unique_ptr<LveBuffer> LveModel::createIndexBuffer(LveDevice &device, const std::vector<uint32_t> &indices) {
+std::unique_ptr<LveBuffer> LveModel::createIndexBuffer(LveDevice &device, const std::vector<uint32_t> &indices,
+                                                       UploadBatch *batch) {
   assert(!indices.empty() && "index buffer must not be empty");
-  std::lock_guard<std::mutex> guard(m_createBuffersMutex);
-  return uploadIndexBuffer(device, indices);
+  return createDeviceBuffer(device, indices.data(), sizeof(uint32_t), static_cast<uint32_t>(indices.size()),
+                            VK_BUFFER_USAGE_INDEX_BUFFER_BIT, batch);
 }
 
 void LveModel::draw(VkCommandBuffer commandBuffer) {

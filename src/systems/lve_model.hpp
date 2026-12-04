@@ -2,6 +2,7 @@
 
 #include "lve_buffer.hpp"
 #include "lve_device.hpp"
+#include "lve_upload_queue.hpp"
 
 // libs
 #define GLM_FORCE_RADIANS
@@ -46,7 +47,10 @@ public:
     void combineModels(std::vector<std::shared_ptr<LveModel>> &models);
   };
 
-  LveModel(LveDevice &device, const LveModel::Builder &builder);
+  // With `batch` == nullptr the data is uploaded immediately (blocking; main thread, e.g. at
+  // startup). Otherwise the copies are added to `batch` and the model must not be drawn
+  // before the batch's onReady runs (see LveUploadQueue).
+  LveModel(LveDevice &device, const LveModel::Builder &builder, UploadBatch *batch = nullptr);
   ~LveModel();
 
   LveModel(const LveModel &) = delete;
@@ -54,26 +58,27 @@ public:
 
   static std::unique_ptr<LveModel> createModelFromFile(LveDevice &device, const std::string filepath);
   static std::unique_ptr<LveModel> createModelFromVertices(LveDevice &device, const std::vector<Vertex> &vertices);
-  static std::unique_ptr<LveModel> createModelFromBuffers(LveDevice &device, const std::vector<Vertex> &vertices, const std::vector<uint32_t> &indices);
+  static std::unique_ptr<LveModel> createModelFromBuffers(LveDevice &device, const std::vector<Vertex> &vertices,
+                                                          const std::vector<uint32_t> &indices,
+                                                          UploadBatch *batch = nullptr);
 
   void bind(VkCommandBuffer commandBuffer);
   void draw(VkCommandBuffer commandBuffer);
   bool usesIndexBuffer() { return hasIndexBuffer; };
 
-  const std::vector<Vertex> &getVertices() const { return builder.m_vertices; }
-  const std::vector<uint32_t> &getIndices() const { return builder.m_indices; }
+  // Guards the graphics queue/command pool for immediate (blocking) uploads.
   inline static std::mutex m_createBuffersMutex;
 
-  // Uploads indices into a device-local index buffer (takes m_createBuffersMutex).
-  // Used for index buffers that are swapped independently of their vertices.
-  static std::unique_ptr<LveBuffer> createIndexBuffer(LveDevice &device, const std::vector<uint32_t> &indices);
+  // Device-local index buffer, for index buffers swapped independently of their vertices.
+  // Same `batch` semantics as the constructor.
+  static std::unique_ptr<LveBuffer> createIndexBuffer(LveDevice &device, const std::vector<uint32_t> &indices,
+                                                      UploadBatch *batch = nullptr);
+
+  // Device-local buffer filled with `data` via a staging buffer, immediately or through `batch`.
+  static std::unique_ptr<LveBuffer> createDeviceBuffer(LveDevice &device, const void *data, uint32_t elementSize,
+                                                       uint32_t count, VkBufferUsageFlags usage, UploadBatch *batch);
 
 private:
-  Builder builder;
-
-  void createVertexBuffers(const std::vector<Vertex> &vertices);
-  void createIndexBuffers(const std::vector<uint32_t> &indices);
-  static std::unique_ptr<LveBuffer> uploadIndexBuffer(LveDevice &device, const std::vector<uint32_t> &indices);
 
   LveDevice &lveDevice;
 

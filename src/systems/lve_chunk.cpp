@@ -234,18 +234,19 @@ void LveChunk::generateMeshes() {
     }
   }
 
-  // Empty layers get no model. Old models keep being drawn until this swap.
+  // Empty layers get no model. Old models keep being drawn until the swap in onReady.
+  UploadBatch batch;
   LayerModels models{};
   for (size_t layer = 0; layer < RENDER_LAYER_COUNT; layer++) {
     if (!layerVertices[layer].empty())
-      models[layer] = LveModel::createModelFromBuffers(lveDevice, layerVertices[layer], {});
+      models[layer] = LveModel::createModelFromBuffers(lveDevice, layerVertices[layer], {}, &batch);
   }
 
   // Translucent: initial index order is unsorted; the render system schedules a sort.
   TranslucentDraw translucent{};
   if (!translucentVertices.empty()) {
     auto geometry = std::make_shared<TranslucentGeometry>();
-    geometry->vertices = LveModel::createModelFromBuffers(lveDevice, translucentVertices, {});
+    geometry->vertices = LveModel::createModelFromBuffers(lveDevice, translucentVertices, {}, &batch);
     geometry->quadCentres = std::move(translucentCentres);
     geometry->generation = nextGeometryGeneration++;
 
@@ -253,18 +254,26 @@ void LveChunk::generateMeshes() {
     indices.reserve(geometry->quadCentres.size() * 6);
     for (uint32_t quad = 0; quad < geometry->quadCentres.size(); quad++)
       appendQuadIndices(indices, quad);
-    translucent.indices = LveModel::createIndexBuffer(lveDevice, indices);
+    translucent.indices = LveModel::createIndexBuffer(lveDevice, indices, &batch);
     translucent.indexCount = static_cast<uint32_t>(indices.size());
     translucent.geometry = std::move(geometry);
   }
 
-  setModels(std::move(models), std::move(translucent));
-  hasStartedThread = false;
+  batch.onReady = [self = shared_from_this(), models = std::move(models),
+                   translucent = std::move(translucent)]() mutable {
+    self->setModels(std::move(models), std::move(translucent));
+    self->hasStartedThread = false;
+  };
+  uploadQueue.submit(std::move(batch));
 }
 
 void LveChunk::sortTranslucent(glm::vec3 cameraWorld) {
   const TranslucentDraw current = getTranslucent();
-  if (current.geometry) {
+  if (!current.geometry) {
+    sortPending = false;
+    return;
+  }
+  {
     const auto &centres = current.geometry->quadCentres;
     const glm::vec3 camera = cameraWorld - transform.translation; // chunk-local
 
@@ -281,16 +290,21 @@ void LveChunk::sortTranslucent(glm::vec3 cameraWorld) {
     indices.reserve(order.size() * 6);
     for (uint32_t quad : order)
       appendQuadIndices(indices, quad);
-    std::shared_ptr<LveBuffer> buffer = LveModel::createIndexBuffer(lveDevice, indices);
-
-    std::lock_guard<std::mutex> lock(m_modelMutex);
-    if (m_translucent.geometry == current.geometry) {
-      deletionQueue.retire(std::move(m_translucent.indices));
-      m_translucent.indices = std::move(buffer);
-    } else {
-      deletionQueue.retire(std::move(buffer)); // remeshed meanwhile; this order is stale
-    }
+    UploadBatch batch;
+    std::shared_ptr<LveBuffer> buffer = LveModel::createIndexBuffer(lveDevice, indices, &batch);
+    batch.onReady = [self = shared_from_this(), geometry = current.geometry, buffer]() {
+      {
+        std::lock_guard<std::mutex> lock(self->m_modelMutex);
+        if (self->m_translucent.geometry == geometry) {
+          self->deletionQueue.retire(std::move(self->m_translucent.indices));
+          self->m_translucent.indices = buffer;
+        } else {
+          self->deletionQueue.retire(buffer); // remeshed meanwhile; this order is stale
+        }
+      }
+      self->sortPending = false;
+    };
+    uploadQueue.submit(std::move(batch));
   }
-  sortPending = false;
 }
 } // namespace lve

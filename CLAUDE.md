@@ -66,22 +66,27 @@ models/                      .obj files from the tutorial (loaded but unused)
 
 ## How a frame works
 
-1. `FirstApp::run` locks `LveModel::m_createBuffersMutex` for the whole frame. This mutex
-   guards the graphics queue and the (single) command pool, which both the frame and
-   meshing workers use.
+1. `beginFrame()` (waits on the oldest in-flight frame's fence), then
+   `deletionQueue.nextFrame()` and `uploadQueue.record(cmd)`: pending worker uploads are
+   copied in this frame's command buffer (before the render pass, with a barrier) and their
+   `onReady` callbacks publish the new models. Only the main thread touches the queue.
 2. Gets all chunks within radius 15 of the camera's chunk from `LveWorld`
    (31×31 = 961 chunks), creating missing `LveChunk`s on the fly (cheap; no data yet).
 3. `ChunkRenderSystem::renderChunks`: for each chunk, if `dirtyMesh` and no job running,
    enqueue `generateMeshes()` on the thread pool and skip; otherwise draw its Solid model.
    Then `renderTranslucent` draws Translucent models, chunks sorted back to front.
-4. Worker threads build vertices, then `LveModel` construction takes the mutex and
-   uploads via a staging buffer + `vkQueueSubmit`/`vkQueueWaitIdle` on the graphics queue.
+4. Worker threads build vertices, create device-local + filled staging buffers (device-level
+   calls, thread-safe) and `submit()` an `UploadBatch` to `LveUploadQueue`
+   (`lve_upload_queue.hpp`). Nothing on a worker waits for the GPU.
+   Immediate uploads (`LveModel` with `batch == nullptr`, `LveTextureArray`) are blocking
+   single-time submits for startup assets only. They take `LveModel::m_createBuffersMutex`.
 
 Chunk threading contract (`lve_chunk.hpp`): chunks are always `shared_ptr` (non-copyable).
 `hasStartedThread`/`dirtyMesh` are atomics; the per-layer models are behind `m_modelMutex` via
 `getModel(layer)`/`setModels()`. To (re)mesh, set `dirtyMesh = true`; the render system
 enqueues a job if none is running. The job clears `dirtyMesh` when it *starts* (so requests
-made mid-job aren't lost), publishes models, then clears `hasStartedThread`. Chunks keep
+made mid-job aren't lost); its upload's `onReady` (main thread) publishes the models and
+clears `hasStartedThread`. Chunks keep
 drawing their old models until the swap. Per-chunk noise cache is only touched by the
 chunk's own job. At shutdown, `ChunkRenderSystem::stopMeshing()` drops queued jobs and joins
 workers before `vkDeviceWaitIdle`.
@@ -89,10 +94,10 @@ workers before `vkDeviceWaitIdle`.
 **Deferred deletion** (`lve_deletion_queue.hpp`): replaced models go to
 `LveDeletionQueue::retire()` (thread-safe) and are freed `MAX_FRAMES_IN_FLIGHT` frames later
 (`nextFrame()` runs right after `beginFrame()`'s fence wait). Anything GPU-visible that gets
-replaced at runtime should go through it. Note: uploads currently end in `vkQueueWaitIdle`
-(`LveDevice::endSingleTimeCommands`), which masks early-free bugs, so validation won't catch
-them until uploads become asynchronous. `VOXEL_STRESS_REMESH=1` continuously remeshes the
-chunks around the camera and logs retired/pending counts.
+replaced at runtime should go through it, including anything an `onReady` callback drops
+(its copy is still pending). `VOXEL_STRESS_REMESH=1` continuously remeshes the chunks around
+the camera and logs retired/pending counts. With uploads async, skipping the queue makes
+validation report `vkDestroyBuffer ... in use` within seconds under that stress test.
 
 ## Coordinate conventions (easy to trip on)
 
@@ -183,9 +188,8 @@ near via a sorted index buffer:
 Not bugs to fix blindly — context for when touching nearby code.
 
 - Chunks are never unloaded (memory grows as you fly).
-- Mesh uploads block on `vkQueueWaitIdle` while holding the frame mutex: simple, but it
-  stalls the frame. A transfer queue + fences would be the fix (deferred deletion is ready
-  for it).
+- Every buffer is its own `vkAllocateMemory` (no sub-allocation). NVIDIA allows ~4096 live
+  allocations; chunk unloading keeps us well under, but a VMA-style allocator would be the fix.
 - Meshes are non-indexed (6 verts/face, 60-byte vertices), so vertex compression is an
   easy later win. Cull mode is NONE (needed for seeing the water surface from below).
 - Sorting is per quad centre, so intersecting or very large translucent faces could still
