@@ -29,10 +29,7 @@ constexpr float CREATIVE_EXTRA_REACH = 0.5f;
 // Blocks are unit cubes centred on integer coordinates: block b spans [b - 0.5, b + 0.5].
 int blockIndex(float coordinate) { return static_cast<int>(std::floor(coordinate + 0.5f)); }
 
-bool isSolid(BlockState state) {
-  const BlockProperties &props = blockProperties(state);
-  return props.layer != RenderLayer::None && props.absorption == 0.f; // fluids aren't solid
-}
+bool isSolid(BlockState state) { return blockProperties(state).solid; }
 } // namespace
 
 void PlayerController::setPose(glm::vec3 eye, glm::vec3 newRotation) {
@@ -108,11 +105,9 @@ glm::vec3 PlayerController::lookDirection() const {
 void PlayerController::updateTargetAndBreaking(GLFWwindow *glfwWindow, float dt) {
   const float reach = tuning.reach + (mode == Mode::Creative ? CREATIVE_EXTRA_REACH : 0.f);
   const glm::vec3 eye = feet - glm::vec3{0.f, EYE_HEIGHT, 0.f};
-  // Anything solid can be targeted; air and fluids are looked through.
-  target = raycastBlocks(world, eye, lookDirection(), reach, [](BlockState state) {
-    const BlockProperties &props = blockProperties(state);
-    return props.layer != RenderLayer::None && props.absorption == 0.f;
-  });
+  // Breakable blocks (including plants) can be targeted; air and fluids are looked through.
+  target = raycastBlocks(world, eye, lookDirection(), reach,
+                         [](BlockState state) { return blockProperties(state).breakable; });
 
   if (scriptedBreakInterval > 0.f && (scriptedBreakTimer += dt) >= scriptedBreakInterval) {
     scriptedBreakTimer = 0.f;

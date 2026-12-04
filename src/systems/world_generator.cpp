@@ -31,10 +31,26 @@ BlockState blockFromHeight(int y, int height) {
 // Dev aid: VOXEL_TEST_STRUCTURES=1 floats test structures near spawn (local y 126..141):
 // - x 8..23, z 40..55: 3D checkerboard of separate ice and water cubes (translucent sorting)
 // - x 26..33, z 40: a glass wall; x 28..31, z 44..47: a block of leaves (cutout)
+// - z 60..62, from x 0: a grass platform (y 140) showing every block type (y 139), 2 apart
 bool testStructureBlock(int32_t x, int32_t y, int32_t z, BlockState &out) {
   static const bool enabled = std::getenv("VOXEL_TEST_STRUCTURES") != nullptr;
   if (!enabled || y < 126 || y >= 142)
     return false;
+  if (z >= 60 && z <= 62 && x >= -1 && x < 2 * BLOCK_STATE_COUNT) {
+    if (y == 140) {
+      out = BlockState::GRASS;
+      return true;
+    }
+    if (y == 139 && z == 61 && x >= 0 && x % 2 == 0) {
+      out = static_cast<BlockState>(x / 2);
+      return true;
+    }
+    if (y < 140) {
+      out = BlockState::AIR;
+      return true;
+    }
+    return false;
+  }
   if (x >= 8 && x < 24 && z >= 40 && z < 56) {
     if (x % 2 != 0 || y % 2 != 0 || z % 2 != 0)
       out = BlockState::AIR; // gaps between cubes

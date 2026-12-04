@@ -16,16 +16,30 @@
 namespace lve {
 
 // Block types. The order must match the table in blockProperties().
-enum BlockState : uint8_t { AIR, WATER, STONE, DIRT, GRASS, SAND, ICE, GLASS, LEAVES, BLOCK_STATE_COUNT };
+enum BlockState : uint8_t {
+  AIR, WATER, STONE, DIRT, GRASS, SAND, ICE, GLASS, LEAVES,
+  // terrain
+  LOG, BIRCH_LOG, AUTUMN_LEAVES, SNOWY_GRASS, SNOW, SNOWY_STONE, GRAVEL, RED_SAND, RED_ROCK, GREYSTONE,
+  CACTUS, MUSHROOM_CAP_RED, MUSHROOM_CAP_TAN, MUSHROOM_STEM, LAVA,
+  COAL_ORE, IRON_ORE, GOLD_ORE, DIAMOND_ORE, EMERALD_ORE, RUBY_ORE,
+  // plants (crossed quads)
+  TALL_GRASS, SHORT_GRASS, FERN, DRY_GRASS, DEAD_BUSH, FLOWER_RED, FLOWER_YELLOW, FLOWER_BLUE, FLOWER_WHITE,
+  LAVENDER, MUSHROOM_RED, MUSHROOM_BROWN, PEBBLES, MOSSY_PEBBLES, WHEAT,
+  BLOCK_STATE_COUNT
+};
 
 // How a block's faces are rendered. Each layer gets its own mesh per chunk and its own
 // pipeline, drawn in this order:
 //   Solid       - opaque, no blending
 //   Cutout      - fully opaque or fully clear per pixel (alpha-test, no blending/sorting,
-//                 writes depth), e.g. leaves, glass
+//                 writes depth), e.g. leaves, glass, plants
 //   Translucent - alpha-blended, drawn last, back to front, without depth writes, e.g. water
 enum class RenderLayer : uint8_t { None, Solid, Cutout, Translucent };
 constexpr size_t RENDER_LAYER_COUNT = 4;
+
+// Geometry: a full cube (faces culled against neighbours), or two crossed quads (plants;
+// always drawn, never hide neighbouring faces).
+enum class BlockShape : uint8_t { Cube, Cross };
 
 // A tile in textures/blocks.png (see block_textures.hpp). Animated textures are `frames`
 // consecutive tiles, each shown for `frameMs` milliseconds.
@@ -36,10 +50,10 @@ struct BlockTexture {
 };
 
 struct BlockProperties {
-  RenderLayer layer;
-  BlockTexture top;
-  BlockTexture side;
-  BlockTexture bottom;
+  RenderLayer layer = RenderLayer::None;
+  BlockTexture top{0};
+  BlockTexture side{0};
+  BlockTexture bottom{0};
   glm::vec4 tint{1.f}; // multiplied with the texture; alpha controls translucency
   // How far the top face sinks when the block above is different (liquids sit below the
   // block grid, Minecraft-style). 0 for full blocks.
@@ -48,25 +62,120 @@ struct BlockProperties {
   // through (Beer-Lambert, per block) instead of using tint.a, and the surface reflects
   // the sky at grazing angles. tint.rgb is the fluid's colour.
   float absorption = 0.f;
+  BlockShape shape = BlockShape::Cube;
+  bool solid = true;       // collides with the player
+  bool breakable = true;   // can be targeted and broken
+  bool biomeTint = false;  // tint.rgb is replaced by the biome's grass/foliage colour
 };
 
+namespace block_props {
+inline BlockProperties cube(uint32_t top, uint32_t side, uint32_t bottom, RenderLayer layer = RenderLayer::Solid) {
+  BlockProperties p;
+  p.layer = layer;
+  p.top = {top};
+  p.side = {side};
+  p.bottom = {bottom};
+  return p;
+}
+inline BlockProperties cube(uint32_t all, RenderLayer layer = RenderLayer::Solid) { return cube(all, all, all, layer); }
+inline BlockProperties plant(uint32_t tile, bool biomeTint = false) {
+  BlockProperties p = cube(tile, RenderLayer::Cutout);
+  p.shape = BlockShape::Cross;
+  p.solid = false;
+  p.biomeTint = biomeTint;
+  if (biomeTint)
+    p.tint = {0.45f, 0.75f, 0.3f, 1.f}; // fallback when no biome colour is known
+  return p;
+}
+inline BlockProperties with(BlockProperties p, glm::vec4 tint) {
+  p.tint = tint;
+  return p;
+}
+inline BlockProperties biomeTinted(BlockProperties p) {
+  p.biomeTint = true;
+  return p;
+}
+} // namespace block_props
+
 inline const BlockProperties &blockProperties(BlockState state) {
-  static const std::array<BlockProperties, BLOCK_STATE_COUNT> table{{
-      /* AIR   */ {RenderLayer::None, {0}, {0}, {0}},
-      /* WATER */ {RenderLayer::Translucent, {tex::WATER}, {tex::WATER}, {tex::WATER}, {0.12f, 0.32f, 0.55f, 1.f}, 0.125f, 0.3f},
-      /* STONE */ {RenderLayer::Solid, {tex::STONE}, {tex::STONE}, {tex::STONE}},
-      /* DIRT  */ {RenderLayer::Solid, {tex::DIRT}, {tex::DIRT}, {tex::DIRT}},
-      /* GRASS */ {RenderLayer::Solid, {tex::GRASS_TOP}, {tex::GRASS_SIDE}, {tex::DIRT}},
-      /* SAND  */ {RenderLayer::Solid, {tex::SAND}, {tex::SAND}, {tex::SAND}},
-      /* ICE   */ {RenderLayer::Translucent, {tex::ICE}, {tex::ICE}, {tex::ICE}, {0.9f, 0.95f, 1.f, 0.5f}},
-      /* GLASS */ {RenderLayer::Cutout, {tex::GLASS}, {tex::GLASS}, {tex::GLASS}},
-      /* LEAVES*/ {RenderLayer::Cutout, {tex::LEAVES}, {tex::LEAVES}, {tex::LEAVES}},
-  }};
+  using namespace block_props;
+  static const std::array<BlockProperties, BLOCK_STATE_COUNT> table = [] {
+    std::array<BlockProperties, BLOCK_STATE_COUNT> t{};
+    t[AIR] = BlockProperties{};
+    t[AIR].solid = false;
+    t[AIR].breakable = false;
+
+    BlockProperties water = cube(tex::WATER, RenderLayer::Translucent);
+    water.tint = {0.12f, 0.32f, 0.55f, 1.f};
+    water.surfaceDrop = 0.125f;
+    water.absorption = 0.3f;
+    water.solid = false;
+    water.breakable = false;
+    t[WATER] = water;
+
+    t[STONE] = cube(tex::STONE);
+    t[DIRT] = cube(tex::DIRT);
+    t[GRASS] = cube(tex::GRASS_TOP, tex::GRASS_SIDE, tex::DIRT);
+    t[SAND] = cube(tex::SAND);
+    t[ICE] = with(cube(tex::ICE, RenderLayer::Translucent), {0.9f, 0.95f, 1.f, 0.5f});
+    t[GLASS] = cube(tex::GLASS, RenderLayer::Cutout);
+    t[LEAVES] = cube(tex::LEAVES, RenderLayer::Cutout);
+
+    t[LOG] = cube(tex::LOG_TOP, tex::LOG_SIDE, tex::LOG_TOP);
+    t[BIRCH_LOG] = cube(tex::BIRCH_TOP, tex::BIRCH_SIDE, tex::BIRCH_TOP);
+    t[AUTUMN_LEAVES] = cube(tex::AUTUMN_LEAVES, RenderLayer::Cutout);
+    t[SNOWY_GRASS] = cube(tex::SNOW, tex::SNOW_DIRT_SIDE, tex::DIRT);
+    t[SNOW] = cube(tex::SNOW);
+    t[SNOWY_STONE] = cube(tex::SNOW, tex::SNOW_STONE_SIDE, tex::STONE);
+    t[GRAVEL] = cube(tex::GRAVEL);
+    t[RED_SAND] = cube(tex::RED_SAND, tex::RED_SAND_SIDE, tex::RED_ROCK);
+    t[RED_ROCK] = cube(tex::RED_ROCK);
+    t[GREYSTONE] = cube(tex::GREYSTONE);
+    t[CACTUS] = cube(tex::CACTUS_TOP, tex::CACTUS_SIDE, tex::CACTUS_TOP);
+    t[MUSHROOM_CAP_RED] = cube(tex::MUSHROOM_CAP_RED);
+    t[MUSHROOM_CAP_TAN] = cube(tex::MUSHROOM_CAP_TAN);
+    t[MUSHROOM_STEM] = cube(tex::BIRCH_TOP, tex::BIRCH_SIDE, tex::BIRCH_TOP);
+
+    BlockProperties lava = cube(tex::LAVA);
+    lava.tint = {2.2f, 1.6f, 1.2f, 1.f}; // > 1: stays bright regardless of lighting (cheap glow)
+    lava.solid = false;
+    lava.breakable = false;
+    t[LAVA] = lava;
+
+    t[COAL_ORE] = cube(tex::COAL_ORE);
+    t[IRON_ORE] = cube(tex::IRON_ORE);
+    t[GOLD_ORE] = cube(tex::GOLD_ORE);
+    t[DIAMOND_ORE] = cube(tex::DIAMOND_ORE);
+    t[EMERALD_ORE] = cube(tex::EMERALD_ORE);
+    t[RUBY_ORE] = cube(tex::RUBY_ORE);
+
+    t[TALL_GRASS] = plant(tex::TUFT_B, true);
+    t[SHORT_GRASS] = plant(tex::TUFT_A, true);
+    t[FERN] = plant(tex::TUFT_C, true);
+    t[DRY_GRASS] = plant(tex::DRY_GRASS);
+    t[DEAD_BUSH] = plant(tex::DEAD_BUSH);
+    t[FLOWER_RED] = plant(tex::FLOWER_RED);
+    t[FLOWER_YELLOW] = plant(tex::FLOWER_YELLOW);
+    t[FLOWER_BLUE] = plant(tex::FLOWER_BLUE);
+    t[FLOWER_WHITE] = plant(tex::FLOWER_WHITE);
+    t[LAVENDER] = plant(tex::LAVENDER);
+    t[MUSHROOM_RED] = plant(tex::MUSHROOM_RED);
+    t[MUSHROOM_BROWN] = plant(tex::MUSHROOM_BROWN);
+    t[PEBBLES] = plant(tex::PEBBLES);
+    t[MOSSY_PEBBLES] = plant(tex::MOSSY_PEBBLES);
+    t[WHEAT] = plant(tex::WHEAT);
+    return t;
+  }();
   return table[state];
 }
 
+inline bool isFluid(BlockState state) { return blockProperties(state).absorption > 0.f; }
+inline bool isPlant(BlockState state) { return blockProperties(state).shape == BlockShape::Cross; }
+
 // Should `self` emit the face it shares with `neighbor`?
 inline bool shouldEmitFace(BlockState self, BlockState neighbor) {
+  if (blockProperties(neighbor).shape == BlockShape::Cross)
+    return true; // plants don't cover anything
   switch (blockProperties(neighbor).layer) {
   case RenderLayer::None:
     return true; // facing air

@@ -27,8 +27,9 @@ public:
   size_t loadedChunkCount() const { return m_world.size(); }
 
   // Player edits. Breaking replaces the block with air, or with water if water is next to it
-  // (above or beside), so the sea doesn't get air pockets. Returns false if the block can't be
-  // broken (air, fluids, the bottom layer). Affected chunks remesh urgently.
+  // (above or beside), so the sea doesn't get air pockets; a plant on top breaks too. Returns
+  // false if the block can't be broken (air, fluids, lava, the bottom layer). Affected chunks
+  // remesh urgently.
   bool breakBlock(glm::ivec3 pos);
   void setBlock(glm::ivec3 pos, BlockState state);
   const LveWorldEdits &getEdits() const { return edits; }

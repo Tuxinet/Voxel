@@ -5,7 +5,7 @@
 
 namespace lve::tex {
 constexpr uint32_t TILE_SIZE = 128;
-constexpr uint32_t TILE_COUNT = 9;
+constexpr uint32_t TILE_COUNT = 48;
 
 constexpr uint32_t STONE = 0;
 constexpr uint32_t DIRT = 1;
@@ -16,4 +16,43 @@ constexpr uint32_t WATER = 5;
 constexpr uint32_t GLASS = 6;
 constexpr uint32_t ICE = 7;
 constexpr uint32_t LEAVES = 8;
+constexpr uint32_t LOG_SIDE = 9;
+constexpr uint32_t LOG_TOP = 10;
+constexpr uint32_t BIRCH_SIDE = 11;
+constexpr uint32_t BIRCH_TOP = 12;
+constexpr uint32_t AUTUMN_LEAVES = 13;
+constexpr uint32_t SNOW = 14;
+constexpr uint32_t SNOW_DIRT_SIDE = 15;
+constexpr uint32_t SNOW_STONE_SIDE = 16;
+constexpr uint32_t GRAVEL = 17;
+constexpr uint32_t RED_SAND = 18;
+constexpr uint32_t RED_ROCK = 19;
+constexpr uint32_t RED_SAND_SIDE = 20;
+constexpr uint32_t GREYSTONE = 21;
+constexpr uint32_t CACTUS_SIDE = 22;
+constexpr uint32_t CACTUS_TOP = 23;
+constexpr uint32_t MUSHROOM_CAP_RED = 24;
+constexpr uint32_t MUSHROOM_CAP_TAN = 25;
+constexpr uint32_t LAVA = 26;
+constexpr uint32_t COAL_ORE = 27;
+constexpr uint32_t IRON_ORE = 28;
+constexpr uint32_t GOLD_ORE = 29;
+constexpr uint32_t DIAMOND_ORE = 30;
+constexpr uint32_t EMERALD_ORE = 31;
+constexpr uint32_t RUBY_ORE = 32;
+constexpr uint32_t DRY_GRASS = 33;
+constexpr uint32_t DEAD_BUSH = 34;
+constexpr uint32_t MUSHROOM_RED = 35;
+constexpr uint32_t MUSHROOM_BROWN = 36;
+constexpr uint32_t PEBBLES = 37;
+constexpr uint32_t MOSSY_PEBBLES = 38;
+constexpr uint32_t WHEAT = 39;
+constexpr uint32_t TUFT_A = 40;
+constexpr uint32_t TUFT_B = 41;
+constexpr uint32_t TUFT_C = 42;
+constexpr uint32_t FLOWER_RED = 43;
+constexpr uint32_t FLOWER_YELLOW = 44;
+constexpr uint32_t FLOWER_BLUE = 45;
+constexpr uint32_t FLOWER_WHITE = 46;
+constexpr uint32_t LAVENDER = 47;
 } // namespace lve::tex

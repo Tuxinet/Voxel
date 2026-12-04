@@ -169,6 +169,23 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
         if (props.layer == RenderLayer::None)
           continue;
 
+        if (props.shape == BlockShape::Cross) {
+          // Plants: always drawn (nothing hides them), slight brightness variation.
+          static const auto cross = Block::crossVertices();
+          const float jitter = 0.9f + 0.1f * blockNoise(x, y, z);
+          const glm::vec4 tint{glm::vec3(props.tint) * jitter, 1.f};
+          const glm::vec3 tex{static_cast<float>(props.side.tile), 1.f, 0.f};
+          const glm::vec3 offset{x - global_x, y, z - global_z};
+          auto &out = layerVertices[static_cast<size_t>(props.layer)];
+          for (auto vert : cross) {
+            vert.position += offset;
+            vert.color = tint;
+            vert.tex = tex;
+            out.push_back(vert);
+          }
+          continue;
+        }
+
         // Slight per-block brightness variation; alpha comes from the block's tint, or is the
         // absorption coefficient for fluids (see BlockProperties::absorption).
         const bool fluid = props.absorption > 0.f;

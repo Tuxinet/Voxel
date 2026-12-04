@@ -189,9 +189,11 @@ sprint 5.6 blocks/s, gravity 32, jump ~1.25 blocks). Hitbox 0.6 × 1.8 × 0.6, e
 
 ## Blocks, render layers, textures
 
-Minecraft-style. Each block type has a row in `blockProperties()` (`lve_block.hpp`):
-render layer, top/side/bottom tile, RGBA tint, `surfaceDrop`. Adding a block = enum value +
-table row (same order).
+Minecraft-style. Each block type has an entry in `blockProperties()` (`block_types.hpp`), built
+with helpers (`block_props::cube(...)`, `plant(...)`): render layer, top/side/bottom tile, RGBA
+tint, `surfaceDrop`, `absorption` (fluids), `shape` (`Cube` or `Cross` = two crossed quads for
+plants), `solid` (collision), `breakable`, `biomeTint`. Adding a block = enum value + table entry.
+Plants never hide neighbouring faces, aren't solid, and break along with the block under them.
 
 - **Render layers**: Solid (opaque), Cutout (alpha-test: `chunk.frag` with specialization
   constant `ALPHA_TEST`, alpha boosted per mip level so cutouts don't thin out at distance;
@@ -208,8 +210,11 @@ table row (same order).
   picks the frame from `GlobalUbo::time`. Filtering is linear + mipmaps + anisotropy, clamp
   to edge (the art is smooth, not pixel art). Final colour = texture × vertex tint; alpha
   comes from both.
-- To add tiles: append to `TILES` in `tools/build_sheet.py` (keep existing order), extract
-  the Kenney pack, run the script. It rewrites `blocks.png` and `block_textures.hpp`.
+- To add tiles: append to `TILES` in `tools/build_sheet.py` (keep existing order), extract the
+  Kenney Voxel Pack + Foliage Sprites packs, run the script (usage in its docstring). It
+  rewrites `blocks.png` and `block_textures.hpp`. Foliage sprites are white silhouettes: kept
+  white for biome-tinted grass tufts, or recoloured into flowers (heads found by a
+  morphological opening of the alpha mask).
 - Liquids: `surfaceDrop` (water 0.125) sinks the top face when the block above differs.
 - Fluids (`absorption > 0`, i.e. water): opacity isn't a constant. The mesher stores the
   depth of fluid behind each surface corner (`Vertex::fluidDepth`, averaged over the 4
@@ -234,8 +239,9 @@ near via a sorted index buffer:
   The job swaps in a new index buffer (old one → deletion queue) unless the chunk was remeshed
   meanwhile (geometry pointer changed → result dropped).
 - Dev aids: `VOXEL_TEST_STRUCTURES=1` floats a 3D checkerboard of ice/water cubes near spawn
-  (pose `16,124,28,-0.46,0` looks at it) plus a glass wall and a leaf block (pose
-  `30,128,30,-0.3,0`); `VOXEL_NO_SORT=1` disables quad sorting to compare.
+  (pose `16,124,28,-0.46,0` looks at it), a glass wall and a leaf block (pose
+  `30,128,30,-0.3,0`), and a platform showing every block type in enum order 2 blocks apart
+  at z = 61 (poses `34,135.5,45,-0.35,0` and `74,137.2,52,-0.3,0`); `VOXEL_NO_SORT=1` disables quad sorting to compare.
 - Good test poses for water: shore `-10,146,0,-0.35,1.5708`, underwater `90,165,0,0,1.5708`
   (the coast runs along x ≈ 0 near z = 0; the sea deepens towards +x).
 

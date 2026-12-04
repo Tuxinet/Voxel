@@ -86,8 +86,8 @@ bool LveWorld::breakBlock(glm::ivec3 pos) {
   if (pos.y < 0 || pos.y >= CHUNK_SIZE_Y - 1)
     return false; // nothing above the world; the bottom layer is unbreakable
   const BlockState current = getBlock(pos.x, pos.y, pos.z);
-  if (current == BlockState::AIR || blockProperties(current).absorption > 0.f)
-    return false; // air and fluids can't be broken
+  if (!blockProperties(current).breakable)
+    return false; // air, fluids, lava
 
   // -Y is up: (0, -1, 0) is the block above.
   static constexpr glm::ivec3 WATER_SOURCES[] = {{0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
@@ -100,6 +100,11 @@ bool LveWorld::breakBlock(glm::ivec3 pos) {
     }
   }
   setBlock(pos, replacement);
+
+  // A plant standing on the broken block goes with it (-Y is up).
+  const glm::ivec3 above = pos + glm::ivec3{0, -1, 0};
+  if (isPlant(getBlock(above.x, above.y, above.z)))
+    setBlock(above, BlockState::AIR);
   return true;
 }
 } // namespace lve

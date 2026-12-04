@@ -61,5 +61,25 @@ public:
     }
     return vertices;
   }
+
+  // Two crossed vertical quads through the block centre (plants): 12 vertices. Normals
+  // point up so plants are lit like the ground they stand on; drawn double-sided.
+  static std::array<LveModel::Vertex, 12> crossVertices() {
+    static constexpr float D[2][4] = {{-.5f, -.5f, .5f, .5f}, {-.5f, .5f, .5f, -.5f}}; // x0,z0,x1,z1
+    static constexpr int C[6][2] = {{0, 0}, {1, 1}, {0, 1}, {0, 0}, {1, 0}, {1, 1}}; // (end, top/bottom)
+    std::array<LveModel::Vertex, 12> vertices{};
+    for (int quad = 0; quad < 2; quad++) {
+      for (int i = 0; i < 6; i++) {
+        const int end = C[i][0];
+        const int bottom = C[i][1]; // 0 = top (y = -0.5), 1 = bottom
+        auto &v = vertices[quad * 6 + i];
+        v.position = {end ? D[quad][2] : D[quad][0], bottom ? .5f : -.5f, end ? D[quad][3] : D[quad][1]};
+        v.normal = {0.f, -1.f, 0.f};
+        v.uv = {static_cast<float>(end), static_cast<float>(bottom)};
+        v.color = glm::vec4{1.f};
+      }
+    }
+    return vertices;
+  }
 };
 } // namespace lve
