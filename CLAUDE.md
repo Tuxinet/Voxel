@@ -128,6 +128,20 @@ table row (same order).
   the Kenney pack, run the script. It rewrites `blocks.png` and `block_textures.hpp`.
 - Liquids: `surfaceDrop` (water 0.125) sinks the top face when the block above differs.
 
+### Translucent sorting
+
+Chunks are drawn far to near (by centre column), and within a chunk quads are drawn far to
+near via a sorted index buffer:
+- The translucent layer is stored separately from `m_models`: `TranslucentGeometry`
+  (4-vertex quads, no index buffer, per-quad centres, unique `generation`) plus
+  `TranslucentDraw` (current index buffer). See `lve_chunk.hpp`.
+- `ChunkRenderSystem::scheduleSort` enqueues `LveChunk::sortTranslucent` on the worker pool for
+  chunks within 3 chunks of the camera when the geometry is new or the camera moved > 1 block.
+  The job swaps in a new index buffer (old one → deletion queue) unless the chunk was remeshed
+  meanwhile (geometry pointer changed → result dropped).
+- Dev aids: `VOXEL_SORT_TEST=1` floats a 3D checkerboard of ice/water cubes near spawn
+  (pose `16,124,28,-0.46,0` looks at it); `VOXEL_NO_SORT=1` disables quad sorting to compare.
+
 ## Fog and sky
 
 - `FirstApp` (`fogFor`) picks fog each frame: above water, linear distance fog to the sky
@@ -163,7 +177,8 @@ Not bugs to fix blindly — context for when touching nearby code.
   for it).
 - Meshes are non-indexed (6 verts/face, 60-byte vertices), so vertex compression is an
   easy later win. Cull mode is NONE (needed for seeing the water surface from below).
-- Translucent faces *within* a chunk aren't sorted (fine for a flat sea).
+- Sorting is per quad centre, so intersecting or very large translucent faces could still
+  sort wrongly. Cubes are fine.
 - Render-finished semaphores are per swapchain image (`lve_swap_chain.cpp`); keep it that
   way or validation complains about semaphore reuse.
 - `lve_pipeline.cpp` does `throw new std::runtime_error(...)` (throws a pointer).

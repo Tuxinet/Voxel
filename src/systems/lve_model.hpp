@@ -61,11 +61,16 @@ public:
   const std::vector<uint32_t> &getIndices() const { return builder.m_indices; }
   inline static std::mutex m_createBuffersMutex;
 
+  // Uploads indices into a device-local index buffer (takes m_createBuffersMutex).
+  // Used for index buffers that are swapped independently of their vertices.
+  static std::unique_ptr<LveBuffer> createIndexBuffer(LveDevice &device, const std::vector<uint32_t> &indices);
+
 private:
   Builder builder;
 
   void createVertexBuffers(const std::vector<Vertex> &vertices);
   void createIndexBuffers(const std::vector<uint32_t> &indices);
+  static std::unique_ptr<LveBuffer> uploadIndexBuffer(LveDevice &device, const std::vector<uint32_t> &indices);
 
   LveDevice &lveDevice;
 

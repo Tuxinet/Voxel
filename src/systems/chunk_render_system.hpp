@@ -9,6 +9,7 @@
 #include "lve_thread_pool.h"
 
 // std
+#include <cstdlib>
 #include <memory>
 #include <vector>
 #include <vulkan/vulkan_core.h>
@@ -39,6 +40,9 @@ private:
   void createPipelines(VkRenderPass renderPass);
   void bindDescriptorSets(FrameInfo &frameInfo);
   void drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderLayer layer);
+  void drawTranslucent(FrameInfo &frameInfo, LveChunk &chunk);
+  void scheduleSort(const std::shared_ptr<LveChunk> &chunk, const TranslucentDraw &draw, glm::vec3 camera,
+                    float distanceSquared);
 
   LveDevice &lveDevice;
 
@@ -46,6 +50,8 @@ private:
   std::unique_ptr<LvePipeline> translucentPipeline;
   VkPipelineLayout pipelineLayout;
   VkDescriptorSet textureSet;
+  // Dev aid: VOXEL_NO_SORT=1 disables per-quad translucent sorting (to compare against).
+  const bool sortingEnabled = std::getenv("VOXEL_NO_SORT") == nullptr;
 
   LveThreadPool pool;
 };

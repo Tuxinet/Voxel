@@ -3,7 +3,10 @@
 #include "systems/lve_block.hpp"
 
 // std
+#include <algorithm>
 #include <array>
+#include <atomic>
+#include <cstdlib>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -52,7 +55,27 @@ BlockState LveChunk::blockFromHeight(int y, int height) {
   return BlockState::STONE;
 }
 
+namespace {
+// Dev aid: VOXEL_SORT_TEST=1 floats a 3D checkerboard of separate ice and water cubes near
+// spawn (x 8..23, z 40..55, local y 126..141), so many translucent faces overlap at
+// different depths. Used to check back-to-front sorting.
+bool sortTestBlock(int32_t x, int32_t y, int32_t z, BlockState &out) {
+  static const bool enabled = std::getenv("VOXEL_SORT_TEST") != nullptr;
+  if (!enabled || x < 8 || x >= 24 || z < 40 || z >= 56 || y < 126 || y >= 142)
+    return false;
+  if (x % 2 != 0 || y % 2 != 0 || z % 2 != 0) {
+    out = BlockState::AIR; // gaps between cubes
+  } else {
+    out = ((x + y + z) / 2) % 2 == 0 ? BlockState::ICE : BlockState::WATER;
+  }
+  return true;
+}
+} // namespace
+
 BlockInfo LveChunk::getBlock(int32_t x, int32_t y, int32_t z) {
+  if (BlockState test; sortTestBlock(x, y, z, test))
+    return BlockInfo{test};
+
   // Neighbor lookups outside this chunk just evaluate the global terrain function, so
   // chunk borders mesh correctly without neighbor chunks.
   auto idx = std::make_pair(x, z);
@@ -68,6 +91,8 @@ BlockInfo LveChunk::getBlock(int32_t x, int32_t y, int32_t z) {
 }
 
 BlockState LveChunk::sampleBlock(int32_t x, int32_t y, int32_t z) const {
+  if (BlockState test; sortTestBlock(x, y, z, test))
+    return test;
   return blockFromHeight(CHUNK_SIZE_Y - y, heightAt(x, z));
 }
 
@@ -105,6 +130,28 @@ void appendFace(std::vector<LveModel::Vertex> &out, const std::array<LveModel::V
     out.push_back(vert);
   }
 }
+// Translucent faces become indexed quads so their draw order can be re-sorted cheaply.
+// Face vertices 0..5 are two triangles over corners A,B,C / A,D,B; keep A,B,C,D.
+void appendQuad(std::vector<LveModel::Vertex> &out, std::vector<glm::vec3> &centres,
+                const std::array<LveModel::Vertex, 6> &face, glm::vec3 offset, const BlockTexture &texture,
+                glm::vec4 tint, float drop) {
+  std::vector<LveModel::Vertex> six;
+  appendFace(six, face, offset, texture, tint, drop);
+  glm::vec3 centre{0.f};
+  for (int corner : {0, 1, 2, 4}) {
+    out.push_back(six[corner]);
+    centre += six[corner].position;
+  }
+  centres.push_back(centre / 4.f);
+}
+
+void appendQuadIndices(std::vector<uint32_t> &indices, uint32_t quad) {
+  const uint32_t base = quad * 4;
+  for (uint32_t i : {0u, 1u, 2u, 0u, 3u, 1u})
+    indices.push_back(base + i);
+}
+
+std::atomic<uint64_t> nextGeometryGeneration{1};
 } // namespace
 
 void LveChunk::generateMeshes() {
@@ -119,6 +166,8 @@ void LveChunk::generateMeshes() {
   }();
 
   std::array<std::vector<LveModel::Vertex>, RENDER_LAYER_COUNT> layerVertices{};
+  std::vector<LveModel::Vertex> translucentVertices;
+  std::vector<glm::vec3> translucentCentres;
 
   const int global_x = m_pos_x * CHUNK_SIZE_X;
   const int global_z = m_pos_z * CHUNK_SIZE_Z;
@@ -145,7 +194,12 @@ void LveChunk::generateMeshes() {
           // Only the exposed top face sinks; side faces against air at the surface would need
           // shortening too, but a flat sea never has those.
           const float drop = (f.face == Face::Top && neighbor != state) ? props.surfaceDrop : 0.f;
-          appendFace(vertices, faceVertices[i], offset, textureForFace(props, f.face), tint, drop);
+          if (props.layer == RenderLayer::Translucent) {
+            appendQuad(translucentVertices, translucentCentres, faceVertices[i], offset,
+                       textureForFace(props, f.face), tint, drop);
+          } else {
+            appendFace(vertices, faceVertices[i], offset, textureForFace(props, f.face), tint, drop);
+          }
         }
       }
     }
@@ -157,7 +211,57 @@ void LveChunk::generateMeshes() {
     if (!layerVertices[layer].empty())
       models[layer] = LveModel::createModelFromBuffers(lveDevice, layerVertices[layer], {});
   }
-  setModels(std::move(models));
+
+  // Translucent: initial index order is unsorted; the render system schedules a sort.
+  TranslucentDraw translucent{};
+  if (!translucentVertices.empty()) {
+    auto geometry = std::make_shared<TranslucentGeometry>();
+    geometry->vertices = LveModel::createModelFromBuffers(lveDevice, translucentVertices, {});
+    geometry->quadCentres = std::move(translucentCentres);
+    geometry->generation = nextGeometryGeneration++;
+
+    std::vector<uint32_t> indices;
+    indices.reserve(geometry->quadCentres.size() * 6);
+    for (uint32_t quad = 0; quad < geometry->quadCentres.size(); quad++)
+      appendQuadIndices(indices, quad);
+    translucent.indices = LveModel::createIndexBuffer(lveDevice, indices);
+    translucent.indexCount = static_cast<uint32_t>(indices.size());
+    translucent.geometry = std::move(geometry);
+  }
+
+  setModels(std::move(models), std::move(translucent));
   hasStartedThread = false;
+}
+
+void LveChunk::sortTranslucent(glm::vec3 cameraWorld) {
+  const TranslucentDraw current = getTranslucent();
+  if (current.geometry) {
+    const auto &centres = current.geometry->quadCentres;
+    const glm::vec3 camera = cameraWorld - transform.translation; // chunk-local
+
+    std::vector<float> distance(centres.size());
+    std::vector<uint32_t> order(centres.size());
+    for (uint32_t quad = 0; quad < centres.size(); quad++) {
+      const glm::vec3 d = centres[quad] - camera;
+      distance[quad] = glm::dot(d, d);
+      order[quad] = quad;
+    }
+    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return distance[a] > distance[b]; });
+
+    std::vector<uint32_t> indices;
+    indices.reserve(order.size() * 6);
+    for (uint32_t quad : order)
+      appendQuadIndices(indices, quad);
+    std::shared_ptr<LveBuffer> buffer = LveModel::createIndexBuffer(lveDevice, indices);
+
+    std::lock_guard<std::mutex> lock(m_modelMutex);
+    if (m_translucent.geometry == current.geometry) {
+      deletionQueue.retire(std::move(m_translucent.indices));
+      m_translucent.indices = std::move(buffer);
+    } else {
+      deletionQueue.retire(std::move(buffer)); // remeshed meanwhile; this order is stale
+    }
+  }
+  sortPending = false;
 }
 } // namespace lve

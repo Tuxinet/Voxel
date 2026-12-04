@@ -90,26 +90,32 @@ void LveModel::createVertexBuffers(const std::vector<Vertex> &vertices) {
 void LveModel::createIndexBuffers(const std::vector<uint32_t> &indices) {
   indexCount = static_cast<uint32_t>(indices.size());
   hasIndexBuffer = indexCount > 0;
-
-  if (!hasIndexBuffer) {
-    return;
+  if (hasIndexBuffer) {
+    indexBuffer = uploadIndexBuffer(lveDevice, indices);
   }
+}
 
-  VkDeviceSize bufferSize = sizeof(indices[0]) * indexCount;
+// Caller must hold m_createBuffersMutex.
+std::unique_ptr<LveBuffer> LveModel::uploadIndexBuffer(LveDevice &device, const std::vector<uint32_t> &indices) {
+  const uint32_t count = static_cast<uint32_t>(indices.size());
+  const uint32_t indexSize = sizeof(indices[0]);
 
-  uint32_t indexSize = sizeof(indices[0]);
-
-  LveBuffer stagingBuffer{lveDevice, indexSize, indexCount, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+  LveBuffer stagingBuffer{device, indexSize, count, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT};
-
   stagingBuffer.map();
   stagingBuffer.writeToBuffer((void *)indices.data());
 
-  indexBuffer = std::make_unique<LveBuffer>(lveDevice, indexSize, indexCount,
+  auto buffer = std::make_unique<LveBuffer>(device, indexSize, count,
                                             VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  device.copyBuffer(stagingBuffer.getBuffer(), buffer->getBuffer(), static_cast<VkDeviceSize>(indexSize) * count);
+  return buffer;
+}
 
-  lveDevice.copyBuffer(stagingBuffer.getBuffer(), indexBuffer->getBuffer(), bufferSize);
+std::unique_ptr<LveBuffer> LveModel::createIndexBuffer(LveDevice &device, const std::vector<uint32_t> &indices) {
+  assert(!indices.empty() && "index buffer must not be empty");
+  std::lock_guard<std::mutex> guard(m_createBuffersMutex);
+  return uploadIndexBuffer(device, indices);
 }
 
 void LveModel::draw(VkCommandBuffer commandBuffer) {

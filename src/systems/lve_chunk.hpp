@@ -24,6 +24,20 @@
 
 namespace lve {
 
+// Translucent layer geometry: indexed quads (4 vertices each) whose draw order is re-sorted
+// back to front as the camera moves. Immutable once published; a remesh replaces it.
+struct TranslucentGeometry {
+  std::shared_ptr<LveModel> vertices;  // no index buffer; indices come from TranslucentDraw
+  std::vector<glm::vec3> quadCentres; // chunk-local, one per quad
+  uint64_t generation = 0;            // unique per geometry (re-sort when it changes)
+};
+
+struct TranslucentDraw {
+  std::shared_ptr<const TranslucentGeometry> geometry;
+  std::shared_ptr<LveBuffer> indices; // 6 per quad, in draw order
+  uint32_t indexCount = 0;
+};
+
 class LveChunk {
 public:
   using id_t = unsigned int;
@@ -76,6 +90,22 @@ public:
     return m_models[static_cast<size_t>(layer)];
   }
 
+  // Translucent layer (empty geometry = none). Same locking as getModel().
+  TranslucentDraw getTranslucent() {
+    std::lock_guard<std::mutex> lock(m_modelMutex);
+    return m_translucent;
+  }
+
+  // Re-sorts translucent quads far to near as seen from `cameraWorld` and swaps in a new
+  // index buffer. Runs on a worker; dropped if the geometry was remeshed meanwhile.
+  void sortTranslucent(glm::vec3 cameraWorld);
+
+  // Translucent sort scheduling. sortPending is set by the main thread when it enqueues a
+  // sort and cleared by the job. The other two are main-thread only.
+  std::atomic<bool> sortPending{false};
+  glm::vec3 lastSortCamera{0.f};
+  uint64_t lastSortGeneration = 0;
+
   // Set by the main thread before enqueueing a meshing job, cleared by the job after it
   // has published its models.
   std::atomic<bool> hasStartedThread{false};
@@ -103,13 +133,17 @@ private:
   static BlockState blockFromHeight(int y, int height); // y measured upward
 
   // Replaced models may still be in use by in-flight frames, so they go to the deletion
-  // queue instead of being destroyed here.
-  void setModels(LayerModels models) {
+  // queue instead of being destroyed here. The translucent layer lives in `translucent`;
+  // its slot in `models` is unused.
+  void setModels(LayerModels models, TranslucentDraw translucent) {
     std::lock_guard<std::mutex> lock(m_modelMutex);
     for (size_t layer = 0; layer < RENDER_LAYER_COUNT; layer++) {
       deletionQueue.retire(std::move(m_models[layer]));
       m_models[layer] = std::move(models[layer]);
     }
+    deletionQueue.retire(std::const_pointer_cast<TranslucentGeometry>(std::move(m_translucent.geometry)));
+    deletionQueue.retire(std::move(m_translucent.indices));
+    m_translucent = std::move(translucent);
   }
 
   id_t id;
@@ -118,6 +152,7 @@ private:
 
   std::mutex m_modelMutex;
   LayerModels m_models{};
+  TranslucentDraw m_translucent{};
 
   FastNoiseLite noise2D{};
   FastNoiseLite noise3D{};

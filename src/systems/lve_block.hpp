@@ -10,7 +10,7 @@
 namespace lve {
 
 // Block types. The order must match the table in blockProperties().
-enum BlockState : uint8_t { AIR, WATER, STONE, DIRT, GRASS, SAND, BLOCK_STATE_COUNT };
+enum BlockState : uint8_t { AIR, WATER, STONE, DIRT, GRASS, SAND, ICE, BLOCK_STATE_COUNT };
 
 // How a block's faces are rendered. Each layer gets its own mesh per chunk and its own
 // pipeline, drawn in this order:
@@ -48,6 +48,7 @@ inline const BlockProperties &blockProperties(BlockState state) {
       /* DIRT  */ {RenderLayer::Solid, {tex::DIRT}, {tex::DIRT}, {tex::DIRT}},
       /* GRASS */ {RenderLayer::Solid, {tex::GRASS_TOP}, {tex::GRASS_SIDE}, {tex::DIRT}},
       /* SAND  */ {RenderLayer::Solid, {tex::SAND}, {tex::SAND}, {tex::SAND}},
+      /* ICE   */ {RenderLayer::Translucent, {tex::ICE}, {tex::ICE}, {tex::ICE}, {0.9f, 0.95f, 1.f, 0.5f}},
   }};
   return table[state];
 }

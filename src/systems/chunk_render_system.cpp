@@ -11,6 +11,7 @@
 // std
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -119,23 +120,65 @@ void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo) {
 }
 
 void ChunkRenderSystem::renderTranslucent(FrameInfo &frameInfo) {
-  // Back to front by distance from the camera to the chunk's centre column. Faces inside a
-  // chunk are not sorted yet (fine for a flat sea).
+  // Chunks are drawn back to front by distance to their centre column; within a chunk the
+  // quads are drawn in the order of its (asynchronously) sorted index buffer.
   const glm::vec3 camera = frameInfo.camera.getPosition();
   std::vector<std::pair<float, LveChunk *>> sorted;
   for (auto &chunk : frameInfo.chunks) {
-    if (!chunk->getModel(RenderLayer::Translucent))
+    const TranslucentDraw draw = chunk->getTranslucent();
+    if (!draw.geometry)
       continue;
     const glm::vec3 centre = chunk->transform.translation + glm::vec3(CHUNK_SIZE_X / 2.f, 0.f, CHUNK_SIZE_Z / 2.f);
     const glm::vec2 offset{centre.x - camera.x, centre.z - camera.z};
-    sorted.emplace_back(glm::dot(offset, offset), chunk.get());
+    const float distanceSquared = glm::dot(offset, offset);
+    sorted.emplace_back(distanceSquared, chunk.get());
+
+    scheduleSort(chunk, draw, camera, distanceSquared);
   }
   std::sort(sorted.begin(), sorted.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
 
   translucentPipeline->bind(frameInfo.commandBuffer);
   bindDescriptorSets(frameInfo);
   for (auto &[distance, chunk] : sorted) {
-    drawLayer(frameInfo, *chunk, RenderLayer::Translucent);
+    drawTranslucent(frameInfo, *chunk);
   }
+}
+
+void ChunkRenderSystem::scheduleSort(const std::shared_ptr<LveChunk> &chunkPtr, const TranslucentDraw &draw,
+                                     glm::vec3 camera, float distanceSquared) {
+  LveChunk &chunk = *chunkPtr;
+  // Only nearby chunks: far away, quads overlap too little on screen for order to matter.
+  constexpr float SORT_RADIUS = 3.f * CHUNK_SIZE_X;
+  constexpr float RESORT_DISTANCE = 1.f; // blocks the camera must move before re-sorting
+  if (!sortingEnabled || distanceSquared > SORT_RADIUS * SORT_RADIUS || chunk.sortPending)
+    return;
+
+  const glm::vec3 moved = camera - chunk.lastSortCamera;
+  const bool newGeometry = draw.geometry->generation != chunk.lastSortGeneration;
+  if (!newGeometry && glm::dot(moved, moved) < RESORT_DISTANCE * RESORT_DISTANCE)
+    return;
+
+  chunk.sortPending = true;
+  chunk.lastSortCamera = camera;
+  chunk.lastSortGeneration = draw.geometry->generation;
+  pool.enqueue([chunkPtr, camera] { chunkPtr->sortTranslucent(camera); });
+}
+
+void ChunkRenderSystem::drawTranslucent(FrameInfo &frameInfo, LveChunk &chunk) {
+  // Holding `draw` keeps the buffers alive while recording; the deletion queue covers
+  // the GPU side after that.
+  const TranslucentDraw draw = chunk.getTranslucent();
+  if (!draw.geometry)
+    return;
+
+  SimplePushConstantData push{};
+  push.modelMatrix = chunk.transform.mat4();
+  push.normalMatrix = chunk.transform.normalMatrix();
+  vkCmdPushConstants(frameInfo.commandBuffer, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                     0, sizeof(SimplePushConstantData), &push);
+
+  draw.geometry->vertices->bind(frameInfo.commandBuffer); // vertex buffer only
+  vkCmdBindIndexBuffer(frameInfo.commandBuffer, draw.indices->getBuffer(), 0, VK_INDEX_TYPE_UINT32);
+  vkCmdDrawIndexed(frameInfo.commandBuffer, draw.indexCount, 1, 0, 0, 0);
 }
 } // namespace lve
