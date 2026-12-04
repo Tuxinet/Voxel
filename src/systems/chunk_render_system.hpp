@@ -16,7 +16,9 @@
 namespace lve {
 class ChunkRenderSystem {
 public:
-  ChunkRenderSystem(LveDevice &device, VkRenderPass renderPass, VkDescriptorSetLayout globalSetLayout);
+  // textureSet (set 1) holds the block texture array; its layout is textureSetLayout.
+  ChunkRenderSystem(LveDevice &device, VkRenderPass renderPass, VkDescriptorSetLayout globalSetLayout,
+                    VkDescriptorSetLayout textureSetLayout, VkDescriptorSet textureSet);
   ~ChunkRenderSystem();
 
   ChunkRenderSystem(const ChunkRenderSystem &) = delete;
@@ -29,13 +31,16 @@ public:
   void stopMeshing();
 
 private:
-  void createPipelineLayout(VkDescriptorSetLayout globalSetLayout);
+  void createPipelineLayout(VkDescriptorSetLayout globalSetLayout, VkDescriptorSetLayout textureSetLayout);
   void createPipeline(VkRenderPass renderPass);
+  void bindDescriptorSets(FrameInfo &frameInfo);
+  void drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderLayer layer);
 
   LveDevice &lveDevice;
 
   std::unique_ptr<LvePipeline> lvePipeline;
   VkPipelineLayout pipelineLayout;
+  VkDescriptorSet textureSet;
 
   LveThreadPool pool;
 };

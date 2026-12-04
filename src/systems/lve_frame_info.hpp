@@ -24,6 +24,8 @@ struct GlobalUbo {
   glm::vec4 ambientColor{1.f, 1.f, 1.f, .3f}; // w is intensity
   PointLight pointLights[MAX_LIGHTS];
   int numLights;
+  float time; // seconds since start (texture animation)
+  // Keep in sync with the GlobalUbo block in every shader (std140: append scalars/vec4s at the end).
 };
 
 struct FrameInfo {

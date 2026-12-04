@@ -21,9 +21,10 @@ struct SimplePushConstantData {
   glm::mat4 normalMatrix{1.f};
 };
 
-ChunkRenderSystem::ChunkRenderSystem(LveDevice &device, VkRenderPass renderPass, VkDescriptorSetLayout globalSetLayout)
-    : lveDevice{device}, pool(6) {
-  createPipelineLayout(globalSetLayout);
+ChunkRenderSystem::ChunkRenderSystem(LveDevice &device, VkRenderPass renderPass, VkDescriptorSetLayout globalSetLayout,
+                                     VkDescriptorSetLayout textureSetLayout, VkDescriptorSet textureSet)
+    : lveDevice{device}, textureSet{textureSet}, pool(6) {
+  createPipelineLayout(globalSetLayout, textureSetLayout);
   createPipeline(renderPass);
 }
 
@@ -34,13 +35,15 @@ ChunkRenderSystem::~ChunkRenderSystem() {
 
 void ChunkRenderSystem::stopMeshing() { pool.shutdown(); }
 
-void ChunkRenderSystem::createPipelineLayout(VkDescriptorSetLayout globalSetLayout) {
+void ChunkRenderSystem::createPipelineLayout(VkDescriptorSetLayout globalSetLayout,
+                                             VkDescriptorSetLayout textureSetLayout) {
   VkPushConstantRange pushConstantRange{};
   pushConstantRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
   pushConstantRange.offset = 0;
   pushConstantRange.size = sizeof(SimplePushConstantData);
 
-  std::vector<VkDescriptorSetLayout> descriptorSetLayouts{globalSetLayout};
+  // set 0: global UBO, set 1: block textures
+  std::vector<VkDescriptorSetLayout> descriptorSetLayouts{globalSetLayout, textureSetLayout};
 
   VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
   pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -62,44 +65,50 @@ void ChunkRenderSystem::createPipeline(VkRenderPass renderPass) {
   pipelineConfig.renderPass = renderPass;
   pipelineConfig.pipelineLayout = pipelineLayout;
 
-  lvePipeline = std::make_unique<LvePipeline>(lveDevice, "shaders/simple_shader.vert.spv", "shaders/simple_shader.frag.spv",
-                                              pipelineConfig);
+  lvePipeline =
+      std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk.frag.spv", pipelineConfig);
+}
+
+void ChunkRenderSystem::bindDescriptorSets(FrameInfo &frameInfo) {
+  VkDescriptorSet sets[] = {frameInfo.globaleDescriptorSet, textureSet};
+  vkCmdBindDescriptorSets(frameInfo.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 2, sets, 0,
+                          nullptr);
+}
+
+void ChunkRenderSystem::drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderLayer layer) {
+  auto model = chunk.getModel(layer);
+  if (!model)
+    return; // not meshed yet, or no faces in this layer
+
+  SimplePushConstantData push{};
+  push.modelMatrix = chunk.transform.mat4();
+  push.normalMatrix = chunk.transform.normalMatrix();
+  vkCmdPushConstants(frameInfo.commandBuffer, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                     0, sizeof(SimplePushConstantData), &push);
+
+  model->bind(frameInfo.commandBuffer);
+  model->draw(frameInfo.commandBuffer);
 }
 
 void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo) {
   lvePipeline->bind(frameInfo.commandBuffer);
+  bindDescriptorSets(frameInfo);
 
-  vkCmdBindDescriptorSets(frameInfo.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1,
-                          &frameInfo.globaleDescriptorSet, 0, nullptr);
-
-  for (auto chunk : frameInfo.chunks) {
-
-    SimplePushConstantData push{};
-    push.modelMatrix = chunk->transform.mat4();
-    push.normalMatrix = chunk->transform.normalMatrix();
-
-    vkCmdPushConstants(frameInfo.commandBuffer, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof(SimplePushConstantData), &push);
-
+  for (auto &chunk : frameInfo.chunks) {
     // This should probably NOT be done here, but oh well...
     // TODO: Move mesh-generation to somewhere else (tm)
-    if (chunk->hasStartedThread) continue;
+    if (chunk->hasStartedThread)
+      continue;
 
     if (chunk->dirtyMesh) {
       chunk->hasStartedThread = true;
-      pool.enqueue([chunk]{
-        chunk->generateSolidMesh();
-      });
-
+      pool.enqueue([chunk] { chunk->generateMeshes(); });
       continue;
     }
 
-    auto model = chunk->getSolidModel();
-    if (!model)
-      continue; // chunk has no visible faces
-
-    model->bind(frameInfo.commandBuffer);
-    model->draw(frameInfo.commandBuffer);
+    drawLayer(frameInfo, *chunk, RenderLayer::Solid);
+    // TEMP: translucent blocks drawn opaque until the blended pipeline exists.
+    drawLayer(frameInfo, *chunk, RenderLayer::Translucent);
   }
 }
 } // namespace lve

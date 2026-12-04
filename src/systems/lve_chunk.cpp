@@ -3,7 +3,7 @@
 #include "systems/lve_block.hpp"
 
 // std
-#include <bits/stdc++.h>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -59,181 +59,105 @@ BlockInfo LveChunk::getBlock(int32_t x, int32_t y, int32_t z) {
     noiseValues[idx] = value;
   }
 
-  if (y > value) {
-    if (y < 100) {
-      return BlockInfo{BlockState::WATER, true};
-    }
-    else {
-      return BlockInfo{BlockState::AIR, true};
-    }
-  } else {
-    return BlockInfo{BlockState::STONE, false};
+  // y is now height above the bottom of the world.
+  constexpr int SEA_LEVEL = 100; // water fills air below this height
+  if (y > value)
+    return BlockInfo{y < SEA_LEVEL ? BlockState::WATER : BlockState::AIR};
+
+  const int depth = value - y; // 0 = surface block
+  if (value <= SEA_LEVEL + 1) {
+    if (depth < 3)
+      return BlockInfo{BlockState::SAND}; // beaches and seabed
+  } else if (depth == 0) {
+    return BlockInfo{BlockState::GRASS};
   }
+  if (depth < 4)
+    return BlockInfo{BlockState::DIRT};
+  return BlockInfo{BlockState::STONE};
 }
 
-void LveChunk::generateSolidMesh() {
+namespace {
+struct FaceInfo {
+  Face face;
+  int dx, dy, dz; // neighbor direction
+};
+constexpr std::array<FaceInfo, 6> FACES{{
+    {Face::Top, 0, -1, 0}, // -Y is up
+    {Face::Bottom, 0, 1, 0},
+    {Face::Left, -1, 0, 0},
+    {Face::Right, 1, 0, 0},
+    {Face::Nose, 0, 0, 1},
+    {Face::Tail, 0, 0, -1},
+}};
+
+const BlockTexture &textureForFace(const BlockProperties &props, Face face) {
+  if (face == Face::Top)
+    return props.top;
+  if (face == Face::Bottom)
+    return props.bottom;
+  return props.side;
+}
+
+void appendFace(std::vector<LveModel::Vertex> &out, const std::array<LveModel::Vertex, 6> &face, glm::vec3 offset,
+                const BlockTexture &texture, glm::vec4 tint) {
+  const glm::vec3 tex{static_cast<float>(texture.tile), static_cast<float>(texture.frames),
+                      static_cast<float>(texture.frameMs)};
+  for (auto vert : face) {
+    vert.position += offset;
+    vert.color = tint;
+    vert.tex = tex;
+    out.push_back(vert);
+  }
+}
+} // namespace
+
+void LveChunk::generateMeshes() {
   hasStartedThread = true;
 
-  std::vector<LveModel::Vertex> vertices;
-  std::vector<uint32_t> indices;
+  static const auto faceVertices = [] {
+    std::array<std::array<LveModel::Vertex, 6>, 6> result{};
+    for (size_t i = 0; i < FACES.size(); i++)
+      result[i] = Block::faceVertices(FACES[i].face);
+    return result;
+  }();
 
-  int global_x = m_pos_x * CHUNK_SIZE_X;
-  int global_z = m_pos_z * CHUNK_SIZE_Z;
+  std::array<std::vector<LveModel::Vertex>, RENDER_LAYER_COUNT> layerVertices{};
 
-  std::vector<LveModel::Vertex> blockVertices{};
+  const int global_x = m_pos_x * CHUNK_SIZE_X;
+  const int global_z = m_pos_z * CHUNK_SIZE_Z;
 
-  auto topFace{Block::topFace()};
-  auto bottomFace{Block::bottomFace()};
-  auto leftFace{Block::leftFace()};
-  auto rightFace{Block::rightFace()};
-  auto noseFace{Block::noseFace()};
-  auto tailFace{Block::tailFace()};
-  auto blockCounter = 0;
   for (auto x = global_x; x < global_x + CHUNK_SIZE_X; x++) {
     for (auto z = global_z; z < global_z + CHUNK_SIZE_Z; z++) {
       for (auto y = 0; y < CHUNK_SIZE_Y; y++) {
-        blockCounter++;
-        // Now we have to test all around the cube. Every face that has something touching it does not warrant face
-
-        auto blockInfo = getBlock(x, y, z);
-
-        if (blockInfo.state == BlockState::AIR)
+        const BlockState state = getBlock(x, y, z).state;
+        const BlockProperties &props = blockProperties(state);
+        if (props.layer == RenderLayer::None)
           continue;
 
-        blockVertices.clear();
-        if (getBlock(x, y - 1, z).state == BlockState::AIR)
-          blockVertices.insert(blockVertices.end(), topFace.begin(), topFace.end());
-        if (getBlock(x, y + 1, z).state == BlockState::AIR)
-          blockVertices.insert(blockVertices.end(), bottomFace.begin(), bottomFace.end());
-        if (getBlock(x, y, z - 1).state == BlockState::AIR)
-          blockVertices.insert(blockVertices.end(), tailFace.begin(), tailFace.end());
-        if (getBlock(x, y, z + 1).state == BlockState::AIR)
-          blockVertices.insert(blockVertices.end(), noseFace.begin(), noseFace.end());
-        if (getBlock(x + 1, y, z).state == BlockState::AIR)
-          blockVertices.insert(blockVertices.end(), rightFace.begin(), rightFace.end());
-        if (getBlock(x - 1, y, z).state == BlockState::AIR)
-          blockVertices.insert(blockVertices.end(), leftFace.begin(), leftFace.end());
+        // Slight per-block brightness variation; alpha comes from the block's tint.
+        const float jitter = 0.92f + 0.08f * blockNoise(x, y, z);
+        const glm::vec4 tint{glm::vec3(props.tint) * jitter, props.tint.a};
+        const glm::vec3 offset{x - global_x, y, z - global_z};
+        auto &vertices = layerVertices[static_cast<size_t>(props.layer)];
 
-        // We actually got a block that was not fully surrounded
-        if (blockVertices.size() > 0) {
-          auto local_x = x - global_x;
-          auto local_z = z - global_z;
-
-          glm::vec3 offset = {local_x, y, local_z};
-
-          for (auto vert : blockVertices) {
-            vert.position += offset;
-
-            // For debug purposes only
-            vert.color.x = static_cast<float>(local_x) / CHUNK_SIZE_X;
-            vert.color.z = static_cast<float>(local_z) / CHUNK_SIZE_Z;
-            vert.color.y = static_cast<float>(CHUNK_SIZE_Y - y) / CHUNK_SIZE_Y;
-
-            auto r = blockNoise(x, y, z);
-
-            if (blockInfo.state == BlockState::STONE) {
-              vert.color.x = 0.2f + r * 0.1f;
-              vert.color.y = 0.2f + r * 0.1f;
-              vert.color.z = 0.2f + r * 0.1f;
-            } else if (blockInfo.state == BlockState::WATER) {
-              vert.color.x = 0.f;
-              vert.color.y = 0.f;
-              vert.color.z = 0.3f + r * 0.1f;
-            }
-
-            vertices.push_back(vert);
-          }
+        for (size_t i = 0; i < FACES.size(); i++) {
+          const FaceInfo &f = FACES[i];
+          if (!shouldEmitFace(state, getBlock(x + f.dx, y + f.dy, z + f.dz).state))
+            continue;
+          appendFace(vertices, faceVertices[i], offset, textureForFace(props, f.face), tint);
         }
       }
     }
   }
 
-  // Publish the model before clearing the flags, so the main thread never sees a
-  // finished job without its mesh. A chunk with no visible faces gets no model.
-  setSolidModel(vertices.empty() ? nullptr : LveModel::createModelFromBuffers(this->lveDevice, vertices, indices));
-  dirtyMesh = false;
-  hasStartedThread = false;
-}
-
-// TODO: still a copy of generateSolidMesh() and overwrites the solid model. Not called yet.
-void LveChunk::generateTransparentMesh() {
-  hasStartedThread = true;
-
-  std::vector<LveModel::Vertex> vertices;
-  std::vector<uint32_t> indices;
-
-  int global_x = m_pos_x * CHUNK_SIZE_X;
-  int global_z = m_pos_z * CHUNK_SIZE_Z;
-
-  std::vector<LveModel::Vertex> blockVertices{};
-
-  auto topFace{Block::topFace()};
-  auto bottomFace{Block::bottomFace()};
-  auto leftFace{Block::leftFace()};
-  auto rightFace{Block::rightFace()};
-  auto noseFace{Block::noseFace()};
-  auto tailFace{Block::tailFace()};
-  auto blockCounter = 0;
-  for (auto x = global_x; x < global_x + CHUNK_SIZE_X; x++) {
-    for (auto z = global_z; z < global_z + CHUNK_SIZE_Z; z++) {
-      for (auto y = 0; y < CHUNK_SIZE_Y; y++) {
-        blockCounter++;
-        // Now we have to test all around the cube. Every face that has something touching it does not warrant face
-
-        auto blockInfo = getBlock(x, y, z);
-
-        if (blockInfo.state == BlockState::AIR)
-          continue;
-
-        blockVertices.clear();
-        if (getBlock(x, y - 1, z).state == BlockState::AIR)
-          blockVertices.insert(blockVertices.end(), topFace.begin(), topFace.end());
-        if (getBlock(x, y + 1, z).state == BlockState::AIR)
-          blockVertices.insert(blockVertices.end(), bottomFace.begin(), bottomFace.end());
-        if (getBlock(x, y, z - 1).state == BlockState::AIR)
-          blockVertices.insert(blockVertices.end(), tailFace.begin(), tailFace.end());
-        if (getBlock(x, y, z + 1).state == BlockState::AIR)
-          blockVertices.insert(blockVertices.end(), noseFace.begin(), noseFace.end());
-        if (getBlock(x + 1, y, z).state == BlockState::AIR)
-          blockVertices.insert(blockVertices.end(), rightFace.begin(), rightFace.end());
-        if (getBlock(x - 1, y, z).state == BlockState::AIR)
-          blockVertices.insert(blockVertices.end(), leftFace.begin(), leftFace.end());
-
-        // We actually got a block that was not fully surrounded
-        if (blockVertices.size() > 0) {
-          auto local_x = x - global_x;
-          auto local_z = z - global_z;
-
-          glm::vec3 offset = {local_x, y, local_z};
-
-          for (auto vert : blockVertices) {
-            vert.position += offset;
-
-            // For debug purposes only
-            vert.color.x = static_cast<float>(local_x) / CHUNK_SIZE_X;
-            vert.color.z = static_cast<float>(local_z) / CHUNK_SIZE_Z;
-            vert.color.y = static_cast<float>(CHUNK_SIZE_Y - y) / CHUNK_SIZE_Y;
-
-            auto r = blockNoise(x, y, z);
-
-            if (blockInfo.state == BlockState::STONE) {
-              vert.color.x = 0.2f + r * 0.1f;
-              vert.color.y = 0.2f + r * 0.1f;
-              vert.color.z = 0.2f + r * 0.1f;
-            } else if (blockInfo.state == BlockState::WATER) {
-              vert.color.x = 0.f;
-              vert.color.y = 0.f;
-              vert.color.z = 0.3f + r * 0.1f;
-            }
-
-            vertices.push_back(vert);
-          }
-        }
-      }
-    }
+  // Publish the models before clearing the flags, so the main thread never sees a
+  // finished job without its meshes. Empty layers get no model.
+  LayerModels models{};
+  for (size_t layer = 0; layer < RENDER_LAYER_COUNT; layer++) {
+    if (!layerVertices[layer].empty())
+      models[layer] = LveModel::createModelFromBuffers(lveDevice, layerVertices[layer], {});
   }
-
-  setSolidModel(vertices.empty() ? nullptr : LveModel::createModelFromBuffers(this->lveDevice, vertices, indices));
+  setModels(std::move(models));
   dirtyMesh = false;
   hasStartedThread = false;
 }

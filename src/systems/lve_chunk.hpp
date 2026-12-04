@@ -13,6 +13,7 @@
 #include <vector>
 #include <thread>
 #include <atomic>
+#include <array>
 #include <map>
 #include <mutex>
 
@@ -38,8 +39,10 @@ public:
   LveChunk &operator=(const LveChunk &) = delete;
 
   void addBlock(LveGameObject &block);
-  void generateSolidMesh();
-  void generateTransparentMesh();
+  using LayerModels = std::array<std::shared_ptr<LveModel>, RENDER_LAYER_COUNT>;
+
+  // Builds one mesh per render layer. Runs on meshing worker threads.
+  void generateMeshes();
   BlockInfo getBlock(int32_t x, int32_t y, int32_t z);
 
   static std::pair<uint32_t, uint32_t> getChunkPosition(float x, float z) {
@@ -61,10 +64,10 @@ public:
   const int32_t m_pos_z;
 
   // Mesh access is shared between the main thread (drawing) and meshing worker threads.
-  // May return nullptr (not meshed yet, or the chunk has no visible faces).
-  std::shared_ptr<LveModel> getSolidModel() {
+  // May return nullptr (not meshed yet, or no faces in that layer).
+  std::shared_ptr<LveModel> getModel(RenderLayer layer) {
     std::lock_guard<std::mutex> lock(m_modelMutex);
-    return m_solidModel;
+    return m_models[static_cast<size_t>(layer)];
   }
 
   // Set by the main thread before enqueueing a meshing job, cleared by the job when done.
@@ -88,16 +91,16 @@ private:
     //noise3D.SetNoiseType(FastNoiseLite::)
   };
 
-  void setSolidModel(std::shared_ptr<LveModel> model) {
+  void setModels(LayerModels models) {
     std::lock_guard<std::mutex> lock(m_modelMutex);
-    m_solidModel = std::move(model);
+    m_models = std::move(models);
   }
 
   id_t id;
   LveDevice &lveDevice;
 
   std::mutex m_modelMutex;
-  std::shared_ptr<LveModel> m_solidModel{};
+  LayerModels m_models{};
 
   FastNoiseLite noise2D{};
   FastNoiseLite noise3D{};

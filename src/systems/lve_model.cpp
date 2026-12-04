@@ -26,7 +26,7 @@ namespace std {
 template <> struct hash<lve::LveModel::Vertex> {
   size_t operator()(lve::LveModel::Vertex const &vertex) const {
     size_t seed = 0;
-    lve::hashCombine(seed, vertex.position, vertex.color, vertex.normal, vertex.uv);
+    lve::hashCombine(seed, vertex.position, vertex.color, vertex.normal, vertex.uv, vertex.tex);
     return seed;
   }
 };
@@ -143,9 +143,10 @@ std::vector<VkVertexInputAttributeDescription> LveModel::Vertex::getAttributeDes
   std::vector<VkVertexInputAttributeDescription> attributeDescriptions{};
 
   attributeDescriptions.push_back({0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)});
-  attributeDescriptions.push_back({1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, color)});
+  attributeDescriptions.push_back({1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vertex, color)});
   attributeDescriptions.push_back({2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)});
   attributeDescriptions.push_back({3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)});
+  attributeDescriptions.push_back({4, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, tex)});
 
   return attributeDescriptions;
 }
@@ -209,6 +210,7 @@ void LveModel::Builder::loadModel(const std::string &filepath) {
             attrib.colors[3 * index.vertex_index + 0],
             attrib.colors[3 * index.vertex_index + 1],
             attrib.colors[3 * index.vertex_index + 2],
+            1.f,
         };
       }
 

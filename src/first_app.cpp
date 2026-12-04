@@ -24,6 +24,8 @@
 // std
 #include <array>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
@@ -32,8 +34,9 @@ namespace lve {
 
 FirstApp::FirstApp() {
   globalPool = LveDescriptorPool::Builder(lveDevice)
-                   .setMaxSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT)
+                   .setMaxSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT + 1)
                    .addPoolSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, LveSwapChain::MAX_FRAMES_IN_FLIGHT)
+                   .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1)
                    .build();
   blockTextures = LveTextureArray::createFromSheet(lveDevice, "textures/blocks.png", tex::TILE_SIZE, tex::TILE_COUNT);
   loadChunks();
@@ -62,11 +65,19 @@ void FirstApp::run() {
     LveDescriptorWriter(*globalSetLayout, *globalPool).writeBuffer(0, &bufferInfo).build(globalDescriptorSets[i]);
   }
 
+  auto textureSetLayout = LveDescriptorSetLayout::Builder(lveDevice)
+                              .addBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
+                              .build();
+  VkDescriptorSet textureSet;
+  auto textureInfo = blockTextures->descriptorInfo();
+  LveDescriptorWriter(*textureSetLayout, *globalPool).writeImage(0, &textureInfo).build(textureSet);
+
   SimpleRenderSystem simpleRenderSystem(lveDevice, lveRenderer.getSwapChainRenderPass(),
                                         globalSetLayout->getDescriptorSetLayout());
 
   ChunkRenderSystem chunkRenderSystem(lveDevice, lveRenderer.getSwapChainRenderPass(),
-                                      globalSetLayout->getDescriptorSetLayout());
+                                      globalSetLayout->getDescriptorSetLayout(),
+                                      textureSetLayout->getDescriptorSetLayout(), textureSet);
 
   PointLightSystem pointLightSystem(lveDevice, lveRenderer.getSwapChainRenderPass(),
                                     globalSetLayout->getDescriptorSetLayout());
@@ -75,9 +86,21 @@ void FirstApp::run() {
   camera.setViewTarget(glm::vec3(-1.f, -2.f, 2.f), glm::vec3(0.f, 0.f, 2.5f));
 
   auto viewerObject = LveGameObject::createGameObject();
+  // Spawn ~25 blocks above sea level (-Y is up: local y 156 is sea level), looking slightly down.
+  viewerObject.transform.translation = {16.f, 130.f, 16.f};
+  viewerObject.transform.rotation = {-0.4f, 0.f, 0.f};
+  // Dev aid: VOXEL_CAMERA="x,y,z,pitch,yaw" overrides the spawn pose (handy for screenshots).
+  if (const char *pose = std::getenv("VOXEL_CAMERA")) {
+    auto &t = viewerObject.transform;
+    if (std::sscanf(pose, "%f,%f,%f,%f,%f", &t.translation.x, &t.translation.y, &t.translation.z, &t.rotation.x,
+                    &t.rotation.y) != 5) {
+      std::cerr << "VOXEL_CAMERA must be \"x,y,z,pitch,yaw\"; ignoring" << std::endl;
+    }
+  }
   KeyboardMovementController cameraController{};
 
   auto currentTime = std::chrono::high_resolution_clock::now();
+  const auto startTime = currentTime;
 
   while (!lveWindow.shouldClose()) {
     glfwPollEvents();
@@ -110,6 +133,7 @@ void FirstApp::run() {
       ubo.projection = camera.getProjection();
       ubo.view = camera.getView();
       ubo.inverseView = camera.getInverseView();
+      ubo.time = std::chrono::duration<float>(newTime - startTime).count();
       pointLightSystem.update(frameInfo, ubo);
       uboBuffers[frameIndex]->writeToBuffer(&ubo);
       uboBuffers[frameIndex]->flush();
@@ -153,7 +177,7 @@ void FirstApp::loadChunks() {
 
   std::cout << "Generating chunk meshes..." << std::endl;
   for (auto chunk : chunks) {
-    chunk->generateSolidMesh();
+    chunk->generateMeshes();
   }
 
   auto chunkEndTime = std::chrono::high_resolution_clock::now();

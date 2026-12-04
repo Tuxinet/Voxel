@@ -1,9 +1,10 @@
 #version 450
 
 layout(location = 0) in vec3 position;
-layout(location = 1) in vec3 color;
+layout(location = 1) in vec4 color;
 layout(location = 2) in vec3 normal;
 layout(location = 3) in vec2 uv;
+layout(location = 4) in vec3 tex; // unused here; declared so the shared vertex layout is fully consumed
 
 layout(location = 0) out vec3 fragColor;
 layout(location = 1) out vec3 fragPosWorld;
@@ -23,6 +24,7 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
   vec4 ambientLightColor;
   PointLight pointLights[10];
   int numLights;
+  float time;
 }
 ubo;
 
@@ -41,5 +43,5 @@ void main() {
 
   fragNormalWorld = normalize(mat3(push.normalMatrix) * normal);
   fragPosWorld = positionWorld.xyz;
-  fragColor = color;
+  fragColor = color.rgb;
 }
