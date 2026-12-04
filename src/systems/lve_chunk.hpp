@@ -12,7 +12,9 @@
 #include <unordered_map>
 #include <vector>
 #include <thread>
+#include <atomic>
 #include <map>
+#include <mutex>
 
 #define CHUNK_SIZE_X 32
 #define CHUNK_SIZE_Z 32
@@ -25,10 +27,15 @@ public:
   using id_t = unsigned int;
   using Map = std::unordered_map<id_t, LveChunk>;
 
-  static LveChunk createChunk(int32_t chunk_x, int32_t chunk_z, LveDevice &device) {
+  // Chunks hold atomics and a mutex, so they are neither copyable nor movable and are
+  // always shared (render system + meshing jobs keep them alive).
+  static std::shared_ptr<LveChunk> createChunk(int32_t chunk_x, int32_t chunk_z, LveDevice &device) {
     static id_t currentId = 0;
-    return LveChunk{chunk_x, chunk_z, currentId++, device};
+    return std::shared_ptr<LveChunk>(new LveChunk{chunk_x, chunk_z, currentId++, device});
   }
+
+  LveChunk(const LveChunk &) = delete;
+  LveChunk &operator=(const LveChunk &) = delete;
 
   void addBlock(LveGameObject &block);
   void generateSolidMesh();
@@ -50,18 +57,24 @@ public:
 
   LveGameObject::Map blocks;
   TransformComponent transform{};
-  std::shared_ptr<LveModel> solidModel{};
-  std::shared_ptr<LveModel> transparentModel{};
   const int32_t m_pos_x;
   const int32_t m_pos_z;
 
-  bool hasStartedThread = false;
+  // Mesh access is shared between the main thread (drawing) and meshing worker threads.
+  // May return nullptr (not meshed yet, or the chunk has no visible faces).
+  std::shared_ptr<LveModel> getSolidModel() {
+    std::lock_guard<std::mutex> lock(m_modelMutex);
+    return m_solidModel;
+  }
 
-  bool dirtyMesh{true};
+  // Set by the main thread before enqueueing a meshing job, cleared by the job when done.
+  std::atomic<bool> hasStartedThread{false};
+  // Cleared by the meshing job *after* the new model is published.
+  std::atomic<bool> dirtyMesh{true};
 
 private:
   LveChunk(int32_t chunk_x, int32_t chunk_z, id_t objId, LveDevice &device)
-      : id{objId}, lveDevice(device), m_pos_x{chunk_x}, m_pos_z{chunk_z} {
+      : m_pos_x{chunk_x}, m_pos_z{chunk_z}, id{objId}, lveDevice(device) {
     transform.translation.x = chunk_x * CHUNK_SIZE_X;
     transform.translation.z = chunk_z * CHUNK_SIZE_Z;
 
@@ -75,8 +88,16 @@ private:
     //noise3D.SetNoiseType(FastNoiseLite::)
   };
 
+  void setSolidModel(std::shared_ptr<LveModel> model) {
+    std::lock_guard<std::mutex> lock(m_modelMutex);
+    m_solidModel = std::move(model);
+  }
+
   id_t id;
   LveDevice &lveDevice;
+
+  std::mutex m_modelMutex;
+  std::shared_ptr<LveModel> m_solidModel{};
 
   FastNoiseLite noise2D{};
   FastNoiseLite noise3D{};

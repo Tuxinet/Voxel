@@ -27,7 +27,12 @@ ChunkRenderSystem::ChunkRenderSystem(LveDevice &device, VkRenderPass renderPass,
   createPipeline(renderPass);
 }
 
-ChunkRenderSystem::~ChunkRenderSystem() { vkDestroyPipelineLayout(lveDevice.device(), pipelineLayout, nullptr); }
+ChunkRenderSystem::~ChunkRenderSystem() {
+  stopMeshing();
+  vkDestroyPipelineLayout(lveDevice.device(), pipelineLayout, nullptr);
+}
+
+void ChunkRenderSystem::stopMeshing() { pool.shutdown(); }
 
 void ChunkRenderSystem::createPipelineLayout(VkDescriptorSetLayout globalSetLayout) {
   VkPushConstantRange pushConstantRange{};
@@ -89,8 +94,12 @@ void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo) {
       continue;
     }
 
-    chunk->solidModel->bind(frameInfo.commandBuffer);
-    chunk->solidModel->draw(frameInfo.commandBuffer);
+    auto model = chunk->getSolidModel();
+    if (!model)
+      continue; // chunk has no visible faces
+
+    model->bind(frameInfo.commandBuffer);
+    model->draw(frameInfo.commandBuffer);
   }
 }
 } // namespace lve

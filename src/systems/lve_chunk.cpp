@@ -11,6 +11,20 @@
 #include <vector>
 
 namespace lve {
+
+namespace {
+// Deterministic per-block value in [0, 1] used for color variation. Unlike std::rand()
+// it is safe to call from meshing threads and gives the same result on every remesh.
+float blockNoise(int32_t x, int32_t y, int32_t z) {
+  uint32_t h = static_cast<uint32_t>(x) * 73856093u ^ static_cast<uint32_t>(y) * 19349663u ^
+               static_cast<uint32_t>(z) * 83492791u;
+  h ^= h >> 13;
+  h *= 0x5bd1e995u;
+  h ^= h >> 15;
+  return static_cast<float>(h & 0xFFFFu) / 65535.f;
+}
+} // namespace
+
 void LveChunk::addBlock(LveGameObject &block) {
   blocks.emplace(block.getId(), std::move(block));
   dirtyMesh = true;
@@ -22,8 +36,8 @@ BlockInfo LveChunk::getBlock(int32_t x, int32_t y, int32_t z) {
   int chunk_z = static_cast<int>(std::floor(static_cast<double>(z) / CHUNK_SIZE_Z));
   y = CHUNK_SIZE_Y - y;
 
-  //if (chunk_x != m_pos_x || chunk_z != m_pos_z || y < 0 || y >= CHUNK_SIZE_Y)
-  //  return BlockState::AIR;
+//  if (chunk_x != m_pos_x || chunk_z != m_pos_z || y < 0 || y >= CHUNK_SIZE_Y)
+//    return BlockInfo{BlockState::AIR, true};
 
   auto idx = std::make_pair(x, z);
   auto value = 0;
@@ -115,7 +129,7 @@ void LveChunk::generateSolidMesh() {
             vert.color.z = static_cast<float>(local_z) / CHUNK_SIZE_Z;
             vert.color.y = static_cast<float>(CHUNK_SIZE_Y - y) / CHUNK_SIZE_Y;
 
-            auto r = (float)(std::rand()) / (float)(RAND_MAX);
+            auto r = blockNoise(x, y, z);
 
             if (blockInfo.state == BlockState::STONE) {
               vert.color.x = 0.2f + r * 0.1f;
@@ -134,12 +148,14 @@ void LveChunk::generateSolidMesh() {
     }
   }
 
-  // Generate the model
-  solidModel = LveModel::createModelFromBuffers(this->lveDevice, vertices, indices);
-  this->dirtyMesh = false;
+  // Publish the model before clearing the flags, so the main thread never sees a
+  // finished job without its mesh. A chunk with no visible faces gets no model.
+  setSolidModel(vertices.empty() ? nullptr : LveModel::createModelFromBuffers(this->lveDevice, vertices, indices));
+  dirtyMesh = false;
   hasStartedThread = false;
 }
 
+// TODO: still a copy of generateSolidMesh() and overwrites the solid model. Not called yet.
 void LveChunk::generateTransparentMesh() {
   hasStartedThread = true;
 
@@ -198,7 +214,7 @@ void LveChunk::generateTransparentMesh() {
             vert.color.z = static_cast<float>(local_z) / CHUNK_SIZE_Z;
             vert.color.y = static_cast<float>(CHUNK_SIZE_Y - y) / CHUNK_SIZE_Y;
 
-            auto r = (float)(std::rand()) / (float)(RAND_MAX);
+            auto r = blockNoise(x, y, z);
 
             if (blockInfo.state == BlockState::STONE) {
               vert.color.x = 0.2f + r * 0.1f;
@@ -217,9 +233,8 @@ void LveChunk::generateTransparentMesh() {
     }
   }
 
-  // Generate the model
-  solidModel = LveModel::createModelFromBuffers(this->lveDevice, vertices, indices);
-  this->dirtyMesh = false;
+  setSolidModel(vertices.empty() ? nullptr : LveModel::createModelFromBuffers(this->lveDevice, vertices, indices));
+  dirtyMesh = false;
   hasStartedThread = false;
 }
 } // namespace lve

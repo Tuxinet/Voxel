@@ -128,6 +128,8 @@ void FirstApp::run() {
     }
   }
 
+  // Meshing workers submit uploads to the graphics queue; stop them before waiting idle.
+  chunkRenderSystem.stopMeshing();
   vkDeviceWaitIdle(lveDevice.device());
 }
 

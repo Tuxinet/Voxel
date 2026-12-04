@@ -21,7 +21,7 @@ BlockInfo LveWorld::getBlock(int32_t x, int32_t y, int32_t z) {
 void LveWorld::initializeChunk(int32_t x, int32_t z) {
   auto idx = std::make_pair(x, z);
 
-  m_world[idx] = std::make_shared<LveChunk>(LveChunk::createChunk(x, z, lveDevice));
+  m_world[idx] = LveChunk::createChunk(x, z, lveDevice);
 }
 
 // gets all chunks in the span {position-radius, position+radius}

@@ -24,6 +24,10 @@ public:
 
   void renderChunks(FrameInfo &frameInfo);
 
+  // Drops queued meshing jobs and waits for running ones. Call before vkDeviceWaitIdle at
+  // shutdown, since workers submit to the graphics queue. Safe to call more than once.
+  void stopMeshing();
+
 private:
   void createPipelineLayout(VkDescriptorSetLayout globalSetLayout);
   void createPipeline(VkRenderPass renderPass);
