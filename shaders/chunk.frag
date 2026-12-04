@@ -32,8 +32,21 @@ ubo;
 
 layout(set = 1, binding = 0) uniform sampler2DArray blockTextures;
 
+// Specialization constant: true for the Cutout pipeline (alpha test instead of blending).
+layout(constant_id = 0) const bool ALPHA_TEST = false;
+
 void main() {
   vec4 base = texture(blockTextures, vec3(fragUv, fragLayer)) * fragColor;
+
+  if (ALPHA_TEST) {
+    // Mip averaging shrinks alpha, so cutouts would thin out with distance; boost alpha per
+    // mip level to keep coverage (Ben Golus' trick).
+    float lod = textureQueryLod(blockTextures, fragUv).x;
+    base.a *= 1.0 + max(lod, 0.0) * 0.25;
+    if (base.a < 0.5)
+      discard;
+    base.a = 1.0;
+  }
 
   vec3 surfaceNormal = normalize(fragNormalWorld);
   vec3 light = ubo.ambientLightColor.xyz * ubo.ambientLightColor.w;

@@ -69,6 +69,18 @@ void ChunkRenderSystem::createPipelines(VkRenderPass renderPass) {
   solidPipeline =
       std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk.frag.spv", solidConfig);
 
+  // Cutout: same as solid, but the fragment shader alpha-tests (specialization constant 0).
+  static const VkBool32 alphaTest = VK_TRUE;
+  static const VkSpecializationMapEntry alphaTestEntry{0, 0, sizeof(VkBool32)};
+  static const VkSpecializationInfo alphaTestInfo{1, &alphaTestEntry, sizeof(VkBool32), &alphaTest};
+  PipelineConfigInfo cutoutConfig{};
+  LvePipeline::defaultPipelineConfigInfo(cutoutConfig);
+  cutoutConfig.renderPass = renderPass;
+  cutoutConfig.pipelineLayout = pipelineLayout;
+  cutoutConfig.fragmentSpecialization = &alphaTestInfo;
+  cutoutPipeline =
+      std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk.frag.spv", cutoutConfig);
+
   // Translucent: blend over what's already drawn; depth-test against opaque geometry but
   // don't write depth, so translucent surfaces never hide each other or what's behind them.
   PipelineConfigInfo translucentConfig{};
@@ -118,6 +130,10 @@ void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo) {
     // Draws the current models (old ones while a remesh is running; none before the first).
     drawLayer(frameInfo, *chunk, RenderLayer::Solid);
   }
+
+  cutoutPipeline->bind(frameInfo.commandBuffer);
+  for (auto &chunk : frameInfo.chunks)
+    drawLayer(frameInfo, *chunk, RenderLayer::Cutout);
 }
 
 void ChunkRenderSystem::renderTranslucent(FrameInfo &frameInfo) {

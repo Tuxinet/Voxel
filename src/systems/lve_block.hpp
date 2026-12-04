@@ -10,13 +10,13 @@
 namespace lve {
 
 // Block types. The order must match the table in blockProperties().
-enum BlockState : uint8_t { AIR, WATER, STONE, DIRT, GRASS, SAND, ICE, BLOCK_STATE_COUNT };
+enum BlockState : uint8_t { AIR, WATER, STONE, DIRT, GRASS, SAND, ICE, GLASS, LEAVES, BLOCK_STATE_COUNT };
 
 // How a block's faces are rendered. Each layer gets its own mesh per chunk and its own
 // pipeline, drawn in this order:
 //   Solid       - opaque, no blending
-//   Cutout      - fully opaque or fully clear per pixel (alpha-test), e.g. leaves, glass panes.
-//                 Not rendered yet: add the pipeline when the first cutout block arrives.
+//   Cutout      - fully opaque or fully clear per pixel (alpha-test, no blending/sorting,
+//                 writes depth), e.g. leaves, glass
 //   Translucent - alpha-blended, drawn last, back to front, without depth writes, e.g. water
 enum class RenderLayer : uint8_t { None, Solid, Cutout, Translucent };
 constexpr size_t RENDER_LAYER_COUNT = 4;
@@ -53,6 +53,8 @@ inline const BlockProperties &blockProperties(BlockState state) {
       /* GRASS */ {RenderLayer::Solid, {tex::GRASS_TOP}, {tex::GRASS_SIDE}, {tex::DIRT}},
       /* SAND  */ {RenderLayer::Solid, {tex::SAND}, {tex::SAND}, {tex::SAND}},
       /* ICE   */ {RenderLayer::Translucent, {tex::ICE}, {tex::ICE}, {tex::ICE}, {0.9f, 0.95f, 1.f, 0.5f}},
+      /* GLASS */ {RenderLayer::Cutout, {tex::GLASS}, {tex::GLASS}, {tex::GLASS}},
+      /* LEAVES*/ {RenderLayer::Cutout, {tex::LEAVES}, {tex::LEAVES}, {tex::LEAVES}},
   }};
   return table[state];
 }

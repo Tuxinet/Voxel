@@ -25,7 +25,7 @@ public:
   ChunkRenderSystem(const ChunkRenderSystem &) = delete;
   ChunkRenderSystem &operator=(const ChunkRenderSystem &) = delete;
 
-  // Opaque layer. Also kicks off meshing jobs for dirty chunks.
+  // Opaque layers (Solid, then Cutout). Also kicks off meshing jobs for dirty chunks.
   void renderChunks(FrameInfo &frameInfo);
   // Translucent layer (water). Call after all opaque geometry: blended, no depth writes,
   // chunks drawn back to front.
@@ -47,6 +47,7 @@ private:
   LveDevice &lveDevice;
 
   std::unique_ptr<LvePipeline> solidPipeline;
+  std::unique_ptr<LvePipeline> cutoutPipeline;
   std::unique_ptr<LvePipeline> translucentPipeline;
   VkPipelineLayout pipelineLayout;
   VkDescriptorSet textureSet;

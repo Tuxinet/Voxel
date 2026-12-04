@@ -56,24 +56,34 @@ BlockState LveChunk::blockFromHeight(int y, int height) {
 }
 
 namespace {
-// Dev aid: VOXEL_SORT_TEST=1 floats a 3D checkerboard of separate ice and water cubes near
-// spawn (x 8..23, z 40..55, local y 126..141), so many translucent faces overlap at
-// different depths. Used to check back-to-front sorting.
-bool sortTestBlock(int32_t x, int32_t y, int32_t z, BlockState &out) {
-  static const bool enabled = std::getenv("VOXEL_SORT_TEST") != nullptr;
-  if (!enabled || x < 8 || x >= 24 || z < 40 || z >= 56 || y < 126 || y >= 142)
+// Dev aid: VOXEL_TEST_STRUCTURES=1 floats test structures near spawn (local y 126..141):
+// - x 8..23, z 40..55: 3D checkerboard of separate ice and water cubes (translucent sorting)
+// - x 26..33, z 40: a glass wall; x 28..31, z 44..47: a block of leaves (cutout)
+bool testStructureBlock(int32_t x, int32_t y, int32_t z, BlockState &out) {
+  static const bool enabled = std::getenv("VOXEL_TEST_STRUCTURES") != nullptr;
+  if (!enabled || y < 126 || y >= 142)
     return false;
-  if (x % 2 != 0 || y % 2 != 0 || z % 2 != 0) {
-    out = BlockState::AIR; // gaps between cubes
-  } else {
-    out = ((x + y + z) / 2) % 2 == 0 ? BlockState::ICE : BlockState::WATER;
+  if (x >= 8 && x < 24 && z >= 40 && z < 56) {
+    if (x % 2 != 0 || y % 2 != 0 || z % 2 != 0)
+      out = BlockState::AIR; // gaps between cubes
+    else
+      out = ((x + y + z) / 2) % 2 == 0 ? BlockState::ICE : BlockState::WATER;
+    return true;
   }
-  return true;
+  if (x >= 26 && x < 34 && z == 40 && y >= 130) {
+    out = BlockState::GLASS;
+    return true;
+  }
+  if (x >= 28 && x < 32 && z >= 44 && z < 48 && y >= 134) {
+    out = BlockState::LEAVES;
+    return true;
+  }
+  return false;
 }
 } // namespace
 
 BlockInfo LveChunk::getBlock(int32_t x, int32_t y, int32_t z) {
-  if (BlockState test; sortTestBlock(x, y, z, test))
+  if (BlockState test; testStructureBlock(x, y, z, test))
     return BlockInfo{test};
 
   // Neighbor lookups outside this chunk just evaluate the global terrain function, so
@@ -91,7 +101,7 @@ BlockInfo LveChunk::getBlock(int32_t x, int32_t y, int32_t z) {
 }
 
 BlockState LveChunk::sampleBlock(int32_t x, int32_t y, int32_t z) const {
-  if (BlockState test; sortTestBlock(x, y, z, test))
+  if (BlockState test; testStructureBlock(x, y, z, test))
     return test;
   return blockFromHeight(CHUNK_SIZE_Y - y, heightAt(x, z));
 }

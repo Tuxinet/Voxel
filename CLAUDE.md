@@ -122,10 +122,13 @@ Minecraft-style. Each block type has a row in `blockProperties()` (`lve_block.hp
 render layer, top/side/bottom tile, RGBA tint, `surfaceDrop`. Adding a block = enum value +
 table row (same order).
 
-- **Render layers**: Solid (opaque), Cutout (alpha-test; declared, no pipeline yet, so add it
-  with the first leaves/glass block), Translucent (blended). One mesh per layer per chunk, one
+- **Render layers**: Solid (opaque), Cutout (alpha-test: `chunk.frag` with specialization
+  constant `ALPHA_TEST`, alpha boosted per mip level so cutouts don't thin out at distance;
+  GLASS, LEAVES), Translucent (blended). One mesh per layer per chunk, one
   pipeline per layer. Translucent pipeline: alpha blending, depth test on, **depth write off**,
   drawn after all opaque geometry, chunks sorted far to near.
+- Pipelines can take fragment specialization constants via
+  `PipelineConfigInfo::fragmentSpecialization`.
 - **Culling** (`shouldEmitFace`): faces next to air are drawn; next to Solid are hidden; next to a
   see-through block are drawn unless both blocks are the same type (no water-water faces).
 - **Textures**: `textures/blocks.png` is a grid of 128px tiles sliced into a GPU texture
@@ -159,8 +162,9 @@ near via a sorted index buffer:
   never drawn unsorted (that used to flicker on every remesh).
   The job swaps in a new index buffer (old one → deletion queue) unless the chunk was remeshed
   meanwhile (geometry pointer changed → result dropped).
-- Dev aids: `VOXEL_SORT_TEST=1` floats a 3D checkerboard of ice/water cubes near spawn
-  (pose `16,124,28,-0.46,0` looks at it); `VOXEL_NO_SORT=1` disables quad sorting to compare.
+- Dev aids: `VOXEL_TEST_STRUCTURES=1` floats a 3D checkerboard of ice/water cubes near spawn
+  (pose `16,124,28,-0.46,0` looks at it) plus a glass wall and a leaf block (pose
+  `30,128,30,-0.3,0`); `VOXEL_NO_SORT=1` disables quad sorting to compare.
 - Good test poses for water: shore `-10,146,0,-0.35,1.5708`, underwater `90,165,0,0,1.5708`
   (the coast runs along x ≈ 0 near z = 0; the sea deepens towards +x).
 

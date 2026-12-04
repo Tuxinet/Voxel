@@ -25,6 +25,8 @@ namespace lve {
         VkPipelineLayout pipelineLayout = nullptr;
         VkRenderPass renderPass = nullptr;
         uint32_t subpass = 0;
+        // Optional specialization constants for the fragment shader (caller owns the storage).
+        const VkSpecializationInfo *fragmentSpecialization = nullptr;
     };
 
     class LvePipeline {
