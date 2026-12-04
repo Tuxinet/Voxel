@@ -1,6 +1,6 @@
 #include "first_app.hpp"
 #include "systems/chunk_render_system.hpp"
-#include "systems/keyboard_movement_controller.hpp"
+#include "systems/player_controller.hpp"
 #include "systems/lve_buffer.hpp"
 #include "systems/lve_camera.hpp"
 #include "systems/lve_descriptors.hpp"
@@ -31,6 +31,7 @@
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
+#include <string>
 
 namespace lve {
 
@@ -136,18 +137,21 @@ void FirstApp::run() {
   camera.setViewTarget(glm::vec3(-1.f, -2.f, 2.f), glm::vec3(0.f, 0.f, 2.5f));
 
   auto viewerObject = LveGameObject::createGameObject();
-  // Spawn ~25 blocks above sea level (-Y is up: local y 156 is sea level), looking slightly down.
-  viewerObject.transform.translation = {16.f, 130.f, 16.f};
-  viewerObject.transform.rotation = {-0.4f, 0.f, 0.f};
-  // Dev aid: VOXEL_CAMERA="x,y,z,pitch,yaw" overrides the spawn pose (handy for screenshots).
+  PlayerController player{lveWindow, world};
+  // Spawn standing on the shore west of the sea at (-20, 0), facing the water (+x).
+  player.spawnOnSurface(-20, 0);
+  player.setRotation({-0.2f, glm::half_pi<float>(), 0.f});
+  // Dev aid: VOXEL_CAMERA="x,y,z,pitch,yaw" sets the eye pose and starts in creative mode so
+  // the pose holds still (handy for screenshots).
   if (const char *pose = std::getenv("VOXEL_CAMERA")) {
-    auto &t = viewerObject.transform;
-    if (std::sscanf(pose, "%f,%f,%f,%f,%f", &t.translation.x, &t.translation.y, &t.translation.z, &t.rotation.x,
-                    &t.rotation.y) != 5) {
+    glm::vec3 eye{0.f}, rotation{0.f};
+    if (std::sscanf(pose, "%f,%f,%f,%f,%f", &eye.x, &eye.y, &eye.z, &rotation.x, &rotation.y) == 5) {
+      player.setPose(eye, rotation);
+      player.setMode(PlayerController::Mode::Creative);
+    } else {
       std::cerr << "VOXEL_CAMERA must be \"x,y,z,pitch,yaw\"; ignoring" << std::endl;
     }
   }
-  KeyboardMovementController cameraController{};
 
   auto currentTime = std::chrono::high_resolution_clock::now();
   const auto startTime = currentTime;
@@ -158,6 +162,24 @@ void FirstApp::run() {
   const char *autoFlyEnv = std::getenv("VOXEL_AUTOFLY");
   const bool autoFly =
       autoFlyEnv && std::sscanf(autoFlyEnv, "%f,%f", &autoFlyVelocity.x, &autoFlyVelocity.y) == 2;
+  if (autoFly)
+    player.setMode(PlayerController::Mode::Creative);
+  // Dev aids for testing the player without a keyboard:
+  //   VOXEL_MODE=survival|creative  overrides the starting mode
+  //   VOXEL_AUTOWALK="vx,vz,jump"   survival input: constant wish velocity, jump held if 1
+  //   VOXEL_PLAYER_LOG=1            logs position/velocity/ground state twice a second
+  if (const char *modeEnv = std::getenv("VOXEL_MODE")) {
+    player.setMode(std::string(modeEnv) == "creative" ? PlayerController::Mode::Creative
+                                                       : PlayerController::Mode::Survival);
+  }
+  if (const char *walkEnv = std::getenv("VOXEL_AUTOWALK")) {
+    glm::vec2 wish{0.f};
+    int jump = 0;
+    if (std::sscanf(walkEnv, "%f,%f,%d", &wish.x, &wish.y, &jump) >= 2)
+      player.setScriptedInput(wish, jump != 0);
+  }
+  const bool logPlayer = std::getenv("VOXEL_PLAYER_LOG") != nullptr;
+  float logTimer = 0.f;
   uint64_t frameCounter = 0;
 
   while (!lveWindow.shouldClose()) {
@@ -167,9 +189,14 @@ void FirstApp::run() {
     float frameTime = std::chrono::duration<float, std::chrono::seconds::period>(newTime - currentTime).count();
     currentTime = newTime;
 
-    cameraController.moveInPlaneXZ(lveWindow.getGLFWwindow(), frameTime, viewerObject);
+    if (autoFly)
+      player.translate(glm::vec3{autoFlyVelocity.x, 0.f, autoFlyVelocity.y} * frameTime);
+    player.update(frameTime, viewerObject);
+    if (logPlayer && (logTimer += frameTime) >= 0.5f) {
+      logTimer = 0.f;
+      player.printState(std::cout);
+    }
     if (autoFly) {
-      viewerObject.transform.translation += glm::vec3{autoFlyVelocity.x, 0.f, autoFlyVelocity.y} * frameTime;
       if (frameCounter % 300 == 0)
         std::cout << "autofly: at " << viewerObject.transform.translation.x << ","
                   << viewerObject.transform.translation.z << ", " << world.loadedChunkCount() << " chunks loaded, "

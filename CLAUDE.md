@@ -34,8 +34,13 @@ cd build && ./LveEngine          # MUST run from build/ (see below)
   race checking here.
 - No tests exist. Verify changes by building and running.
 
-Controls: WASD move, E/Q up/down, arrow keys look (`keyboard_movement_controller.hpp`).
-`VOXEL_CAMERA="x,y,z,pitch,yaw"` overrides the spawn pose. `VOXEL_AUTOFLY="vx,vz"` moves the
+Controls (`player_controller.hpp`): WASD move, mouse look after **left-click** into the window
+(Esc releases; the mouse is deliberately not grabbed at startup), arrow keys also look,
+Space jump / swim up, Left Ctrl sprint, **C toggles creative** (fast free flight, no collision,
+E/Q up/down, via the original `KeyboardMovementController`). Survival is the default and spawns
+standing on the shore at (−20, 0).
+`VOXEL_CAMERA="x,y,z,pitch,yaw"` overrides the spawn (eye) pose and starts in creative so it
+holds still. `VOXEL_AUTOFLY="vx,vz"` moves the
 camera at a constant speed (blocks/s) and logs loaded-chunk/retired-model counts (streaming
 test: steady at ~1023 chunks, ~365 MB RSS). Useful for reproducible
 screenshots (Hyprland: `hyprctl clients -j` for the window geometry, then `grim -g`). The
@@ -115,6 +120,22 @@ validation report `vkDestroyBuffer ... in use` within seconds under that stress 
 - Chunk world origin = `(cx * CHUNK_SIZE_X, 0, cz * CHUNK_SIZE_Z)` via the chunk transform;
   mesh vertices are chunk-local.
 - Use floor division for world→chunk (`LveChunk::getChunkPositionX/Z`), not `/`.
+
+## Player
+
+`PlayerController` (`src/systems/player_controller.*`): Minecraft-like numbers (walk 4.3,
+sprint 5.6 blocks/s, gravity 32, jump ~1.25 blocks). Hitbox 0.6 × 1.8 × 0.6, eyes at 1.62;
+`feet` is the hitbox's bottom centre (−Y up, so the box spans `[feet.y − 1.8, feet.y]`).
+- Physics runs in fixed 1/240 s steps (frame time capped at 0.1 s), resolving x, z, then y
+  separately and snapping against the blocking face with a 0.001 `SKIN`; `onGround` comes
+  from a probe just below the feet (a resting player never actually touches the floor).
+- Solid for collision: any block with a render layer that isn't a fluid (`absorption > 0`).
+- Water: body centre in water → weak gravity + drag; feet in water + Space → swim up, or a
+  full jump when pushing against a ledge (otherwise you bob at the surface forever).
+- Collision queries go through `LveWorld::getBlock` (pure noise sampling, main thread).
+- Testing without a keyboard: `VOXEL_MODE=survival|creative`, `VOXEL_AUTOWALK="vx,vz,jump"`
+  (constant survival input), `VOXEL_PLAYER_LOG=1` (position/velocity/ground twice a second).
+  Expected rest heights for a column are `256 − height − 0.5 − 0.001` (see Terrain).
 
 ## Blocks, render layers, textures
 
