@@ -105,6 +105,7 @@ void PlayerController::handleToggles(GLFWwindow *glfwWindow) {
   const bool focused = glfwGetWindowAttrib(glfwWindow, GLFW_FOCUSED) == GLFW_TRUE;
   if (!cursorCaptured && !uiBlocksMouse && focused &&
       glfwGetMouseButton(glfwWindow, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
+    glfwSetCursor(glfwWindow, nullptr); // drop ImGui's cursor shape (Wayland keeps showing it)
     glfwSetInputMode(glfwWindow, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
     if (glfwRawMouseMotionSupported())
       glfwSetInputMode(glfwWindow, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
