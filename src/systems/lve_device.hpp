@@ -51,6 +51,8 @@ class LveDevice {
   // Sub-allocates buffers from large memory blocks (thread-safe). Use it instead of
   // vkAllocateMemory per buffer: those calls are slow and stalled frames while streaming.
   VmaAllocator allocator() { return allocator_; }
+  // Acceleration structures + ray queries are enabled (the RT render paths can be used).
+  bool rayTracingSupported() const { return rayTracingSupported_; }
   VkPhysicalDevice getPhysicalDevice() { return physicalDevice; }
 
   SwapChainSupportDetails getSwapChainSupport() { return querySwapChainSupport(physicalDevice); }
@@ -105,6 +107,7 @@ class LveDevice {
   void populateDebugMessengerCreateInfo(VkDebugUtilsMessengerCreateInfoEXT &createInfo);
   void hasGflwRequiredInstanceExtensions();
   bool checkDeviceExtensionSupport(VkPhysicalDevice device);
+  bool checkRayTracingSupport(VkPhysicalDevice device);
   SwapChainSupportDetails querySwapChainSupport(VkPhysicalDevice device);
 
   VkInstance instance;
@@ -118,9 +121,13 @@ class LveDevice {
   VkQueue graphicsQueue_;
   VkQueue presentQueue_;
   VmaAllocator allocator_ = VK_NULL_HANDLE;
+  bool rayTracingSupported_ = false;
 
   const std::vector<const char *> validationLayers = {"VK_LAYER_KHRONOS_validation"};
   const std::vector<const char *> deviceExtensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+  const std::vector<const char *> rayTracingExtensions = {VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+                                                          VK_KHR_RAY_QUERY_EXTENSION_NAME,
+                                                          VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
 };
 
 }  // namespace lve

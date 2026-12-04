@@ -22,7 +22,8 @@ LvePipeline::LvePipeline(LveDevice &device, const std::string &vertFilepath, con
 
 LvePipeline::~LvePipeline() {
   vkDestroyShaderModule(lveDevice.device(), vertShaderModule, nullptr);
-  vkDestroyShaderModule(lveDevice.device(), fragShaderModule, nullptr);
+  if (fragShaderModule != VK_NULL_HANDLE)
+    vkDestroyShaderModule(lveDevice.device(), fragShaderModule, nullptr);
   vkDestroyPipeline(lveDevice.device(), graphicsPipeline, nullptr);
 }
 
@@ -51,13 +52,16 @@ void LvePipeline::createGraphicsPipeline(const std::string &vertFilePath, const 
 
   assert(configInfo.pipelineLayout != VK_NULL_HANDLE &&
          "Cannot create graphics pipeline:: no pipelineLayout provided in configInfo");
-  assert(configInfo.renderPass != VK_NULL_HANDLE &&
-         "Cannot create graphics pipeline:: no renderPass provided in configInfo");
+  assert((configInfo.renderPass != VK_NULL_HANDLE || !configInfo.colorFormats.empty() ||
+          configInfo.depthFormat != VK_FORMAT_UNDEFINED) &&
+         "Cannot create graphics pipeline:: need a renderPass or dynamic rendering formats");
   auto vertCode = readFile(vertFilePath);
-  auto fragCode = readFile(fragFilePath);
-
   createShaderModule(vertCode, &vertShaderModule);
-  createShaderModule(fragCode, &fragShaderModule);
+  const bool hasFragment = !fragFilePath.empty(); // depth-only passes may skip it
+  if (hasFragment) {
+    auto fragCode = readFile(fragFilePath);
+    createShaderModule(fragCode, &fragShaderModule);
+  }
 
   VkPipelineShaderStageCreateInfo shaderStages[2];
 
@@ -89,14 +93,22 @@ void LvePipeline::createGraphicsPipeline(const std::string &vertFilePath, const 
 
   VkGraphicsPipelineCreateInfo pipelineInfo{};
   pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-  pipelineInfo.stageCount = 2;
+  pipelineInfo.stageCount = hasFragment ? 2 : 1;
   pipelineInfo.pStages = shaderStages;
   pipelineInfo.pVertexInputState = &vertexInputInfo;
   pipelineInfo.pInputAssemblyState = &configInfo.inputAssemblyInfo;
   pipelineInfo.pViewportState = &configInfo.viewportInfo;
   pipelineInfo.pRasterizationState = &configInfo.rasterizationInfo;
   pipelineInfo.pMultisampleState = &configInfo.multisampleInfo;
-  pipelineInfo.pColorBlendState = &configInfo.colorBlendInfo;
+  // One blend state per colour attachment (dynamic rendering can have several, or none).
+  std::vector<VkPipelineColorBlendAttachmentState> blendStates = configInfo.colorBlendAttachments;
+  const size_t colorCount = configInfo.renderPass ? 1 : configInfo.colorFormats.size();
+  if (blendStates.empty())
+    blendStates.assign(colorCount, configInfo.colorBlendAttachment);
+  VkPipelineColorBlendStateCreateInfo colorBlend = configInfo.colorBlendInfo;
+  colorBlend.attachmentCount = static_cast<uint32_t>(blendStates.size());
+  colorBlend.pAttachments = blendStates.data();
+  pipelineInfo.pColorBlendState = &colorBlend;
   pipelineInfo.pDepthStencilState = &configInfo.depthStencilInfo;
   pipelineInfo.pDynamicState = &configInfo.dynamicStateInfo;
 
@@ -107,9 +119,17 @@ void LvePipeline::createGraphicsPipeline(const std::string &vertFilePath, const 
   pipelineInfo.basePipelineIndex = -1;
   pipelineInfo.basePipelineHandle = VK_NULL_HANDLE;
 
+  VkPipelineRenderingCreateInfo renderingInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+  if (configInfo.renderPass == VK_NULL_HANDLE) {
+    renderingInfo.colorAttachmentCount = static_cast<uint32_t>(configInfo.colorFormats.size());
+    renderingInfo.pColorAttachmentFormats = configInfo.colorFormats.data();
+    renderingInfo.depthAttachmentFormat = configInfo.depthFormat;
+    pipelineInfo.pNext = &renderingInfo;
+  }
+
   if (vkCreateGraphicsPipelines(lveDevice.device(), VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &graphicsPipeline) !=
       VK_SUCCESS) {
-    throw new std::runtime_error("failed to create graphics pipeline");
+    throw std::runtime_error("failed to create graphics pipeline");
   }
 }
 
@@ -214,4 +234,30 @@ void LvePipeline::enableAlphaBlending(PipelineConfigInfo &configInfo) {
   configInfo.colorBlendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;                           
 }
 
+
+LveComputePipeline::LveComputePipeline(LveDevice &device, const std::string &spvPath, VkPipelineLayout layout,
+                                       const VkSpecializationInfo *specialization)
+    : lveDevice{device} {
+  const std::vector<char> code = LvePipeline::readFile(spvPath);
+  VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+  moduleInfo.codeSize = code.size();
+  moduleInfo.pCode = reinterpret_cast<const uint32_t *>(code.data());
+  VkShaderModule module;
+  if (vkCreateShaderModule(device.device(), &moduleInfo, nullptr, &module) != VK_SUCCESS)
+    throw std::runtime_error("failed to create shader module " + spvPath);
+
+  VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+  info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+  info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+  info.stage.module = module;
+  info.stage.pName = "main";
+  info.stage.pSpecializationInfo = specialization;
+  info.layout = layout;
+  const VkResult result = vkCreateComputePipelines(device.device(), VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+  vkDestroyShaderModule(device.device(), module, nullptr);
+  if (result != VK_SUCCESS)
+    throw std::runtime_error("failed to create compute pipeline " + spvPath);
+}
+
+LveComputePipeline::~LveComputePipeline() { vkDestroyPipeline(lveDevice.device(), pipeline, nullptr); }
 } // namespace lve

@@ -1,6 +1,7 @@
 #include "lve_device.hpp"
 
 // std headers
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <set>
@@ -57,7 +58,8 @@ LveDevice::LveDevice(LveWindow &window) : window{window} {
   createCommandPool();
 
   VmaAllocatorCreateInfo allocatorInfo{};
-  allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_0; // matches the instance
+  allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_3; // matches the instance
+  allocatorInfo.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
   allocatorInfo.instance = instance;
   allocatorInfo.physicalDevice = physicalDevice;
   allocatorInfo.device = device_;
@@ -89,7 +91,7 @@ void LveDevice::createInstance() {
   appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
   appInfo.pEngineName = "No Engine";
   appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
-  appInfo.apiVersion = VK_API_VERSION_1_0;
+  appInfo.apiVersion = VK_API_VERSION_1_3;
 
   VkInstanceCreateInfo createInfo = {};
   createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -141,6 +143,11 @@ void LveDevice::pickPhysicalDevice() {
 
   vkGetPhysicalDeviceProperties(physicalDevice, &properties);
   std::cout << "physical device: " << properties.deviceName << std::endl;
+
+  // Ray tracing (acceleration structures + ray queries) is optional: without it the RT render
+  // paths are unavailable. VOXEL_DISABLE_RT=1 pretends it's missing (to test the fallback).
+  rayTracingSupported_ = std::getenv("VOXEL_DISABLE_RT") == nullptr && checkRayTracingSupport(physicalDevice);
+  std::cout << "ray tracing: " << (rayTracingSupported_ ? "supported" : "not available") << std::endl;
 }
 
 void LveDevice::createLogicalDevice() {
@@ -159,18 +166,52 @@ void LveDevice::createLogicalDevice() {
     queueCreateInfos.push_back(queueCreateInfo);
   }
 
-  VkPhysicalDeviceFeatures deviceFeatures = {};
-  deviceFeatures.samplerAnisotropy = VK_TRUE;
+  // Feature chain: Vulkan 1.2/1.3 core features we rely on, plus ray tracing when available.
+  VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+  VkPhysicalDeviceAccelerationStructureFeaturesKHR asFeatures{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+  VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+  VkPhysicalDeviceVulkan12Features features12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+  features2.features.samplerAnisotropy = VK_TRUE;
+  features2.features.shaderInt64 = VK_TRUE;
+  features2.features.fragmentStoresAndAtomics = VK_TRUE;
+  features12.bufferDeviceAddress = VK_TRUE;
+  features12.descriptorIndexing = VK_TRUE;
+  features12.runtimeDescriptorArray = VK_TRUE;
+  features12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+  features12.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
+  features12.descriptorBindingPartiallyBound = VK_TRUE;
+  features12.descriptorBindingVariableDescriptorCount = VK_TRUE;
+  features12.scalarBlockLayout = VK_TRUE;
+  features12.hostQueryReset = VK_TRUE;
+  features13.dynamicRendering = VK_TRUE;
+  features13.synchronization2 = VK_TRUE;
+  features13.maintenance4 = VK_TRUE;
+  features13.shaderDemoteToHelperInvocation = VK_TRUE; // `discard` under --target-env vulkan1.3
+  features2.pNext = &features12;
+  features12.pNext = &features13;
+
+  std::vector<const char *> extensions = deviceExtensions;
+  if (rayTracingSupported_) {
+    asFeatures.accelerationStructure = VK_TRUE;
+    rayQueryFeatures.rayQuery = VK_TRUE;
+    features13.pNext = &asFeatures;
+    asFeatures.pNext = &rayQueryFeatures;
+    for (const char *ext : rayTracingExtensions)
+      extensions.push_back(ext);
+  }
 
   VkDeviceCreateInfo createInfo = {};
   createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+  createInfo.pNext = &features2;
 
   createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
   createInfo.pQueueCreateInfos = queueCreateInfos.data();
 
-  createInfo.pEnabledFeatures = &deviceFeatures;
-  createInfo.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
-  createInfo.ppEnabledExtensionNames = deviceExtensions.data();
+  createInfo.pEnabledFeatures = nullptr; // features come from the pNext chain
+  createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+  createInfo.ppEnabledExtensionNames = extensions.data();
 
   // Device layers are deprecated and must not be set; validation is enabled on the instance.
   createInfo.enabledLayerCount = 0;
@@ -213,8 +254,39 @@ bool LveDevice::isDeviceSuitable(VkPhysicalDevice device) {
   VkPhysicalDeviceFeatures supportedFeatures;
   vkGetPhysicalDeviceFeatures(device, &supportedFeatures);
 
+  // Vulkan 1.3 core features the renderer relies on.
+  VkPhysicalDeviceProperties props;
+  vkGetPhysicalDeviceProperties(device, &props);
+  VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+  VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13};
+  VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f12};
+  vkGetPhysicalDeviceFeatures2(device, &f2);
+  const bool modern = props.apiVersion >= VK_API_VERSION_1_3 && f13.dynamicRendering && f13.synchronization2 &&
+                      f13.shaderDemoteToHelperInvocation &&
+                      f12.bufferDeviceAddress && f12.descriptorIndexing && f12.scalarBlockLayout;
+
   return indices.isComplete() && extensionsSupported && swapChainAdequate &&
-         supportedFeatures.samplerAnisotropy;
+         supportedFeatures.samplerAnisotropy && modern;
+}
+
+bool LveDevice::checkRayTracingSupport(VkPhysicalDevice device) {
+  uint32_t count = 0;
+  vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr);
+  std::vector<VkExtensionProperties> available(count);
+  vkEnumerateDeviceExtensionProperties(device, nullptr, &count, available.data());
+  for (const char *wanted : rayTracingExtensions) {
+    bool found = false;
+    for (const auto &ext : available)
+      found |= std::strcmp(ext.extensionName, wanted) == 0;
+    if (!found)
+      return false;
+  }
+  VkPhysicalDeviceRayQueryFeaturesKHR rq{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+  VkPhysicalDeviceAccelerationStructureFeaturesKHR as{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &rq};
+  VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &as};
+  vkGetPhysicalDeviceFeatures2(device, &f2);
+  return as.accelerationStructure && rq.rayQuery;
 }
 
 void LveDevice::populateDebugMessengerCreateInfo(

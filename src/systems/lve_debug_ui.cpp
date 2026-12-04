@@ -46,7 +46,7 @@ LveDebugUi::LveDebugUi(LveWindow &window, LveDevice &device, VkRenderPass render
   ImGui_ImplGlfw_InitForVulkan(window.getGLFWwindow(), true);
 
   ImGui_ImplVulkan_InitInfo info{};
-  info.ApiVersion = VK_API_VERSION_1_0; // matches LveDevice's instance
+  info.ApiVersion = VK_API_VERSION_1_3; // matches LveDevice's instance
   info.Instance = device.getInstance();
   info.PhysicalDevice = device.getPhysicalDevice();
   info.Device = device.device();
