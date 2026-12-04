@@ -256,7 +256,7 @@ void FirstApp::loadChunks() {
 
   std::cout << "Generating chunk meshes..." << std::endl;
   for (auto chunk : chunks) {
-    chunk->generateMeshes();
+    chunk->generateMeshes(glm::vec3{0.f});
   }
 
   auto chunkEndTime = std::chrono::high_resolution_clock::now();

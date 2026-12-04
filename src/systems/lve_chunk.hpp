@@ -61,7 +61,8 @@ public:
 
   // Builds one mesh per render layer and submits the upload. Runs on meshing worker threads;
   // the new models are published on the main thread once their upload is recorded.
-  void generateMeshes();
+  // Translucent quads are pre-sorted far to near for `cameraWorld`.
+  void generateMeshes(glm::vec3 cameraWorld);
   // World x/z, chunk-local y (0 = top of world). Caches column heights in noiseValues, so
   // only the chunk's own meshing job may call it.
   BlockInfo getBlock(int32_t x, int32_t y, int32_t z);

@@ -150,6 +150,8 @@ near via a sorted index buffer:
   `TranslucentDraw` (current index buffer). See `lve_chunk.hpp`.
 - `ChunkRenderSystem::scheduleSort` enqueues `LveChunk::sortTranslucent` on the worker pool for
   chunks within 3 chunks of the camera when the geometry is new or the camera moved > 1 block.
+  `generateMeshes(camera)` already sorts for the camera at enqueue time, so a fresh mesh is
+  never drawn unsorted (that used to flicker on every remesh).
   The job swaps in a new index buffer (old one → deletion queue) unless the chunk was remeshed
   meanwhile (geometry pointer changed → result dropped).
 - Dev aids: `VOXEL_SORT_TEST=1` floats a 3D checkerboard of ice/water cubes near spawn

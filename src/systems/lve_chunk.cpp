@@ -151,10 +151,28 @@ void appendQuadIndices(std::vector<uint32_t> &indices, uint32_t quad) {
     indices.push_back(base + i);
 }
 
+// Indices drawing the quads far to near as seen from `camera` (chunk-local).
+std::vector<uint32_t> sortedQuadIndices(const std::vector<glm::vec3> &centres, glm::vec3 camera) {
+  std::vector<float> distance(centres.size());
+  std::vector<uint32_t> order(centres.size());
+  for (uint32_t quad = 0; quad < centres.size(); quad++) {
+    const glm::vec3 d = centres[quad] - camera;
+    distance[quad] = glm::dot(d, d);
+    order[quad] = quad;
+  }
+  std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return distance[a] > distance[b]; });
+
+  std::vector<uint32_t> indices;
+  indices.reserve(order.size() * 6);
+  for (uint32_t quad : order)
+    appendQuadIndices(indices, quad);
+  return indices;
+}
+
 std::atomic<uint64_t> nextGeometryGeneration{1};
 } // namespace
 
-void LveChunk::generateMeshes() {
+void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   hasStartedThread = true;
   dirtyMesh = false; // a remesh request arriving from now on schedules another run
 
@@ -242,7 +260,8 @@ void LveChunk::generateMeshes() {
       models[layer] = LveModel::createModelFromBuffers(lveDevice, layerVertices[layer], {}, &batch);
   }
 
-  // Translucent: initial index order is unsorted; the render system schedules a sort.
+  // Translucent: sorted for the camera position at enqueue time, so a fresh mesh never shows
+  // an unsorted frame. The render system re-sorts as the camera moves.
   TranslucentDraw translucent{};
   if (!translucentVertices.empty()) {
     auto geometry = std::make_shared<TranslucentGeometry>();
@@ -250,10 +269,8 @@ void LveChunk::generateMeshes() {
     geometry->quadCentres = std::move(translucentCentres);
     geometry->generation = nextGeometryGeneration++;
 
-    std::vector<uint32_t> indices;
-    indices.reserve(geometry->quadCentres.size() * 6);
-    for (uint32_t quad = 0; quad < geometry->quadCentres.size(); quad++)
-      appendQuadIndices(indices, quad);
+    const std::vector<uint32_t> indices =
+        sortedQuadIndices(geometry->quadCentres, cameraWorld - transform.translation);
     translucent.indices = LveModel::createIndexBuffer(lveDevice, indices, &batch);
     translucent.indexCount = static_cast<uint32_t>(indices.size());
     translucent.geometry = std::move(geometry);
@@ -274,22 +291,8 @@ void LveChunk::sortTranslucent(glm::vec3 cameraWorld) {
     return;
   }
   {
-    const auto &centres = current.geometry->quadCentres;
-    const glm::vec3 camera = cameraWorld - transform.translation; // chunk-local
-
-    std::vector<float> distance(centres.size());
-    std::vector<uint32_t> order(centres.size());
-    for (uint32_t quad = 0; quad < centres.size(); quad++) {
-      const glm::vec3 d = centres[quad] - camera;
-      distance[quad] = glm::dot(d, d);
-      order[quad] = quad;
-    }
-    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return distance[a] > distance[b]; });
-
-    std::vector<uint32_t> indices;
-    indices.reserve(order.size() * 6);
-    for (uint32_t quad : order)
-      appendQuadIndices(indices, quad);
+    const std::vector<uint32_t> indices =
+        sortedQuadIndices(current.geometry->quadCentres, cameraWorld - transform.translation);
     UploadBatch batch;
     std::shared_ptr<LveBuffer> buffer = LveModel::createIndexBuffer(lveDevice, indices, &batch);
     batch.onReady = [self = shared_from_this(), geometry = current.geometry, buffer]() {

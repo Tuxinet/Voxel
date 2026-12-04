@@ -111,7 +111,8 @@ void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo) {
     // TODO: Move mesh-generation to somewhere else (tm)
     if (chunk->dirtyMesh && !chunk->hasStartedThread) {
       chunk->hasStartedThread = true;
-      pool.enqueue([chunk] { chunk->generateMeshes(); });
+      const glm::vec3 camera = frameInfo.camera.getPosition();
+      pool.enqueue([chunk, camera] { chunk->generateMeshes(camera); });
     }
 
     // Draws the current models (old ones while a remesh is running; none before the first).
