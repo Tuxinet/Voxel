@@ -64,6 +64,15 @@ class LveDevice {
   void copyBufferToImage(
       VkBuffer buffer, VkImage image, uint32_t width, uint32_t height, uint32_t layerCount);
 
+  // Image helpers (blocking: submit + wait on the graphics queue). Callers that may run
+  // concurrently with rendering must hold LveModel::m_createBuffersMutex.
+  void transitionImageLayout(
+      VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout, uint32_t mipLevels, uint32_t layerCount);
+  // Expects every mip level in TRANSFER_DST_OPTIMAL with level 0 filled; leaves all levels
+  // in SHADER_READ_ONLY_OPTIMAL.
+  void generateMipmaps(
+      VkImage image, VkFormat format, int32_t width, int32_t height, uint32_t mipLevels, uint32_t layerCount);
+
   void createImageWithInfo(
       const VkImageCreateInfo &imageInfo,
       VkMemoryPropertyFlags properties,

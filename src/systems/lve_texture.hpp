@@ -1,0 +1,54 @@
+#pragma once
+
+#include "lve_device.hpp"
+
+// std
+#include <memory>
+#include <string>
+
+namespace lve {
+
+// A 2D texture array built from a tile sheet: one array layer per tile, read row-major
+// (layer = row * columns + column). Sampled in shaders as sampler2DArray with (u, v, layer).
+// Each tile exists once in GPU memory; meshes only reference tiles by layer index.
+class LveTextureArray {
+public:
+  // Loads `path` (relative to the engine dir, like models/shaders) and slices the first
+  // `tileCount` square tiles of `tileSize` pixels into layers. Throws if the sheet isn't a
+  // whole number of tiles or holds fewer than `tileCount`.
+  static std::unique_ptr<LveTextureArray> createFromSheet(LveDevice &device, const std::string &path,
+                                                          uint32_t tileSize, uint32_t tileCount);
+
+  LveTextureArray(LveDevice &device, const unsigned char *rgbaPixels, uint32_t tileSize, uint32_t layerCount);
+  ~LveTextureArray();
+
+  LveTextureArray(const LveTextureArray &) = delete;
+  LveTextureArray &operator=(const LveTextureArray &) = delete;
+
+  VkDescriptorImageInfo descriptorInfo() const {
+    return VkDescriptorImageInfo{sampler, imageView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  }
+
+  uint32_t getLayerCount() const { return layerCount; }
+  uint32_t getTileSize() const { return tileSize; }
+  uint32_t getMipLevels() const { return mipLevels; }
+
+private:
+  void createImage(const unsigned char *rgbaPixels);
+  void createImageView();
+  void createSampler();
+
+  static constexpr VkFormat FORMAT = VK_FORMAT_R8G8B8A8_SRGB;
+
+  LveDevice &lveDevice;
+  uint32_t tileSize;
+  uint32_t layerCount;
+  uint32_t mipLevels;
+
+  VkImage image = VK_NULL_HANDLE;
+  VkDeviceMemory imageMemory = VK_NULL_HANDLE;
+  VkImageView imageView = VK_NULL_HANDLE;
+  VkSampler sampler = VK_NULL_HANDLE;
+};
+
+} // namespace lve

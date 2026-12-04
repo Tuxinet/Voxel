@@ -9,6 +9,7 @@
 #include "systems/lve_swap_chain.hpp"
 #include "systems/point_light_system.hpp"
 #include "systems/simple_render_system.hpp"
+#include "systems/block_textures.hpp"
 #include <glm/geometric.hpp>
 #include <memory>
 #include <mutex>
@@ -34,6 +35,7 @@ FirstApp::FirstApp() {
                    .setMaxSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT)
                    .addPoolSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, LveSwapChain::MAX_FRAMES_IN_FLIGHT)
                    .build();
+  blockTextures = LveTextureArray::createFromSheet(lveDevice, "textures/blocks.png", tex::TILE_SIZE, tex::TILE_COUNT);
   loadChunks();
 }
 

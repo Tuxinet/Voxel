@@ -6,6 +6,7 @@
 #include "systems/lve_game_object.hpp"
 #include "systems/lve_model.hpp"
 #include "systems/lve_renderer.hpp"
+#include "systems/lve_texture.hpp"
 #include "systems/lve_window.hpp"
 #include "systems/lve_world.hpp"
 
@@ -36,6 +37,7 @@ private:
 
   // note: order of declarations matters
   std::unique_ptr<LveDescriptorPool> globalPool{};
+  std::unique_ptr<LveTextureArray> blockTextures{};
   LveGameObject::Map gameObjects;
   LveWorld world{lveDevice};
 };
