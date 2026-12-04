@@ -26,8 +26,42 @@ struct SimplePushConstantData {
 ChunkRenderSystem::ChunkRenderSystem(LveDevice &device, VkRenderPass renderPass, VkDescriptorSetLayout globalSetLayout,
                                      VkDescriptorSetLayout textureSetLayout, VkDescriptorSet textureSet)
     : lveDevice{device}, textureSet{textureSet}, pool(6) {
+  createMaterials();
   createPipelineLayout(globalSetLayout, textureSetLayout);
   createPipelines(renderPass);
+}
+
+namespace {
+// std430 layout of `Material` in chunk shaders.
+struct GpuMaterial {
+  glm::vec4 emission; // rgb: emitted radiance as a multiple of the albedo, w: fluid absorption per block
+  glm::vec4 params;   // x: animation frames, y: ms per frame
+};
+} // namespace
+
+void ChunkRenderSystem::createMaterials() {
+  std::vector<GpuMaterial> materials(static_cast<size_t>(BlockState::BLOCK_STATE_COUNT));
+  for (size_t i = 0; i < materials.size(); i++) {
+    const BlockProperties &p = blockProperties(static_cast<BlockState>(i));
+    materials[i].emission = glm::vec4{p.emission, p.absorption};
+    materials[i].params = glm::vec4{static_cast<float>(p.side.frames), static_cast<float>(p.side.frameMs), 0.f, 0.f};
+  }
+  materialBuffer = std::make_unique<LveBuffer>(lveDevice, sizeof(GpuMaterial), static_cast<uint32_t>(materials.size()),
+                                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  materialBuffer->map();
+  materialBuffer->writeToBuffer(materials.data());
+
+  materialSetLayout = LveDescriptorSetLayout::Builder(lveDevice)
+                          .addBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
+                          .build();
+  materialPool = LveDescriptorPool::Builder(lveDevice)
+                     .setMaxSets(1)
+                     .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1)
+                     .build();
+  auto info = materialBuffer->descriptorInfo();
+  LveDescriptorWriter(*materialSetLayout, *materialPool).writeBuffer(0, &info).build(materialSet);
 }
 
 ChunkRenderSystem::~ChunkRenderSystem() {
@@ -44,8 +78,9 @@ void ChunkRenderSystem::createPipelineLayout(VkDescriptorSetLayout globalSetLayo
   pushConstantRange.offset = 0;
   pushConstantRange.size = sizeof(SimplePushConstantData);
 
-  // set 0: global UBO, set 1: block textures
-  std::vector<VkDescriptorSetLayout> descriptorSetLayouts{globalSetLayout, textureSetLayout};
+  // set 0: global UBO, set 1: block textures, set 2: block materials
+  std::vector<VkDescriptorSetLayout> descriptorSetLayouts{globalSetLayout, textureSetLayout,
+                                                          materialSetLayout->getDescriptorSetLayout()};
 
   VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
   pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -66,6 +101,8 @@ void ChunkRenderSystem::createPipelines(VkRenderPass renderPass) {
   LvePipeline::defaultPipelineConfigInfo(solidConfig);
   solidConfig.renderPass = renderPass;
   solidConfig.pipelineLayout = pipelineLayout;
+  solidConfig.bindingDescriptions = ChunkVertex::bindingDescriptions();
+  solidConfig.attributeDescriptions = ChunkVertex::attributeDescriptions();
   solidPipeline =
       std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk.frag.spv", solidConfig);
 
@@ -77,6 +114,8 @@ void ChunkRenderSystem::createPipelines(VkRenderPass renderPass) {
   LvePipeline::defaultPipelineConfigInfo(cutoutConfig);
   cutoutConfig.renderPass = renderPass;
   cutoutConfig.pipelineLayout = pipelineLayout;
+  cutoutConfig.bindingDescriptions = ChunkVertex::bindingDescriptions();
+  cutoutConfig.attributeDescriptions = ChunkVertex::attributeDescriptions();
   cutoutConfig.fragmentSpecialization = &alphaTestInfo;
   cutoutPipeline =
       std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk.frag.spv", cutoutConfig);
@@ -89,13 +128,15 @@ void ChunkRenderSystem::createPipelines(VkRenderPass renderPass) {
   translucentConfig.depthStencilInfo.depthWriteEnable = VK_FALSE;
   translucentConfig.renderPass = renderPass;
   translucentConfig.pipelineLayout = pipelineLayout;
+  translucentConfig.bindingDescriptions = ChunkVertex::bindingDescriptions();
+  translucentConfig.attributeDescriptions = ChunkVertex::attributeDescriptions();
   translucentPipeline =
       std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk.frag.spv", translucentConfig);
 }
 
 void ChunkRenderSystem::bindDescriptorSets(FrameInfo &frameInfo) {
-  VkDescriptorSet sets[] = {frameInfo.globaleDescriptorSet, textureSet};
-  vkCmdBindDescriptorSets(frameInfo.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 2, sets, 0,
+  VkDescriptorSet sets[] = {frameInfo.globaleDescriptorSet, textureSet, materialSet};
+  vkCmdBindDescriptorSets(frameInfo.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 3, sets, 0,
                           nullptr);
 }
 

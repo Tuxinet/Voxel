@@ -8,6 +8,7 @@
 #include "lve_upload_queue.hpp"
 #include "lve_game_object.hpp"
 #include "lve_model.hpp"
+#include "chunk_mesh.hpp"
 #include "systems/lve_descriptors.hpp"
 #include "systems/lve_device.hpp"
 
@@ -27,7 +28,7 @@ namespace lve {
 // Translucent layer geometry: indexed quads (4 vertices each) whose draw order is re-sorted
 // back to front as the camera moves. Immutable once published; a remesh replaces it.
 struct TranslucentGeometry {
-  std::shared_ptr<LveModel> vertices;  // no index buffer; indices come from TranslucentDraw
+  std::shared_ptr<ChunkMesh> vertices; // quads; indices come from TranslucentDraw
   std::vector<glm::vec3> quadCentres; // chunk-local, one per quad
   uint64_t generation = 0;            // unique per geometry (re-sort when it changes)
 };
@@ -70,7 +71,15 @@ public:
   // Set by LveWorld when the chunk is unloaded; queued jobs for it become no-ops.
   std::atomic<bool> unloaded{false};
 
-  using LayerModels = std::array<std::shared_ptr<LveModel>, RENDER_LAYER_COUNT>;
+  using LayerModels = std::array<std::shared_ptr<ChunkMesh>, RENDER_LAYER_COUNT>;
+
+  // Neighbouring chunks (dx, dz in -1..1), linked by LveWorld on the main thread. Mesh jobs read
+  // their generated data for light propagation; a missing/unloaded neighbour is generated on the
+  // spot (deterministic, so the result is the same).
+  void setNeighbour(int dx, int dz, const std::shared_ptr<LveChunk> &chunk) {
+    std::lock_guard<std::mutex> lock(m_neighbourMutex);
+    m_neighbours[(dx + 1) * 3 + (dz + 1)] = chunk;
+  }
 
   // Builds one mesh per render layer and submits the upload. Runs on meshing worker threads;
   // the new models are published on the main thread once their upload is recorded.
@@ -103,7 +112,7 @@ public:
 
   // Mesh access is shared between the main thread (drawing) and meshing worker threads.
   // May return nullptr (not meshed yet, or no faces in that layer).
-  std::shared_ptr<LveModel> getModel(RenderLayer layer) {
+  std::shared_ptr<ChunkMesh> getModel(RenderLayer layer) {
     std::lock_guard<std::mutex> lock(m_modelMutex);
     return m_models[static_cast<size_t>(layer)];
   }
@@ -172,6 +181,11 @@ private:
 
   std::mutex m_dataMutex;
   std::shared_ptr<const ChunkData> m_data{};
+
+  std::shared_ptr<const ChunkData> neighbourData(int dx, int dz);
+
+  std::mutex m_neighbourMutex;
+  std::array<std::weak_ptr<LveChunk>, 9> m_neighbours{};
 
   std::mutex m_modelMutex;
   LayerModels m_models{};

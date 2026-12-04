@@ -7,6 +7,7 @@
 
 // libs
 #include <glm/glm.hpp>
+#include <glm/gtc/type_precision.hpp>
 
 // std
 #include <array>
@@ -25,6 +26,8 @@ enum BlockState : uint8_t {
   // plants (crossed quads)
   TALL_GRASS, SHORT_GRASS, FERN, DRY_GRASS, DEAD_BUSH, FLOWER_RED, FLOWER_YELLOW, FLOWER_BLUE, FLOWER_WHITE,
   LAVENDER, MUSHROOM_RED, MUSHROOM_BROWN, PEBBLES, MOSSY_PEBBLES, WHEAT,
+  // light sources
+  GLOW_CRYSTAL, GLOW_MUSHROOM,
   BLOCK_STATE_COUNT
 };
 
@@ -67,13 +70,20 @@ struct BlockProperties {
   bool breakable = true;   // can be targeted and broken
   bool biomeTint = false;  // tint.rgb is multiplied by the biome's grass/foliage colour
   bool biomeTintTopOnly = false; // ...on the top face only (grass: its sides are mostly dirt)
-  bool emissive = false;   // glows: not darkened by the cave/shade light approximation
+  bool emissive = false;   // glows (see emission)
+  // Light: how much light this block absorbs when it passes through (15 = opaque, 0 = clear),
+  // the voxel light it emits (per channel 0..15, spread by voxel_light), and the radiance its
+  // surface emits when shaded (linear RGB, can exceed 1 for bloom).
+  uint8_t lightOpacity = 15;
+  glm::u8vec3 lightEmission{0};
+  glm::vec3 emission{0.f};
 };
 
 namespace block_props {
 inline BlockProperties cube(uint32_t top, uint32_t side, uint32_t bottom, RenderLayer layer = RenderLayer::Solid) {
   BlockProperties p;
   p.layer = layer;
+  p.lightOpacity = layer == RenderLayer::Solid ? 15 : 1; // see-through blocks dim light a little
   p.top = {top};
   p.side = {side};
   p.bottom = {bottom};
@@ -84,6 +94,7 @@ inline BlockProperties plant(uint32_t tile, bool biomeTint = false) {
   BlockProperties p = cube(tile, RenderLayer::Cutout);
   p.shape = BlockShape::Cross;
   p.solid = false;
+  p.lightOpacity = 0;
   p.biomeTint = biomeTint;
   if (biomeTint)
     p.tint = {0.06f, 0.36f, 0.09f, 1.f}; // linear colour (shading is linear; output is sRGB)
@@ -106,6 +117,7 @@ inline const BlockProperties &blockProperties(BlockState state) {
     t[AIR] = BlockProperties{};
     t[AIR].solid = false;
     t[AIR].breakable = false;
+    t[AIR].lightOpacity = 0;
 
     BlockProperties water = cube(tex::WATER, RenderLayer::Translucent);
     water.tint = {0.12f, 0.32f, 0.55f, 1.f};
@@ -113,6 +125,7 @@ inline const BlockProperties &blockProperties(BlockState state) {
     water.absorption = 0.3f;
     water.solid = false;
     water.breakable = false;
+    water.lightOpacity = 2;
     t[WATER] = water;
 
     t[STONE] = cube(tex::STONE);
@@ -122,6 +135,7 @@ inline const BlockProperties &blockProperties(BlockState state) {
     t[SAND] = cube(tex::SAND);
     t[ICE] = with(cube(tex::ICE, RenderLayer::Translucent), {0.9f, 0.95f, 1.f, 0.5f});
     t[GLASS] = cube(tex::GLASS, RenderLayer::Cutout);
+    t[GLASS].lightOpacity = 0;
     t[LEAVES] = biomeTinted(cube(tex::LEAVES, RenderLayer::Cutout));
 
     t[LOG] = cube(tex::LOG_TOP, tex::LOG_SIDE, tex::LOG_TOP);
@@ -140,10 +154,12 @@ inline const BlockProperties &blockProperties(BlockState state) {
     t[MUSHROOM_STEM] = cube(tex::BIRCH_TOP, tex::BIRCH_SIDE, tex::BIRCH_TOP);
 
     BlockProperties lava = cube(tex::LAVA);
-    lava.tint = {2.2f, 1.6f, 1.2f, 1.f}; // > 1: stays bright regardless of lighting (cheap glow)
     lava.solid = false;
     lava.breakable = false;
     lava.emissive = true;
+    lava.lightOpacity = 0;
+    lava.lightEmission = {15, 9, 3};
+    lava.emission = {1.2f, 1.0f, 0.8f};
     t[LAVA] = lava;
 
     t[COAL_ORE] = cube(tex::COAL_ORE);
@@ -168,6 +184,18 @@ inline const BlockProperties &blockProperties(BlockState state) {
     t[PEBBLES] = plant(tex::PEBBLES);
     t[MOSSY_PEBBLES] = plant(tex::MOSSY_PEBBLES);
     t[WHEAT] = plant(tex::WHEAT);
+
+    BlockProperties crystal = with(cube(tex::ICE), {0.75f, 0.45f, 1.f, 1.f});
+    crystal.emissive = true;
+    crystal.lightEmission = {10, 5, 14};
+    crystal.emission = {1.2f, 1.2f, 1.2f};
+    t[GLOW_CRYSTAL] = crystal;
+
+    BlockProperties glowMushroom = with(plant(tex::MUSHROOM_BROWN), {0.4f, 1.f, 1.f, 1.f});
+    glowMushroom.emissive = true;
+    glowMushroom.lightEmission = {3, 11, 12};
+    glowMushroom.emission = {1.2f, 1.2f, 1.2f};
+    t[GLOW_MUSHROOM] = glowMushroom;
     return t;
   }();
   return table[state];

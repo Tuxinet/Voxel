@@ -1,4 +1,5 @@
 #include "lve_world.hpp"
+#include "voxel_light.hpp"
 
 // std
 #include <cmath>
@@ -26,7 +27,15 @@ BlockState LveWorld::blockAtPosition(glm::vec3 position) {
 void LveWorld::initializeChunk(int32_t x, int32_t z) {
   auto idx = std::make_pair(x, z);
 
-  m_world[idx] = LveChunk::createChunk(x, z, lveDevice, deletionQueue, uploadQueue, edits, generator);
+  auto chunk = LveChunk::createChunk(x, z, lveDevice, deletionQueue, uploadQueue, edits, generator);
+  for (int dx = -1; dx <= 1; dx++)
+    for (int dz = -1; dz <= 1; dz++) {
+      if (auto it = m_world.find({x + dx, z + dz}); it != m_world.end() && (dx || dz)) {
+        chunk->setNeighbour(dx, dz, it->second);
+        it->second->setNeighbour(-dx, -dz, chunk);
+      }
+    }
+  m_world[idx] = std::move(chunk);
 }
 
 // gets all chunks in the span {position-radius, position+radius}
@@ -34,15 +43,16 @@ std::vector<std::shared_ptr<LveChunk>> LveWorld::getChunksAroundPosition(int32_t
   std::vector<std::shared_ptr<LveChunk>> chunks{};
 
   auto genCounter = 0;
-  for (auto chunk_x = x - radius; chunk_x <= x + radius; chunk_x++) {
-    for (auto chunk_z = z - radius; chunk_z <= z + radius; chunk_z++) {
+  // One extra ring is created (not returned): mesh jobs read their neighbours' blocks for light.
+  for (auto chunk_x = x - radius - 1; chunk_x <= x + radius + 1; chunk_x++) {
+    for (auto chunk_z = z - radius - 1; chunk_z <= z + radius + 1; chunk_z++) {
       auto idx = std::make_pair(chunk_x, chunk_z);
       if (m_world.count(idx) == 0) {
         initializeChunk(chunk_x, chunk_z);
         genCounter++;
       }
-
-      chunks.push_back(m_world[idx]);
+      if (std::abs(chunk_x - x) <= radius && std::abs(chunk_z - z) <= radius)
+        chunks.push_back(m_world[idx]);
     }
   }
 
@@ -68,10 +78,13 @@ size_t LveWorld::unloadOutside(int32_t x, int32_t z, int32_t radius) {
 void LveWorld::setBlock(glm::ivec3 pos, BlockState state) {
   edits.set(pos, state);
 
-  // Remesh every loaded chunk that can see this block: its own, plus neighbours within one
-  // block (faces across the border, and water depth averaging at corners).
-  for (int dx = -1; dx <= 1; dx++) {
-    for (int dz = -1; dz <= 1; dz++) {
+  // Remesh every loaded chunk that can see this block: anything within light range (the edit
+  // changes light up to LightVolume::RADIUS blocks away), which also covers faces across the
+  // border and water depth averaging. Sampling the corners of that square finds every chunk
+  // it touches, since it is narrower than a chunk.
+  constexpr int LIGHT_REACH = LightVolume::RADIUS + 1;
+  for (int dx = -LIGHT_REACH; dx <= LIGHT_REACH; dx += LIGHT_REACH) {
+    for (int dz = -LIGHT_REACH; dz <= LIGHT_REACH; dz += LIGHT_REACH) {
       const auto idx = std::make_pair(LveChunk::getChunkPositionX(static_cast<float>(pos.x + dx)),
                                       LveChunk::getChunkPositionZ(static_cast<float>(pos.z + dz)));
       if (auto it = m_world.find(idx); it != m_world.end()) {

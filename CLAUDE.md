@@ -46,7 +46,7 @@ standing on the shore at (−20, 0).
 `VOXEL_CAMERA="x,y,z,pitch,yaw"` overrides the spawn (eye) pose and starts in creative so it
 holds still. `VOXEL_AUTOFLY="vx,vz"` moves the
 camera at a constant speed (blocks/s) and logs loaded-chunk/retired-model counts (streaming
-test: steady at ~1023 chunks, ~365 MB RSS). Useful for reproducible
+test: steady at ~1100 chunks, ~365 MB RSS). Useful for reproducible
 screenshots (Hyprland: `hyprctl clients -j` for the window geometry, then `grim -g`). The
 window takes focus when it opens, so a user typing at that moment moves the camera.
 
@@ -56,7 +56,10 @@ window takes focus when it opens, so a user typing at that moment moves the came
 src/main.cpp, first_app.*   App: owns window/device/renderer/world, main loop
 src/systems/                 Everything else (engine + game, flat)
   lve_window/device/swap_chain/renderer/pipeline/buffer/descriptors   LVE tutorial plumbing
-  lve_model        Vertex format (pos, RGBA color, normal, uv, tex) + GPU buffer upload
+  lve_model        OBJ/tutorial vertex format + GPU buffer upload helpers (createDeviceBuffer)
+  chunk_mesh       ChunkVertex (packed 20-byte chunk vertex) + ChunkMesh (its GPU buffer)
+  voxel_light      LightVolume: sky + RGB block light propagation for a mesh job
+  lve_image        VMA-backed render-target/storage images (LveImage)
   lve_texture      LveTextureArray: tile sheet -> 2D array image + mips + sampler
   lve_game_object  TransformComponent (YXZ Tait-Bryan), point-light component
   lve_camera, keyboard_movement_controller
@@ -222,10 +225,10 @@ Plants never hide neighbouring faces, aren't solid, and break along with the blo
   morphological opening of the alpha mask).
 - Liquids: `surfaceDrop` (water 0.125) sinks the top face when the block above differs.
 - Fluids (`absorption > 0`, i.e. water): opacity isn't a constant. The mesher stores the
-  depth of fluid behind each surface corner (`Vertex::fluidDepth`, averaged over the 4
+  depth of fluid behind each surface corner (`ChunkVertex::fluidDepth`, averaged over the 4
   columns around the corner, land = 0, so shores fade out), and `chunk.frag` uses
-  `1 - exp(-absorption * depth / cosθ)` plus Schlick Fresnel towards `skyColor`. For fluid
-  vertices `color.a` carries the absorption coefficient. From below (underwater flag in
+  `1 - exp(-absorption * depth / cosθ)` plus Schlick Fresnel towards `skyColor`. The absorption
+  coefficient comes from the material SSBO. From below (underwater flag in
   `fogParams.z`) the surface shows the sky only inside Snell's window, else it's dark (total
   internal reflection). Vertical depth is exact for a flat sea; a depth-buffer read would
   handle arbitrary shapes (needs a second subpass / depth input attachment).
@@ -313,10 +316,17 @@ near via a sorted index buffer:
   `FeatureCanvas` priorities (wood/caps overwrite leaves/plants/air; leaves only fill air/plants)
   keep overlaps order-independent. `WorldGenTest` checks this (it also counts feature blocks in
   the compared overlaps, so you know trees actually crossed borders).
-- **Shade/cave light** (mesher, `skyLight` in `lve_chunk.cpp`): a cheap stand-in for light
-  propagation. Per column, the highest light-blocking block (opaque or leaves); faces whose open
-  side is below it are dimmed by depth (down to 22%). Caves get dark, overhangs/islands/canopies
-  cast shade. Light doesn't spread sideways yet. `emissive` blocks (lava) are exempt.
+- **Voxel light** (`voxel_light.*`, run by each mesh job): Minecraft-style BFS over the chunk ±15
+  blocks (`LightVolume`, filled from the 3×3 chunks' `ChunkData` + edits): sky light (15 straight
+  down until blocked, then −1 per block sideways) and RGB block light from `lightEmission`.
+  `lightOpacity` per block (15 opaque, 1 leaves/ice/cutout, 2 water, 0 air/plants/glass). The mesher
+  stores smooth per-corner light (average of the open cells around the corner) and voxel AO
+  (3-neighbour rule; quads split along the brighter diagonal). Chunks know their 8 neighbours
+  (`LveChunk::setNeighbour`, linked by `LveWorld`; one extra ring of chunks is created without
+  being drawn); edits remesh every chunk within 16 blocks. Costs ~5 ms of the ~15 ms mesh time.
+- **Emissive blocks**: `emission` (shading: multiple of albedo added on top) + `lightEmission`
+  (voxel light colour). Lava, GLOW_CRYSTAL (cave clusters, one candidate per 9×10×9 cell, radius ≤ 2)
+  and GLOW_MUSHROOM (cave floors ≥ 8 below ground, mushroom fields).
 - Tint colours in code (`BlockProperties::tint`, foliage tints) are **linear**: shading is linear
   and the swapchain encodes to sRGB, so sRGB-looking values come out washed out.
 - Seed: `world.seed` setting (default 1337, `VOXEL_SEED` overrides). `LveWorld::reset(seed)`
@@ -346,8 +356,11 @@ Not bugs to fix blindly — context for when touching nearby code.
   Per-buffer `vkAllocateMemory`/`vkFreeMemory` caused 30–40 ms submit/present stalls while
   streaming chunks. Images (texture array, depth) still use plain `vkAllocateMemory`; they're
   created rarely. Release build flying at 30 blocks/s: median 0.4 ms, p95 4.9, p99 9.5 ms.
-- Meshes are non-indexed (6 verts/face, 60-byte vertices), so vertex compression is an
-  easy later win. Cull mode is NONE (needed for seeing the water surface from below).
+- Chunk meshes are non-indexed (6 verts/face) packed `ChunkVertex`es (20 bytes: half-float
+  position + tile, normal index/uv bits, block id, fluid depth, AO, light, tint/2). Per-block data
+  the shaders need (emission, fluid absorption, texture animation) is in a material SSBO (set 2,
+  `ChunkRenderSystem::createMaterials`). Chunk shaders share `shaders/*.glsl` includes. Cull mode
+  is NONE (needed for seeing the water surface from below).
 - Sorting is per quad centre, so intersecting or very large translucent faces could still
   sort wrongly. Cubes are fine.
 - Render-finished semaphores are per swapchain image (`lve_swap_chain.cpp`); keep it that

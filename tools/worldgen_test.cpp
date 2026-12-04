@@ -29,7 +29,9 @@ int main(int argc, char **argv) {
           if (!b->contains(x, z)) continue;
           for (int y = 0; y < CHUNK_SIZE_Y; y++) {
             compared++;
-            if (a->get(x, y, z) != b->get(x, y, z)) mismatches++;
+            if (a->get(x, y, z) != b->get(x, y, z) && mismatches++ < 5)
+              std::printf("mismatch at %d,%d,%d: %d vs %d\n", x, y, z, static_cast<int>(a->get(x, y, z)),
+                          static_cast<int>(b->get(x, y, z)));
             { auto s = a->get(x, y, z); if (s == BlockState::LOG || s == BlockState::BIRCH_LOG || s == BlockState::LEAVES || s == BlockState::AUTUMN_LEAVES || s == BlockState::MUSHROOM_CAP_RED || s == BlockState::MUSHROOM_CAP_TAN || s == BlockState::CACTUS) featureBlocks++; }
           }
         }

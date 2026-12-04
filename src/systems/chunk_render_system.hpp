@@ -6,6 +6,8 @@
 #include "lve_frame_info.hpp"
 #include "lve_game_object.hpp"
 #include "lve_pipeline.hpp"
+#include "lve_descriptors.hpp"
+#include "lve_buffer.hpp"
 #include "lve_thread_pool.h"
 
 // std
@@ -42,6 +44,7 @@ public:
   size_t getDrawnChunks() const { return drawnChunks; }
 
 private:
+  void createMaterials();
   void createPipelineLayout(VkDescriptorSetLayout globalSetLayout, VkDescriptorSetLayout textureSetLayout);
   void createPipelines(VkRenderPass renderPass);
   void bindDescriptorSets(FrameInfo &frameInfo);
@@ -59,6 +62,11 @@ private:
   std::unique_ptr<LvePipeline> translucentPipeline;
   VkPipelineLayout pipelineLayout;
   VkDescriptorSet textureSet;
+  // Set 2: per-block material table (emission, fluid absorption, texture animation).
+  std::unique_ptr<LveDescriptorSetLayout> materialSetLayout;
+  std::unique_ptr<LveDescriptorPool> materialPool;
+  std::unique_ptr<LveBuffer> materialBuffer;
+  VkDescriptorSet materialSet = VK_NULL_HANDLE;
   std::array<glm::vec4, 6> frustum{}; // world-space planes (xyz normal, w offset), inside >= 0
   size_t drawnChunks = 0;
 

@@ -1,4 +1,8 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "global_ubo.glsl"
+#include "chunk_common.glsl"
 
 layout(location = 0) in vec4 fragColor;
 layout(location = 1) in vec3 fragPosWorld;
@@ -6,34 +10,19 @@ layout(location = 2) in vec3 fragNormalWorld;
 layout(location = 3) in vec2 fragUv;
 layout(location = 4) flat in float fragLayer;
 layout(location = 5) in float fragFluidDepth;
+layout(location = 6) in vec4 fragLight;
+layout(location = 7) in float fragAo;
+layout(location = 8) flat in uint fragBlock;
 
 layout(location = 0) out vec4 outColor;
-
-struct PointLight {
-  vec4 position; // ignore w
-  vec4 color;    // w is intensity
-};
-
-layout(set = 0, binding = 0) uniform GlobalUbo {
-  mat4 projection;
-  mat4 view;
-  mat4 invView;
-  vec4 sunPosition;
-  vec4 sunColor;
-  vec4 ambientLightColor;
-  PointLight pointLights[10];
-  int numLights;
-  float time;
-  vec4 fogColor;
-  vec4 fogParams;
-  vec4 skyColor;
-}
-ubo;
 
 layout(set = 1, binding = 0) uniform sampler2DArray blockTextures;
 
 // Specialization constant: true for the Cutout pipeline (alpha test instead of blending).
 layout(constant_id = 0) const bool ALPHA_TEST = false;
+
+// Voxel light level (0..1) to brightness: each level down is ~20% darker, like Minecraft.
+float levelBrightness(float level) { return level / (4.0 - 3.0 * level); }
 
 void main() {
   vec4 base = texture(blockTextures, vec3(fragUv, fragLayer)) * fragColor;
@@ -49,21 +38,20 @@ void main() {
   }
 
   vec3 surfaceNormal = normalize(fragNormalWorld);
-  vec3 light = ubo.ambientLightColor.xyz * ubo.ambientLightColor.w;
+  Material material = materials[fragBlock];
 
-  for (int i = 0; i < ubo.numLights; i++) {
-    PointLight pointLight = ubo.pointLights[i];
-    vec3 directionToLight = pointLight.position.xyz - fragPosWorld;
-    float attenuation = 1.0 / dot(directionToLight, directionToLight); // distance squared
-    float cosAngIncidence = max(dot(surfaceNormal, normalize(directionToLight)), 0);
-    light += pointLight.color.xyz * pointLight.color.w * attenuation * cosAngIncidence;
-  }
-
-  // Sun (directional)
+  // Sky light scales sun + ambient (no shadow maps yet: sky light is the only occlusion), block
+  // light adds coloured light from emitters, AO darkens creases. A little light everywhere so
+  // unlit caves stay readable.
+  float sky = levelBrightness(fragLight.x);
+  vec3 blockLight = vec3(levelBrightness(fragLight.y), levelBrightness(fragLight.z), levelBrightness(fragLight.w));
+  float ao = mix(0.35, 1.0, fragAo);
   float cosSun = max(dot(surfaceNormal, normalize(ubo.sunPosition.xyz)), 0);
-  light += ubo.sunColor.xyz * ubo.sunColor.w * cosSun;
+  vec3 light = sky * (ubo.ambientLightColor.xyz * ubo.ambientLightColor.w * ao +
+                      ubo.sunColor.xyz * ubo.sunColor.w * cosSun * mix(0.6, 1.0, fragAo));
+  light += blockLight * 1.4 * ao + vec3(0.012) * ao;
 
-  vec3 color = light * base.rgb;
+  vec3 color = light * base.rgb + base.rgb * material.emission.rgb;
   float alpha = base.a;
 
   vec3 cameraPos = ubo.invView[3].xyz;
@@ -71,22 +59,24 @@ void main() {
   bool underwater = ubo.fogParams.z > 0.5;
 
   if (fragFluidDepth >= 0.0) {
-    // Fluid surface. fragColor.a is the absorption coefficient (per block).
+    // Fluid surface: alpha from the material's absorption coefficient (per block).
+    float absorption = material.emission.w;
     float cosTheta = abs(dot(normalize(cameraPos - fragPosWorld), surfaceNormal));
+    vec3 sky = ubo.skyColor.rgb * levelBrightness(fragLight.x);
     if (!underwater) {
       // Light crossing the fluid travels ~depth / cos(theta); the longer the path, the more
       // of the fluid's own colour we see instead of what's behind it.
       float path = fragFluidDepth / max(cosTheta, 0.05);
-      float opacity = 1.0 - exp(-fragColor.a * path);
+      float opacity = 1.0 - exp(-absorption * path);
       // Schlick Fresnel (water F0 ~ 0.02): reflects the sky at grazing angles.
       float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 5.0);
-      color = mix(color, ubo.skyColor.rgb, fresnel);
+      color = mix(color, sky, fresnel);
       alpha = mix(opacity, 1.0, fresnel);
     } else {
       // From below: the sky is only visible inside Snell's window (~48.6 deg from straight
       // up); outside it the surface reflects the dark water (total internal reflection).
       float window = smoothstep(0.62, 0.72, cosTheta);
-      color = mix(ubo.fogColor.rgb, ubo.skyColor.rgb * 0.8 + color * 0.2, window);
+      color = mix(ubo.fogColor.rgb, sky * 0.8 + color * 0.2, window);
       alpha = mix(1.0, 0.55, window);
     }
   }

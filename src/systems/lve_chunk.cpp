@@ -1,6 +1,10 @@
 #include "lve_chunk.hpp"
 #include "lve_model.hpp"
 #include "systems/lve_block.hpp"
+#include "voxel_light.hpp"
+
+// libs
+#include <glm/gtc/packing.hpp>
 
 // std
 #include <algorithm>
@@ -65,33 +69,6 @@ const BlockTexture &textureForFace(const BlockProperties &props, Face face) {
   return props.side;
 }
 
-void appendFace(std::vector<LveModel::Vertex> &out, const std::array<LveModel::Vertex, 6> &face, glm::vec3 offset,
-                const BlockTexture &texture, glm::vec4 tint, float drop = 0.f) {
-  const glm::vec3 tex{static_cast<float>(texture.tile), static_cast<float>(texture.frames),
-                      static_cast<float>(texture.frameMs)};
-  for (auto vert : face) {
-    vert.position += offset;
-    vert.position.y += drop; // +y is down
-    vert.color = tint;
-    vert.tex = tex;
-    out.push_back(vert);
-  }
-}
-// Translucent faces become indexed quads so their draw order can be re-sorted cheaply.
-// Face vertices 0..5 are two triangles over corners A,B,C / A,D,B; keep A,B,C,D.
-void appendQuad(std::vector<LveModel::Vertex> &out, std::vector<glm::vec3> &centres,
-                const std::array<LveModel::Vertex, 6> &face, glm::vec3 offset, const BlockTexture &texture,
-                glm::vec4 tint, float drop) {
-  std::vector<LveModel::Vertex> six;
-  appendFace(six, face, offset, texture, tint, drop);
-  glm::vec3 centre{0.f};
-  for (int corner : {0, 1, 2, 4}) {
-    out.push_back(six[corner]);
-    centre += six[corner].position;
-  }
-  centres.push_back(centre / 4.f);
-}
-
 void appendQuadIndices(std::vector<uint32_t> &indices, uint32_t quad) {
   const uint32_t base = quad * 4;
   for (uint32_t i : {0u, 1u, 2u, 0u, 3u, 1u})
@@ -119,47 +96,63 @@ std::vector<uint32_t> sortedQuadIndices(const std::vector<glm::vec3> &centres, g
 std::atomic<uint64_t> nextGeometryGeneration{1};
 } // namespace
 
+std::shared_ptr<const ChunkData> LveChunk::neighbourData(int dx, int dz) {
+  if (dx == 0 && dz == 0)
+    return data();
+  std::shared_ptr<LveChunk> neighbour;
+  {
+    std::lock_guard<std::mutex> lock(m_neighbourMutex);
+    neighbour = m_neighbours[(dx + 1) * 3 + (dz + 1)].lock();
+  }
+  if (neighbour && !neighbour->unloaded)
+    return neighbour->data();
+  return generator->generate(m_pos_x + dx, m_pos_z + dz); // not loaded: same result, just slower
+}
+
 void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   if (unloaded)
     return;
   hasStartedThread = true;
   dirtyMesh = false; // a remesh request arriving from now on schedules another run
 
-  // Blocks to mesh: the generated chunk, plus player edits on a private copy if there are any.
   std::shared_ptr<const ChunkData> generated = data();
+  std::array<std::shared_ptr<const ChunkData>, 9> around;
+  for (int dx = -1; dx <= 1; dx++)
+    for (int dz = -1; dz <= 1; dz++)
+      around[(dx + 1) * 3 + (dz + 1)] = neighbourData(dx, dz);
+  if (unloaded)
+    return;
   const auto meshStart = std::chrono::steady_clock::now();
-  const BlockEdits editSnapshot = edits.snapshotAround(m_pos_x, m_pos_z);
-  std::shared_ptr<const ChunkData> blocks = generated;
-  if (!editSnapshot.empty()) {
-    auto edited = std::make_shared<ChunkData>(*generated);
-    for (const auto &[pos, state] : editSnapshot)
-      edited->set(pos.x, pos.y, pos.z, state);
-    blocks = std::move(edited);
-  }
-  auto getBlock = [&blocks](int32_t x, int32_t y, int32_t z) { return blocks->get(x, y, z); };
 
-  // Sky light approximation (no light propagation yet): per column, the highest block that
-  // blocks light (opaque or leaves). A face whose open side is below it is dimmed by depth, so
-  // caves get dark and overhangs, floating islands and canopies cast shade.
-  std::vector<int> skyTop(ChunkData::SIZE_X * ChunkData::SIZE_Z, CHUNK_SIZE_Y);
-  for (int px = 0; px < ChunkData::SIZE_X; px++)
-    for (int pz = 0; pz < ChunkData::SIZE_Z; pz++) {
-      const int x = blocks->originX() + px, z = blocks->originZ() + pz;
-      for (int y = 0; y < CHUNK_SIZE_Y; y++) {
-        const BlockProperties &p = blockProperties(blocks->get(x, y, z));
-        if (p.layer == RenderLayer::Solid || (p.layer == RenderLayer::Cutout && p.shape == BlockShape::Cube)) {
-          skyTop[px * ChunkData::SIZE_Z + pz] = y;
-          break;
-        }
-      }
+  // Blocks within light range (this chunk +- RADIUS), with player edits applied, then light.
+  const int global_x = m_pos_x * CHUNK_SIZE_X;
+  const int global_z = m_pos_z * CHUNK_SIZE_Z;
+  auto volume = std::make_unique<LightVolume>();
+  volume->originX = global_x - LightVolume::RADIUS;
+  volume->originZ = global_z - LightVolume::RADIUS;
+  for (int lx = 0; lx < LightVolume::SIZE; lx++) {
+    const int x = volume->originX + lx;
+    const int dx = x < global_x ? -1 : (x >= global_x + CHUNK_SIZE_X ? 1 : 0);
+    for (int lz = 0; lz < LightVolume::SIZE; lz++) {
+      const int z = volume->originZ + lz;
+      const int dz = z < global_z ? -1 : (z >= global_z + CHUNK_SIZE_Z ? 1 : 0);
+      const ChunkData &source = *around[(dx + 1) * 3 + (dz + 1)];
+      BlockState *column = &volume->blocks[LightVolume::index(lx, 0, lz)];
+      for (int y = 0; y < CHUNK_SIZE_Y; y++)
+        column[y] = source.get(x, y, z);
     }
-  // Light at an open block position (x, y, z), 0.22..1: dark enough to read as a cave, light
-  // enough to see without light sources.
-  auto skyLight = [&](int32_t x, int32_t y, int32_t z) {
-    const int top = skyTop[(x - blocks->originX()) * ChunkData::SIZE_Z + (z - blocks->originZ())];
-    if (y < top)
-      return 1.f;
-    return std::clamp(1.f - static_cast<float>(y - top + 1) / 18.f, 0.22f, 1.f);
+  }
+  for (const auto &[pos, state] : edits.snapshotAround(m_pos_x, m_pos_z))
+    volume->set(pos.x, pos.y, pos.z, state);
+  volume->compute();
+  const LightVolume &light = *volume;
+  auto getBlock = [&light](int32_t x, int32_t y, int32_t z) { return light.get(x, y, z); };
+
+  // Blocks that darken corners next to them (voxel ambient occlusion).
+  auto occludes = [&](int32_t x, int32_t y, int32_t z) {
+    const BlockProperties &p = blockProperties(getBlock(x, y, z));
+    return p.shape == BlockShape::Cube && p.lightOpacity > 0 &&
+           (p.layer == RenderLayer::Solid || p.layer == RenderLayer::Cutout);
   };
 
   static const auto faceVertices = [] {
@@ -169,22 +162,68 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
     return result;
   }();
 
-  std::array<std::vector<LveModel::Vertex>, RENDER_LAYER_COUNT> layerVertices{};
+  std::array<std::vector<ChunkVertex>, RENDER_LAYER_COUNT> layerVertices{};
   // How many blocks of `fluid` there are from (x, y, z) downward (+y is down).
   auto fluidColumnDepth = [&getBlock](int32_t cx, int32_t cy, int32_t cz, BlockState fluid) {
-    constexpr int MAX_DEPTH = 64; // beyond this the fluid is opaque anyway
+    constexpr int MAX_DEPTH = 63; // beyond this the fluid is opaque anyway (and it fits the vertex)
     int depth = 0;
     while (depth < MAX_DEPTH && cy + depth < CHUNK_SIZE_Y && getBlock(cx, cy + depth, cz) == fluid)
       depth++;
     return static_cast<float>(depth);
   };
 
-  std::vector<LveModel::Vertex> translucentVertices;
+  // Smooth light + AO at one corner of a face: the open cell in front of the face and the three
+  // cells around the corner on that side (the corner one only counts if it isn't sealed off).
+  struct Corner {
+    glm::vec4 light; // sky, r, g, b in 0..1
+    int ao;          // 0..3
+  };
+  auto cornerLight = [&](glm::ivec3 open, glm::ivec3 side1, glm::ivec3 side2) {
+    const bool s1 = occludes(open.x + side1.x, open.y + side1.y, open.z + side1.z);
+    const bool s2 = occludes(open.x + side2.x, open.y + side2.y, open.z + side2.z);
+    const glm::ivec3 diagonal = open + side1 + side2;
+    const bool c = (s1 && s2) || occludes(diagonal.x, diagonal.y, diagonal.z);
+    Corner result{};
+    result.ao = (s1 && s2) ? 0 : 3 - (static_cast<int>(s1) + static_cast<int>(s2) + static_cast<int>(c));
+    glm::vec4 sum{0.f};
+    int count = 0;
+    auto add = [&](glm::ivec3 p, bool blocked) {
+      if (blocked)
+        return;
+      const LightVolume::Level l = light.lightAt(p.x, p.y, p.z);
+      sum += glm::vec4{l.sky, l.r, l.g, l.b};
+      count++;
+    };
+    add(open, false);
+    add(open + side1, s1);
+    add(open + side2, s2);
+    add(diagonal, c);
+    result.light = sum / (15.f * static_cast<float>(count));
+    return result;
+  };
+
+  auto makeVertex = [](glm::vec3 position, uint32_t normal, glm::vec2 uv, uint32_t tile, BlockState id,
+                       glm::vec4 tint, glm::vec4 lightLevel, int ao, float fluidDepth) {
+    ChunkVertex v{};
+    v.position[0] = glm::packHalf1x16(position.x);
+    v.position[1] = glm::packHalf1x16(position.y);
+    v.position[2] = glm::packHalf1x16(position.z);
+    v.position[3] = glm::packHalf1x16(static_cast<float>(tile));
+    v.normalUv = static_cast<uint8_t>(normal | (uv.x > 0.5f ? 8u : 0u) | (uv.y > 0.5f ? 16u : 0u));
+    v.blockId = static_cast<uint8_t>(id);
+    v.fluidDepth = static_cast<uint8_t>(std::clamp(fluidDepth * 4.f + 0.5f, 0.f, 255.f));
+    v.ao = static_cast<uint8_t>(ao);
+    for (int i = 0; i < 4; i++) {
+      v.light[i] = static_cast<uint8_t>(std::clamp(lightLevel[i] * 255.f + 0.5f, 0.f, 255.f));
+      v.tint[i] = static_cast<uint8_t>(std::clamp(tint[i] * 0.5f * 255.f + 0.5f, 0.f, 255.f));
+    }
+    return v;
+  };
+
+  std::vector<ChunkVertex> translucentVertices;
   std::vector<glm::vec3> translucentCentres;
 
   int minY = CHUNK_SIZE_Y, maxY = -1; // rows that produced geometry
-  const int global_x = m_pos_x * CHUNK_SIZE_X;
-  const int global_z = m_pos_z * CHUNK_SIZE_Z;
 
   for (auto x = global_x; x < global_x + CHUNK_SIZE_X; x++) {
     for (auto z = global_z; z < global_z + CHUNK_SIZE_Z; z++) {
@@ -195,34 +234,28 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           continue;
         minY = std::min(minY, y);
         maxY = std::max(maxY, y);
+        const glm::vec3 offset{x - global_x, y, z - global_z};
 
         if (props.shape == BlockShape::Cross) {
-          // Plants: always drawn (nothing hides them), slight brightness variation.
+          // Plants: always drawn (nothing hides them), lit like an upward face at their cell.
           static const auto cross = Block::crossVertices();
           const float jitter = 0.9f + 0.1f * blockNoise(x, y, z);
           glm::vec3 color = glm::vec3(props.tint) * jitter;
           if (props.biomeTint)
-            color *= blocks->tintAt(x, z);
-          const glm::vec4 tint{color * skyLight(x, y, z), 1.f};
-          const glm::vec3 tex{static_cast<float>(props.side.tile), 1.f, 0.f};
-          const glm::vec3 offset{x - global_x, y, z - global_z};
+            color *= generated->tintAt(x, z);
+          const LightVolume::Level l = light.lightAt(x, y, z);
+          const glm::vec4 level = glm::vec4{l.sky, l.r, l.g, l.b} / 15.f;
           auto &out = layerVertices[static_cast<size_t>(props.layer)];
-          for (auto vert : cross) {
-            vert.position += offset;
-            vert.color = tint;
-            vert.tex = tex;
-            out.push_back(vert);
-          }
+          for (const auto &vert : cross)
+            out.push_back(makeVertex(vert.position + offset, 0, vert.uv, props.side.tile, state,
+                                     glm::vec4{color, 1.f}, level, 3, 0.f));
           continue;
         }
 
-        // Slight per-block brightness variation; alpha comes from the block's tint, or is the
-        // absorption coefficient for fluids (see BlockProperties::absorption).
+        // Slight per-block brightness variation (not for fluids: it would show as stripes).
         const bool fluid = props.absorption > 0.f;
         const float jitter = fluid ? 1.f : 0.92f + 0.08f * blockNoise(x, y, z);
-        const glm::vec4 tint{glm::vec3(props.tint) * jitter, fluid ? props.absorption : props.tint.a};
-        const glm::vec3 offset{x - global_x, y, z - global_z};
-        auto &vertices = layerVertices[static_cast<size_t>(props.layer)];
+        const glm::vec4 tint{glm::vec3(props.tint) * jitter, props.tint.a};
 
         for (size_t i = 0; i < FACES.size(); i++) {
           const FaceInfo &f = FACES[i];
@@ -233,38 +266,75 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           // shortening too, but a flat sea never has those.
           const float drop = (f.face == Face::Top && neighbor != state) ? props.surfaceDrop : 0.f;
           glm::vec4 faceTint = tint;
-          if (!props.emissive)
-            faceTint = glm::vec4(glm::vec3(faceTint) * skyLight(x + f.dx, y + f.dy, z + f.dz), faceTint.a);
           if (props.biomeTint && (!props.biomeTintTopOnly || f.face == Face::Top))
-            faceTint = glm::vec4(glm::vec3(tint) * blocks->tintAt(x, z), tint.a);
+            faceTint = glm::vec4(glm::vec3(tint) * generated->tintAt(x, z), tint.a);
+          const uint32_t tile = textureForFace(props, f.face).tile;
+
+          // Tangent axes of the face: the two axes its normal doesn't use.
+          const glm::ivec3 normal{f.dx, f.dy, f.dz};
+          const glm::ivec3 open = glm::ivec3{x, y, z} + normal;
+          const glm::ivec3 axisA = f.dx != 0 ? glm::ivec3{0, 1, 0} : glm::ivec3{1, 0, 0};
+          const glm::ivec3 axisB = f.dz != 0 ? glm::ivec3{0, 1, 0} : glm::ivec3{0, 0, 1};
+          auto cornerOf = [&](glm::vec3 local) {
+            const int sa = glm::dot(glm::vec3(axisA), local) > 0.f ? 1 : -1;
+            const int sb = glm::dot(glm::vec3(axisB), local) > 0.f ? 1 : -1;
+            return cornerLight(open, axisA * sa, axisB * sb);
+          };
+
+          // The face's 6 vertices are triangles A,B,C / A,D,B (A..D = vertices 0, 1, 2, 4).
+          std::array<ChunkVertex, 4> quad;
+          std::array<int, 4> aos;
+          const int corners[4] = {0, 1, 2, 4};
+          for (int k = 0; k < 4; k++) {
+            const LveModel::Vertex &src = faceVertices[i][corners[k]];
+            const Corner c = cornerOf(src.position);
+            glm::vec3 position = src.position + offset;
+            position.y += drop; // +y is down
+            quad[k] = makeVertex(position, static_cast<uint32_t>(i), src.uv, tile, state, faceTint, c.light, c.ao,
+                                 fluid ? 1.f : 0.f);
+            aos[k] = c.ao;
+          }
+
           if (props.layer == RenderLayer::Translucent) {
-            appendQuad(translucentVertices, translucentCentres, faceVertices[i], offset,
-                       textureForFace(props, f.face), faceTint, drop);
-            if (fluid) {
-              // Fluid depth behind each corner. Exposed top faces average the 4 columns around
-              // the corner (land counts as 0, so shores fade out smoothly); other faces are
-              // treated as one block thick.
-              for (size_t v = translucentVertices.size() - 4; v < translucentVertices.size(); v++) {
-                auto &vert = translucentVertices[v];
-                if (f.face != Face::Top) {
-                  vert.fluidDepth = 1.f;
-                  continue;
-                }
-                const int sx = vert.position.x > offset.x ? 1 : -1;
-                const int sz = vert.position.z > offset.z ? 1 : -1;
+            if (fluid && f.face == Face::Top) {
+              // Fluid depth behind each corner: average of the 4 columns around it (land counts
+              // as 0, so shores fade out smoothly). Other faces count as one block thick.
+              for (int k = 0; k < 4; k++) {
+                const glm::vec3 local = faceVertices[i][corners[k]].position;
+                const int sx = local.x > 0.f ? 1 : -1;
+                const int sz = local.z > 0.f ? 1 : -1;
                 const float total = fluidColumnDepth(x, y, z, state) + fluidColumnDepth(x + sx, y, z, state) +
                                     fluidColumnDepth(x, y, z + sz, state) +
                                     fluidColumnDepth(x + sx, y, z + sz, state);
-                vert.fluidDepth = std::max(total / 4.f - drop, 0.f);
+                quad[k].fluidDepth = static_cast<uint8_t>(
+                    std::clamp(std::max(total / 4.f - drop, 0.f) * 4.f + 0.5f, 0.f, 255.f));
               }
             }
+            glm::vec3 centre{0.f};
+            for (int k = 0; k < 4; k++) {
+              translucentVertices.push_back(quad[k]);
+              centre += faceVertices[i][corners[k]].position;
+            }
+            centre = centre / 4.f + offset;
+            centre.y += drop;
+            translucentCentres.push_back(centre);
           } else {
-            appendFace(vertices, faceVertices[i], offset, textureForFace(props, f.face), faceTint, drop);
+            // Split the quad along the diagonal with the brighter AO so occlusion gradients
+            // don't show the triangle seam ("anisotropy" fix).
+            auto &out = layerVertices[static_cast<size_t>(props.layer)];
+            if (aos[0] + aos[1] >= aos[2] + aos[3]) {
+              for (int k : {0, 1, 2, 0, 3, 1})
+                out.push_back(quad[k]);
+            } else {
+              for (int k : {2, 3, 0, 2, 1, 3})
+                out.push_back(quad[k]);
+            }
           }
         }
       }
     }
   }
+  volume.reset();
 
   meshMicros += static_cast<uint64_t>(
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - meshStart).count());
@@ -275,7 +345,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   LayerModels models{};
   for (size_t layer = 0; layer < RENDER_LAYER_COUNT; layer++) {
     if (!layerVertices[layer].empty())
-      models[layer] = LveModel::createModelFromBuffers(lveDevice, layerVertices[layer], {}, &batch);
+      models[layer] = ChunkMesh::create(lveDevice, layerVertices[layer], batch);
   }
 
   // Translucent: sorted for the camera position at enqueue time, so a fresh mesh never shows
@@ -283,7 +353,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   TranslucentDraw translucent{};
   if (!translucentVertices.empty()) {
     auto geometry = std::make_shared<TranslucentGeometry>();
-    geometry->vertices = LveModel::createModelFromBuffers(lveDevice, translucentVertices, {}, &batch);
+    geometry->vertices = ChunkMesh::create(lveDevice, translucentVertices, batch);
     geometry->quadCentres = std::move(translucentCentres);
     geometry->generation = nextGeometryGeneration++;
 

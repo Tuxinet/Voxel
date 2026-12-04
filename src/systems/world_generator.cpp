@@ -288,6 +288,8 @@ BlockState choosePlant(Biome biome, BlockState ground, float r, float patch, flo
   case Biome::MushroomFields:
     if (!grassy)
       break;
+    if (r < 0.025f)
+      return BlockState::GLOW_MUSHROOM;
     if (r < 0.08f)
       return BlockState::MUSHROOM_RED;
     if (r < 0.16f)
@@ -873,6 +875,67 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
       if (feature != Feature::None)
         stampFeature(canvas, feature, lx, ground, lz, hash(x, 6, z, seed));
     }
+  }
+
+  // --- 4b. Cave lights: glowing crystal clusters on cave walls/ceilings/floors and glow mushrooms
+  // on cave floors, at least 8 blocks below the ground. Decisions only look at terrain (crystals
+  // count as air), so clusters overlapping each other or a chunk border come out the same in
+  // every chunk; clusters have radius <= 2, within the work margin.
+  {
+    auto solidRock = [](BlockState s) {
+      return s != BlockState::LAVA && s != BlockState::GLOW_CRYSTAL && blockProperties(s).layer == RenderLayer::Solid;
+    };
+    auto open = [](BlockState s) { return s == BlockState::AIR || s == BlockState::GLOW_CRYSTAL; };
+    auto deepEnough = [&](int lx, int lz, int y) {
+      const int ground = groundY[lx * WORK + lz];
+      return ground >= 0 && y > ground + 8 && CHUNK_SIZE_Y - y > LAVA_LEVEL + 1;
+    };
+    // A cell where a crystal can grow: open, deep, and touching rock.
+    auto attachable = [&](int lx, int y, int lz) {
+      if (lx < 1 || lz < 1 || lx >= WORK - 1 || lz >= WORK - 1 || y < 1 || y >= CHUNK_SIZE_Y - 1)
+        return false;
+      if (!open(column(lx, lz)[y]) || !deepEnough(lx, lz, y))
+        return false;
+      return solidRock(column(lx, lz)[y - 1]) || solidRock(column(lx, lz)[y + 1]) ||
+             solidRock(column(lx - 1, lz)[y]) || solidRock(column(lx + 1, lz)[y]) ||
+             solidRock(column(lx, lz - 1)[y]) || solidRock(column(lx, lz + 1)[y]);
+    };
+    constexpr int CRYSTAL_CELL = 9, CRYSTAL_CELL_Y = 10;
+    const int ccx0 = floorDiv(x0, CRYSTAL_CELL), ccx1 = floorDiv(x0 + WORK - 1, CRYSTAL_CELL);
+    const int ccz0 = floorDiv(z0, CRYSTAL_CELL), ccz1 = floorDiv(z0 + WORK - 1, CRYSTAL_CELL);
+    for (int ccx = ccx0; ccx <= ccx1; ccx++)
+      for (int ccz = ccz0; ccz <= ccz1; ccz++)
+        for (int ccy = 0; ccy < CHUNK_SIZE_Y / CRYSTAL_CELL_Y; ccy++) {
+          uint32_t h = hash(ccx * 17 + ccy, 4243, ccz, seed);
+          if ((h & 255) > 110)
+            continue; // ~43% of cells try
+          const int lx = ccx * CRYSTAL_CELL + static_cast<int>((h >> 8) % CRYSTAL_CELL) - x0;
+          const int lz = ccz * CRYSTAL_CELL + static_cast<int>((h >> 12) % CRYSTAL_CELL) - z0;
+          const int y = ccy * CRYSTAL_CELL_Y + static_cast<int>((h >> 16) % CRYSTAL_CELL_Y);
+          if (!attachable(lx, y, lz))
+            continue;
+          column(lx, lz)[y] = BlockState::GLOW_CRYSTAL;
+          const int size = 2 + static_cast<int>((h >> 24) % 6);
+          int px = lx, py = y, pz = lz;
+          for (int i = 0; i < size; i++) {
+            h = h * 1664525u + 1013904223u;
+            px = std::clamp(px + static_cast<int>((h >> 16) % 3) - 1, lx - 2, lx + 2);
+            py = std::clamp(py + static_cast<int>((h >> 20) % 3) - 1, y - 2, y + 2);
+            pz = std::clamp(pz + static_cast<int>((h >> 24) % 3) - 1, lz - 2, lz + 2);
+            if (attachable(px, py, pz))
+              column(px, pz)[py] = BlockState::GLOW_CRYSTAL;
+          }
+        }
+    for (int lx = 0; lx < WORK; lx++)
+      for (int lz = 0; lz < WORK; lz++) {
+        BlockState *blocks = column(lx, lz);
+        for (int y = 1; y < CHUNK_SIZE_Y - 1; y++) {
+          if (blocks[y] != BlockState::AIR || !solidRock(blocks[y + 1]) || !deepEnough(lx, lz, y))
+            continue;
+          if (random01(x0 + lx, (z0 + lz) * 263 + y * 7919, 7, seed) < 0.015f)
+            blocks[y] = BlockState::GLOW_MUSHROOM;
+        }
+      }
   }
 
   // --- 5. Copy the chunk plus its one-block border into ChunkData.
