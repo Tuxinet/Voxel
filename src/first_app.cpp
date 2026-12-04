@@ -22,6 +22,7 @@
 #include <glm/gtc/constants.hpp>
 
 // std
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -38,12 +39,15 @@ constexpr int32_t RENDER_DISTANCE_CHUNKS = 15;
 
 // Colours are linear (the swapchain is sRGB).
 constexpr glm::vec3 SKY_COLOR{0.2f, 0.4f, 0.9f};
-constexpr glm::vec3 UNDERWATER_COLOR{0.01f, 0.05f, 0.18f};
+constexpr glm::vec3 SHALLOW_WATER_COLOR{0.02f, 0.13f, 0.24f};
+constexpr glm::vec3 DEEP_WATER_COLOR{0.003f, 0.02f, 0.06f};
 
 struct Fog {
   glm::vec3 color;
   float start;
   float end;
+  float density = 0.f; // > 0: exponential fog (start still applies), else linear start..end
+  bool underwater = false;
 };
 
 // Underwater if the camera is in a water block and, in the topmost water block, below the
@@ -57,9 +61,21 @@ bool isUnderwater(LveWorld &world, glm::vec3 position) {
   return position.y > surfaceY;
 }
 
+// Blocks of water above the camera (0 just below the surface).
+float waterAbove(LveWorld &world, glm::vec3 position) {
+  constexpr int MAX = 64;
+  int blocks = 0;
+  while (blocks < MAX && world.blockAtPosition(position - glm::vec3{0.f, blocks + 1.f, 0.f}) == BlockState::WATER)
+    blocks++;
+  return static_cast<float>(blocks);
+}
+
 Fog fogFor(LveWorld &world, glm::vec3 cameraPosition) {
-  if (isUnderwater(world, cameraPosition))
-    return {UNDERWATER_COLOR, 2.f, 28.f};
+  if (isUnderwater(world, cameraPosition)) {
+    // Exponential: ~50% at 14 blocks, ~90% at 46. Darker the deeper you are.
+    const float depth = std::min(waterAbove(world, cameraPosition) / 40.f, 1.f);
+    return {glm::mix(SHALLOW_WATER_COLOR, DEEP_WATER_COLOR, depth), 0.f, 0.f, 0.05f, true};
+  }
   // Fade out before the edge of the loaded area so chunks don't pop in visibly.
   const float edge = static_cast<float>(RENDER_DISTANCE_CHUNKS * CHUNK_SIZE_X) - CHUNK_SIZE_X;
   return {SKY_COLOR, edge * 0.55f, edge};
@@ -189,7 +205,8 @@ void FirstApp::run() {
       ubo.inverseView = camera.getInverseView();
       ubo.time = std::chrono::duration<float>(newTime - startTime).count();
       ubo.fogColor = glm::vec4(fog.color, 1.f);
-      ubo.fogParams = glm::vec4(fog.start, fog.end, 0.f, 0.f);
+      ubo.fogParams = glm::vec4(fog.start, fog.end, fog.underwater ? 1.f : 0.f, fog.density);
+      ubo.skyColor = glm::vec4(SKY_COLOR, 1.f);
       pointLightSystem.update(frameInfo, ubo);
       uboBuffers[frameIndex]->writeToBuffer(&ubo);
       uboBuffers[frameIndex]->flush();

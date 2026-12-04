@@ -127,6 +127,14 @@ table row (same order).
 - To add tiles: append to `TILES` in `tools/build_sheet.py` (keep existing order), extract
   the Kenney pack, run the script. It rewrites `blocks.png` and `block_textures.hpp`.
 - Liquids: `surfaceDrop` (water 0.125) sinks the top face when the block above differs.
+- Fluids (`absorption > 0`, i.e. water): opacity isn't a constant. The mesher stores the
+  depth of fluid behind each surface corner (`Vertex::fluidDepth`, averaged over the 4
+  columns around the corner, land = 0, so shores fade out), and `chunk.frag` uses
+  `1 - exp(-absorption * depth / cosθ)` plus Schlick Fresnel towards `skyColor`. For fluid
+  vertices `color.a` carries the absorption coefficient. From below (underwater flag in
+  `fogParams.z`) the surface shows the sky only inside Snell's window, else it's dark (total
+  internal reflection). Vertical depth is exact for a flat sea; a depth-buffer read would
+  handle arbitrary shapes (needs a second subpass / depth input attachment).
 
 ### Translucent sorting
 
@@ -141,15 +149,18 @@ near via a sorted index buffer:
   meanwhile (geometry pointer changed → result dropped).
 - Dev aids: `VOXEL_SORT_TEST=1` floats a 3D checkerboard of ice/water cubes near spawn
   (pose `16,124,28,-0.46,0` looks at it); `VOXEL_NO_SORT=1` disables quad sorting to compare.
+- Good test poses for water: shore `-10,146,0,-0.35,1.5708`, underwater `90,165,0,0,1.5708`
+  (the coast runs along x ≈ 0 near z = 0; the sea deepens towards +x).
 
 ## Fog and sky
 
 - `FirstApp` (`fogFor`) picks fog each frame: above water, linear distance fog to the sky
   colour, ending one chunk before the render-distance edge (hides chunk pop-in). Underwater
-  (camera in water and below the lowered surface), dense dark-blue fog over ~28 blocks.
+  (camera in water and below the lowered surface), exponential fog (`fogParams.w` density,
+~50% at 14 blocks) whose colour darkens with the water depth above the camera.
 - Fog colour doubles as the clear/sky colour (`LveRenderer::setClearColor`). Colours are
   linear; the swapchain is sRGB.
-- `GlobalUbo` grew `time`, `fogColor`, `fogParams`. glm vec4s need `alignas(16)` to match
+- `GlobalUbo` grew `time`, `fogColor`, `fogParams`, `skyColor`. glm vec4s need `alignas(16)` to match
   std140, so keep that pattern when adding fields, and update every shader's UBO block.
 - Main-thread terrain queries go through `LveWorld::getBlock`/`blockAtPosition` →
   `LveChunk::sampleBlock` (uncached, thread-safe). Never call `LveChunk::getBlock` from the

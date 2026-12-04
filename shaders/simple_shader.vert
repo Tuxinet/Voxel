@@ -4,7 +4,9 @@ layout(location = 0) in vec3 position;
 layout(location = 1) in vec4 color;
 layout(location = 2) in vec3 normal;
 layout(location = 3) in vec2 uv;
-layout(location = 4) in vec3 tex; // unused here; declared so the shared vertex layout is fully consumed
+// Unused here; declared so the shared vertex layout is fully consumed.
+layout(location = 4) in vec3 tex;
+layout(location = 5) in float fluidDepth;
 
 layout(location = 0) out vec3 fragColor;
 layout(location = 1) out vec3 fragPosWorld;
@@ -27,6 +29,7 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
   float time;
   vec4 fogColor;
   vec4 fogParams;
+  vec4 skyColor;
 }
 ubo;
 

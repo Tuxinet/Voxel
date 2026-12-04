@@ -26,7 +26,7 @@ namespace std {
 template <> struct hash<lve::LveModel::Vertex> {
   size_t operator()(lve::LveModel::Vertex const &vertex) const {
     size_t seed = 0;
-    lve::hashCombine(seed, vertex.position, vertex.color, vertex.normal, vertex.uv, vertex.tex);
+    lve::hashCombine(seed, vertex.position, vertex.color, vertex.normal, vertex.uv, vertex.tex, vertex.fluidDepth);
     return seed;
   }
 };
@@ -153,6 +153,7 @@ std::vector<VkVertexInputAttributeDescription> LveModel::Vertex::getAttributeDes
   attributeDescriptions.push_back({2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)});
   attributeDescriptions.push_back({3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)});
   attributeDescriptions.push_back({4, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, tex)});
+  attributeDescriptions.push_back({5, 0, VK_FORMAT_R32_SFLOAT, offsetof(Vertex, fluidDepth)});
 
   return attributeDescriptions;
 }

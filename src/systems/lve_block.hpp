@@ -38,12 +38,16 @@ struct BlockProperties {
   // How far the top face sinks when the block above is different (liquids sit below the
   // block grid, Minecraft-style). 0 for full blocks.
   float surfaceDrop = 0.f;
+  // > 0 makes the block a fluid: opacity then grows with the depth of fluid you look
+  // through (Beer-Lambert, per block) instead of using tint.a, and the surface reflects
+  // the sky at grazing angles. tint.rgb is the fluid's colour.
+  float absorption = 0.f;
 };
 
 inline const BlockProperties &blockProperties(BlockState state) {
   static const std::array<BlockProperties, BLOCK_STATE_COUNT> table{{
       /* AIR   */ {RenderLayer::None, {0}, {0}, {0}},
-      /* WATER */ {RenderLayer::Translucent, {tex::WATER}, {tex::WATER}, {tex::WATER}, {0.3f, 0.55f, 0.95f, 0.7f}, 0.125f},
+      /* WATER */ {RenderLayer::Translucent, {tex::WATER}, {tex::WATER}, {tex::WATER}, {0.12f, 0.32f, 0.55f, 1.f}, 0.125f, 0.3f},
       /* STONE */ {RenderLayer::Solid, {tex::STONE}, {tex::STONE}, {tex::STONE}},
       /* DIRT  */ {RenderLayer::Solid, {tex::DIRT}, {tex::DIRT}, {tex::DIRT}},
       /* GRASS */ {RenderLayer::Solid, {tex::GRASS_TOP}, {tex::GRASS_SIDE}, {tex::DIRT}},

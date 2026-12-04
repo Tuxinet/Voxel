@@ -166,6 +166,15 @@ void LveChunk::generateMeshes() {
   }();
 
   std::array<std::vector<LveModel::Vertex>, RENDER_LAYER_COUNT> layerVertices{};
+  // How many blocks of `fluid` there are from (x, y, z) downward (+y is down).
+  auto fluidColumnDepth = [this](int32_t cx, int32_t cy, int32_t cz, BlockState fluid) {
+    constexpr int MAX_DEPTH = 64; // beyond this the fluid is opaque anyway
+    int depth = 0;
+    while (depth < MAX_DEPTH && cy + depth < CHUNK_SIZE_Y && getBlock(cx, cy + depth, cz).state == fluid)
+      depth++;
+    return static_cast<float>(depth);
+  };
+
   std::vector<LveModel::Vertex> translucentVertices;
   std::vector<glm::vec3> translucentCentres;
 
@@ -180,9 +189,11 @@ void LveChunk::generateMeshes() {
         if (props.layer == RenderLayer::None)
           continue;
 
-        // Slight per-block brightness variation; alpha comes from the block's tint.
-        const float jitter = 0.92f + 0.08f * blockNoise(x, y, z);
-        const glm::vec4 tint{glm::vec3(props.tint) * jitter, props.tint.a};
+        // Slight per-block brightness variation; alpha comes from the block's tint, or is the
+        // absorption coefficient for fluids (see BlockProperties::absorption).
+        const bool fluid = props.absorption > 0.f;
+        const float jitter = fluid ? 1.f : 0.92f + 0.08f * blockNoise(x, y, z);
+        const glm::vec4 tint{glm::vec3(props.tint) * jitter, fluid ? props.absorption : props.tint.a};
         const glm::vec3 offset{x - global_x, y, z - global_z};
         auto &vertices = layerVertices[static_cast<size_t>(props.layer)];
 
@@ -197,6 +208,24 @@ void LveChunk::generateMeshes() {
           if (props.layer == RenderLayer::Translucent) {
             appendQuad(translucentVertices, translucentCentres, faceVertices[i], offset,
                        textureForFace(props, f.face), tint, drop);
+            if (fluid) {
+              // Fluid depth behind each corner. Exposed top faces average the 4 columns around
+              // the corner (land counts as 0, so shores fade out smoothly); other faces are
+              // treated as one block thick.
+              for (size_t v = translucentVertices.size() - 4; v < translucentVertices.size(); v++) {
+                auto &vert = translucentVertices[v];
+                if (f.face != Face::Top) {
+                  vert.fluidDepth = 1.f;
+                  continue;
+                }
+                const int sx = vert.position.x > offset.x ? 1 : -1;
+                const int sz = vert.position.z > offset.z ? 1 : -1;
+                const float total = fluidColumnDepth(x, y, z, state) + fluidColumnDepth(x + sx, y, z, state) +
+                                    fluidColumnDepth(x, y, z + sz, state) +
+                                    fluidColumnDepth(x + sx, y, z + sz, state);
+                vert.fluidDepth = std::max(total / 4.f - drop, 0.f);
+              }
+            }
           } else {
             appendFace(vertices, faceVertices[i], offset, textureForFace(props, f.face), tint, drop);
           }

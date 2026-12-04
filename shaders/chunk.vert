@@ -5,12 +5,14 @@ layout(location = 1) in vec4 color; // tint, alpha = opacity
 layout(location = 2) in vec3 normal;
 layout(location = 3) in vec2 uv;
 layout(location = 4) in vec3 tex; // (first tile, frame count, ms per frame)
+layout(location = 5) in float fluidDepth; // fluids: depth behind the vertex in blocks, else < 0
 
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec3 fragPosWorld;
 layout(location = 2) out vec3 fragNormalWorld;
 layout(location = 3) out vec2 fragUv;
 layout(location = 4) flat out float fragLayer;
+layout(location = 5) out float fragFluidDepth;
 
 struct PointLight {
   vec4 position; // ignore w
@@ -29,6 +31,7 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
   float time;
   vec4 fogColor;
   vec4 fogParams;
+  vec4 skyColor;
 }
 ubo;
 
@@ -46,6 +49,7 @@ void main() {
   fragPosWorld = positionWorld.xyz;
   fragColor = color;
   fragUv = uv;
+  fragFluidDepth = fluidDepth;
 
   // Animated textures are consecutive tiles; pick the current frame.
   float frame = 0.0;

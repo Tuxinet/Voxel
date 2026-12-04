@@ -23,13 +23,16 @@ public:
     glm::vec3 normal{};
     glm::vec2 uv{};
     glm::vec3 tex{0.f, 1.f, 0.f}; // texture array: (first tile, frame count, ms per frame)
+    // Fluids only: depth of fluid behind this vertex, in blocks (< 0 = not a fluid). For
+    // fluid vertices color.a is the absorption coefficient instead of a fixed opacity.
+    float fluidDepth = -1.f;
 
     static std::vector<VkVertexInputBindingDescription> getBindingDescriptions();
     static std::vector<VkVertexInputAttributeDescription> getAttributeDescriptions();
 
     bool operator==(const Vertex &other) const {
       return position == other.position && color == other.color && normal == other.normal && uv == other.uv &&
-             tex == other.tex;
+             tex == other.tex && fluidDepth == other.fluidDepth;
     }
   };
 

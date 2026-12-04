@@ -27,7 +27,10 @@ struct GlobalUbo {
   float time; // seconds since start (texture animation)
   // vec4s are 16-byte aligned in std140; glm's aren't by default, hence alignas.
   alignas(16) glm::vec4 fogColor{0.f};  // rgb; also used as the sky/clear colour
-  alignas(16) glm::vec4 fogParams{0.f}; // x = start distance, y = end distance (linear fog)
+  // x = start distance, y = end distance (linear), z = 1 when the camera is underwater,
+  // w = density (> 0 switches to exponential fog)
+  alignas(16) glm::vec4 fogParams{0.f};
+  alignas(16) glm::vec4 skyColor{0.f}; // rgb; reflected by water, seen through its surface from below
   // Keep in sync with the GlobalUbo block in every shader (std140: append scalars/vec4s at the end).
 };
 
