@@ -28,6 +28,9 @@ enum BlockState : uint8_t {
   LAVENDER, MUSHROOM_RED, MUSHROOM_BROWN, PEBBLES, MOSSY_PEBBLES, WHEAT,
   // light sources
   GLOW_CRYSTAL, GLOW_MUSHROOM,
+  // building blocks (player placed)
+  PLANKS, TORCH, STAINED_GLASS_RED, STAINED_GLASS_YELLOW, STAINED_GLASS_GREEN, STAINED_GLASS_BLUE,
+  STAINED_GLASS_PURPLE,
   BLOCK_STATE_COUNT
 };
 
@@ -42,7 +45,8 @@ constexpr size_t RENDER_LAYER_COUNT = 4;
 
 // Geometry: a full cube (faces culled against neighbours), or two crossed quads (plants;
 // always drawn, never hide neighbouring faces).
-enum class BlockShape : uint8_t { Cube, Cross };
+// Cube: full block. Cross: two crossed quads (plants). Torch: a thin upright stick.
+enum class BlockShape : uint8_t { Cube, Cross, Torch };
 
 // A tile in textures/blocks.png (see block_textures.hpp). Animated textures are `frames`
 // consecutive tiles, each shown for `frameMs` milliseconds.
@@ -77,6 +81,9 @@ struct BlockProperties {
   uint8_t lightOpacity = 15;
   glm::u8vec3 lightEmission{0};
   glm::vec3 emission{0.f};
+  // Stained glass: tint.a is the opacity of the pane (the texture only adds the frame), and
+  // ray-traced light passing through it is filtered by the tint.
+  bool stained = false;
 };
 
 namespace block_props {
@@ -136,6 +143,30 @@ inline const BlockProperties &blockProperties(BlockState state) {
     t[ICE] = with(cube(tex::ICE, RenderLayer::Translucent), {0.9f, 0.95f, 1.f, 0.5f});
     t[GLASS] = cube(tex::GLASS, RenderLayer::Cutout);
     t[GLASS].lightOpacity = 0;
+
+    t[PLANKS] = cube(tex::PLANKS);
+
+    BlockProperties torch = cube(tex::LAVA, tex::LOG_SIDE, tex::LOG_TOP, RenderLayer::Cutout);
+    torch.shape = BlockShape::Torch;
+    torch.solid = false;
+    torch.lightOpacity = 0;
+    torch.emissive = true;
+    torch.lightEmission = {15, 11, 6};
+    torch.emission = {1.4f, 1.0f, 0.6f};
+    t[TORCH] = torch;
+
+    // Linear tints (sRGB-ish saturated colours), alpha = pane opacity.
+    auto stained = [](glm::vec3 colour) {
+      BlockProperties p = with(cube(tex::GLASS, RenderLayer::Translucent), glm::vec4{colour, 0.55f});
+      p.stained = true;
+      p.lightOpacity = 0;
+      return p;
+    };
+    t[STAINED_GLASS_RED] = stained({0.85f, 0.04f, 0.03f});
+    t[STAINED_GLASS_YELLOW] = stained({0.9f, 0.7f, 0.02f});
+    t[STAINED_GLASS_GREEN] = stained({0.08f, 0.7f, 0.06f});
+    t[STAINED_GLASS_BLUE] = stained({0.04f, 0.15f, 0.9f});
+    t[STAINED_GLASS_PURPLE] = stained({0.5f, 0.05f, 0.8f});
     t[LEAVES] = biomeTinted(cube(tex::LEAVES, RenderLayer::Cutout));
 
     t[LOG] = cube(tex::LOG_TOP, tex::LOG_SIDE, tex::LOG_TOP);
@@ -206,8 +237,8 @@ inline bool isPlant(BlockState state) { return blockProperties(state).shape == B
 
 // Should `self` emit the face it shares with `neighbor`?
 inline bool shouldEmitFace(BlockState self, BlockState neighbor) {
-  if (blockProperties(neighbor).shape == BlockShape::Cross)
-    return true; // plants don't cover anything
+  if (blockProperties(neighbor).shape != BlockShape::Cube)
+    return true; // plants and torches don't cover anything
   switch (blockProperties(neighbor).layer) {
   case RenderLayer::None:
     return true; // facing air

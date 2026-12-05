@@ -15,10 +15,10 @@
 
 namespace lve {
 
-// One chunk's bottom-level acceleration structure: geometry 0..n-1 are its Solid (opaque) and
-// Cutout (alpha-tested in the ray-query candidate loop) meshes, in that order, skipping empty
-// ones. Keeps the meshes alive (shaders read their vertices by address). Destroyed through the
-// deletion queue.
+// One chunk's bottom-level acceleration structure: geometry 0..n-1 are its Solid (opaque),
+// Cutout (alpha-tested in the ray-query candidate loop) and Translucent (glass: filters light;
+// fluids are ignored by rays) meshes, in that order, skipping empty ones. Keeps the meshes alive
+// (shaders read their vertices by address). Destroyed through the deletion queue.
 struct ChunkBlas {
   explicit ChunkBlas(LveDevice &device) : device{device} {}
   ~ChunkBlas();
@@ -29,16 +29,17 @@ struct ChunkBlas {
   VkAccelerationStructureKHR handle = VK_NULL_HANDLE;
   std::unique_ptr<LveBuffer> buffer;
   VkDeviceAddress address = 0;
-  std::array<std::shared_ptr<ChunkMesh>, 2> geometries{}; // by geometry index
-  std::array<VkDeviceAddress, 2> vertexAddresses{};        // their vertex buffers
+  std::array<std::shared_ptr<const void>, 3> geometries{}; // by geometry index (kept alive)
+  std::array<VkDeviceAddress, 3> vertexAddresses{};        // their vertex buffers
+  uint32_t layers = 0;                                      // 2 bits per geometry: 0 solid, 1 cutout, 2 translucent
   uint32_t geometryCount = 0;
 };
 
 // The ray tracing scene: BLAS per chunk (built in the frame command buffer after uploads, a
 // budget per frame) and a TLAS over the visible chunks rebuilt every frame (per frame in
 // flight). Shaders get it through descriptor set `set(frameIndex)`:
-//   binding 0: TLAS, 1: per-instance geometry vertex addresses (uvec4: geometry 0, geometry 1),
-//   2: block texture array.
+//   binding 0: TLAS, 1: per instance 4 x uint64: vertex addresses of geometry 0..2, then the
+//   layer bits (ChunkBlas::layers), 2: block texture array.
 class RtScene {
 public:
   static constexpr uint32_t MAX_INSTANCES = 4608; // render distance 32 = 65^2 chunks + margin

@@ -26,18 +26,37 @@ layout(location = 0) out vec4 outColor;
 layout(set = 1, binding = 0) uniform sampler2DArray blockTextures;
 
 void main() {
-  vec4 base = texture(blockTextures, vec3(fragUv, fragLayer)) * fragColor;
-  vec3 n = normalize(fragNormalWorld);
+  vec4 texel = texture(blockTextures, vec3(fragUv, fragLayer));
   Material material = materials[fragBlock];
+  vec4 base = texel * fragColor;
+  if (material.params.w > 0.5) // stained glass: a tinted pane (tint.a) with the texture's frame on top
+    base = vec4(fragColor.rgb * mix(vec3(1.0), texel.rgb, texel.a), mix(fragColor.a, 1.0, texel.a));
+  vec3 n = normalize(fragNormalWorld);
+  vec4 shadeLight = fragLight;
+#ifdef RT_REFLECTIONS
+  // Voxel sky light only looks straight up, so the sea under a floating island 90 blocks up
+  // counts as "indoors". Use local sky occlusion from 5 fixed short rays instead (deterministic,
+  // so no noise): caves and overhangs still darken, distant roofs don't.
+  {
+    vec3 t = normalize(abs(n.x) > 0.5 ? cross(n, vec3(0, 1, 0)) : cross(n, vec3(1, 0, 0)));
+    vec3 b = cross(n, t);
+    vec3 origin = fragPosWorld + n * 0.01;
+    float open = traceVisibility(origin, n, 24.0) * 2.0;
+    open += traceVisibility(origin, normalize(n + 0.9 * t), 24.0) + traceVisibility(origin, normalize(n - 0.9 * t), 24.0);
+    open += traceVisibility(origin, normalize(n + 0.9 * b), 24.0) + traceVisibility(origin, normalize(n - 0.9 * b), 24.0);
+    float brightness = open / 6.0;
+    shadeLight.x = 4.0 * brightness / (1.0 + 3.0 * brightness); // inverse of levelBrightness
+  }
+#endif
 #ifdef RT_REFLECTIONS
   vec3 toLight = ubo.lightDirection.xyz;
-  float shadow = dot(n, toLight) > 0.0 ? traceVisibility(fragPosWorld + n * 0.01, toLight, 1000.0) : 0.0;
+  vec3 shadow = dot(n, toLight) > 0.0 ? traceTransmittance(fragPosWorld + n * 0.01, toLight, 1000.0) : vec3(0.0);
 #else
   float viewDepth = (ubo.view * vec4(fragPosWorld, 1.0)).z;
   float shadow = sunShadow(fragPosWorld, n, viewDepth, fragLight.x, gl_FragCoord.xy);
 #endif
 
-  vec3 color = shadeDiffuse(base.rgb, n, fragLight, fragAo, shadow) +
+  vec3 color = shadeDiffuse(base.rgb, n, shadeLight, fragAo, shadow) +
                base.rgb * material.emission.rgb * ubo.lightParams.y;
   float alpha = base.a;
 
@@ -48,7 +67,7 @@ void main() {
     float absorption = material.emission.w;
     vec3 V = normalize(cameraPos - fragPosWorld);
     float cosTheta = abs(dot(V, n));
-    float skyVisible = levelBrightness(fragLight.x);
+    float skyVisible = levelBrightness(shadeLight.x);
     if (!underwater) {
       float path = fragFluidDepth / max(cosTheta, 0.05);
       float opacity = 1.0 - exp(-absorption * path);
@@ -59,17 +78,18 @@ void main() {
       // Ray-traced reflection: the hit is shaded like a GI hit (sun shadow ray, voxel light).
       vec3 reflected;
       SurfaceHit hit;
-      if (traceClosest(fragPosWorld + n * 0.01, R, 512.0, hit)) {
+      vec3 through;
+      if (traceClosest(fragPosWorld + n * 0.01, R, 512.0, hit, through)) {
         vec3 hitLight = ambientIrradiance(hit.normal) * levelBrightness(hit.light.x) +
                         vec3(levelBrightness(hit.light.y), levelBrightness(hit.light.z), levelBrightness(hit.light.w)) *
                             ubo.lightParams.x;
         if (dot(hit.normal, toLight) > 0.0)
           hitLight += ubo.lightRadiance.rgb * dot(hit.normal, toLight) *
-                      traceVisibility(hit.position + hit.normal * 0.002, toLight, 1000.0);
+                      traceTransmittance(hit.position + hit.normal * 0.002, toLight, 1000.0);
         reflected = hit.albedo * hitLight + hit.albedo * materials[hit.block].emission.rgb * ubo.lightParams.y;
-        reflected = applyFog(reflected, hit.position, cameraPos);
+        reflected = through * applyFog(reflected, hit.position, cameraPos);
       } else {
-        reflected = skyRadiance(R, false);
+        reflected = through * skyRadiance(R, false);
       }
 #else
       vec3 reflected = skyRadiance(R, false) * skyVisible;

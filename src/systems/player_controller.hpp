@@ -56,6 +56,15 @@ public:
     breakRequest.reset();
     return request;
   }
+  // A position the player asked to place a block at this frame (right click on a block face;
+  // holding repeats): the cell in front of the targeted face. Cleared by reading it.
+  std::optional<glm::ivec3> takePlaceRequest() {
+    auto request = placeRequest;
+    placeRequest.reset();
+    return request;
+  }
+  // True if the hitbox overlaps the unit cube of `block`.
+  bool overlapsBlock(glm::ivec3 block) const;
   bool isMouseCaptured() const { return cursorCaptured; }
   glm::vec3 lookDirection() const;
 
@@ -122,6 +131,8 @@ private:
 
   std::optional<BlockHit> target;
   std::optional<glm::ivec3> breakRequest;
+  std::optional<glm::ivec3> placeRequest;
+  float placeCooldown = 0.f;
   float breakCooldown = 0.f;
   bool ignoreMouseUntilRelease = false; // the click that captured the mouse doesn't break
 

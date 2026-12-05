@@ -61,7 +61,7 @@ vec3 ambientIrradiance(vec3 n) {
 
 // Diffuse lighting of an opaque surface. light = (sky, block r, g, b) levels 0..1, ao 0..1,
 // shadow 0..1 for the sun/moon.
-vec3 shadeDiffuse(vec3 albedo, vec3 n, vec4 light, float ao, float shadow) {
+vec3 shadeDiffuse(vec3 albedo, vec3 n, vec4 light, float ao, vec3 shadow) {
   float aoFactor = mix(0.3, 1.0, ao);
   vec3 ambient = ambientIrradiance(n) * levelBrightness(light.x) * aoFactor;
   vec3 direct = ubo.lightRadiance.rgb * max(dot(n, ubo.lightDirection.xyz), 0.0) *
@@ -82,4 +82,8 @@ vec3 applyFog(vec3 color, vec3 worldPos, vec3 cameraPos) {
   }
   float fog = clamp((distance - ubo.fogParams.x) / max(ubo.fogParams.y - ubo.fogParams.x, 0.001), 0.0, 1.0);
   return mix(color, skyRadiance(toPoint / max(distance, 1e-4), false), fog);
+}
+
+vec3 shadeDiffuse(vec3 albedo, vec3 n, vec4 light, float ao, float shadow) {
+  return shadeDiffuse(albedo, n, light, ao, vec3(shadow));
 }

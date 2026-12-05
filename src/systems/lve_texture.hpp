@@ -32,6 +32,18 @@ public:
   uint32_t getLayerCount() const { return layerCount; }
   uint32_t getTileSize() const { return tileSize; }
   uint32_t getMipLevels() const { return mipLevels; }
+  VkSampler getSampler() const { return sampler; }
+  // A 2D view of one layer (e.g. a UI icon). The caller destroys it.
+  VkImageView createLayerView(uint32_t layer) const {
+    VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    viewInfo.image = image;
+    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    viewInfo.format = FORMAT;
+    viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mipLevels, layer, 1};
+    VkImageView view = VK_NULL_HANDLE;
+    vkCreateImageView(lveDevice.device(), &viewInfo, nullptr, &view);
+    return view;
+  }
 
 private:
   void createImage(const unsigned char *rgbaPixels);

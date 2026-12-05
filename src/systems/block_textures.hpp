@@ -5,7 +5,7 @@
 
 namespace lve::tex {
 constexpr uint32_t TILE_SIZE = 128;
-constexpr uint32_t TILE_COUNT = 48;
+constexpr uint32_t TILE_COUNT = 51;
 
 constexpr uint32_t STONE = 0;
 constexpr uint32_t DIRT = 1;
@@ -55,4 +55,7 @@ constexpr uint32_t FLOWER_YELLOW = 44;
 constexpr uint32_t FLOWER_BLUE = 45;
 constexpr uint32_t FLOWER_WHITE = 46;
 constexpr uint32_t LAVENDER = 47;
+constexpr uint32_t PLANKS = 48;
+constexpr uint32_t PLANKS_RED = 49;
+constexpr uint32_t GLASS_FRAME = 50;
 } // namespace lve::tex

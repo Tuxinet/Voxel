@@ -40,7 +40,11 @@ cd build && ./LveEngine          # MUST run from build/ (see below)
 Controls (`player_controller.hpp`): WASD move, mouse look after **left-click** into the window
 (Esc releases; the mouse is deliberately not grabbed at startup), arrow keys also look,
 Space jump / swim up, Left Ctrl sprint, **left click breaks the targeted block** (hold to repeat
-every 0.25 s; the click that captures the mouse doesn't break), **C toggles creative** (fast free flight, no collision,
+every 0.25 s; the click that captures the mouse doesn't break), **right click places** the hotbar
+block against the targeted face (hold repeats; only into air/fluid/plants, never a solid block
+inside the player in survival), **1–9 / mouse wheel** pick the hotbar slot (planks, log, torch,
+glass, 5 stained glass colours; `FirstApp::run`, drawn by `LveDebugUi::drawHotbar` with icons from
+per-layer views of the texture array), **C toggles creative** (fast free flight, no collision,
 E/Q up/down, via the original `KeyboardMovementController`). Survival is the default and spawns
 standing on the shore at (−20, 0).
 `VOXEL_CAMERA="x,y,z,pitch,yaw"` overrides the spawn (eye) pose and starts in creative so it
@@ -259,7 +263,8 @@ near via a sorted index buffer:
   The job swaps in a new index buffer (old one → deletion queue) unless the chunk was remeshed
   meanwhile (geometry pointer changed → result dropped).
 - Dev aids: `VOXEL_TEST_STRUCTURES=1` floats a 3D checkerboard of ice/water cubes near spawn
-  (pose `16,124,28,-0.46,0` looks at it), a glass wall and a leaf block (pose
+  (pose `16,124,28,-0.46,0` looks at it), a stained-glass-roofed pavilion with a torch at x/z 40..49
+  (pose `41,138.6,41,-0.3,0.8`; coloured light in the RT paths), a glass wall and a leaf block (pose
   `30,128,30,-0.3,0`), and a platform showing every block type in enum order 2 blocks apart
   at z = 61 (poses `34,135.5,45,-0.35,0` and `74,137.2,52,-0.3,0`); `VOXEL_NO_SORT=1` disables quad sorting to compare.
 - Test poses depend on the seed: get coordinates from `WorldPreview` (it prints a camera y per
@@ -305,7 +310,16 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   off in reference) → `rt_resolve.comp`: albedo × light + emission, fog, sky, debug views.
   History images live in GENERAL and ping-pong by frame parity (two descriptor sets).
 - Water in RT paths: `chunk_translucent_rt.frag` (same body, `#define RT_REFLECTIONS`) traces a
-  mirror reflection ray and a sun shadow ray.
+  mirror reflection ray, a sun shadow ray and 5 fixed short (24-block) sky-occlusion rays instead
+  of the voxel sky light (which only looks straight up: the sea under a floating island went dark).
+- **Glass in RT**: the Translucent layer is BLAS geometry 2 (quads, with a static unsorted index
+  buffer `TranslucentGeometry::blasIndices` built when RT is supported). `classifyCandidate`:
+  fluids are ignored, glass/ice filter the ray (`mix(1, colour, alpha)` per face), so shadows and
+  bounce light through stained glass are coloured (`traceTransmittance`, and `traceClosest`'s
+  `transmittance` out-param keeps only panes in front of the hit). Raster has no glass shadows.
+- Shapes: `BlockShape::Torch` is a 2×10/16 stick (mesher), a Cutout-layer emitter; non-cube shapes
+  never hide neighbour faces and RT origin snapping skips them (material `params.z`). Stained glass:
+  `BlockProperties::stained`, translucent layer, `tint.a` = pane opacity (material `params.w`).
 - Debug views (F1, or `VOXEL_DEBUG_VIEW=<n>`): 1 albedo, 2 normals, 3 AO, 4 sky light, 5 block
   light, 6 shadows (raster), 7 light only, 8 accumulated samples (RT).
 - **One main light**: `GlobalUbo::lightDirection/lightRadiance` = the brighter of sun and moon

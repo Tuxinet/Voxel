@@ -252,6 +252,26 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           continue;
         }
 
+        if (props.shape == BlockShape::Torch) {
+          // A 2/16 wide, 10/16 tall stick standing on the block below, lit by its own cell.
+          constexpr float HALF_WIDTH = 1.f / 16.f, HEIGHT = 10.f / 16.f;
+          const LightVolume::Level l = light.lightAt(x, y, z);
+          const glm::vec4 level = glm::vec4{l.sky, l.r, l.g, l.b} / 15.f;
+          auto &out = layerVertices[static_cast<size_t>(props.layer)];
+          for (size_t i = 0; i < FACES.size(); i++) {
+            const uint32_t tile = textureForFace(props, FACES[i].face).tile;
+            for (const auto &vert : faceVertices[i]) {
+              glm::vec3 p = vert.position;
+              p.x *= HALF_WIDTH * 2.f;
+              p.z *= HALF_WIDTH * 2.f;
+              p.y = 0.5f - HEIGHT * (0.5f - p.y); // y in [0.5 - HEIGHT, 0.5]; +y is down
+              out.push_back(makeVertex(p + offset, static_cast<uint32_t>(i), vert.uv, tile, state, props.tint, level,
+                                       3, 0.f));
+            }
+          }
+          continue;
+        }
+
         // Slight per-block brightness variation (not for fluids: it would show as stripes).
         const bool fluid = props.absorption > 0.f;
         const float jitter = fluid ? 1.f : 0.92f + 0.08f * blockNoise(x, y, z);
@@ -354,6 +374,16 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   if (!translucentVertices.empty()) {
     auto geometry = std::make_shared<TranslucentGeometry>();
     geometry->vertices = ChunkMesh::create(lveDevice, translucentVertices, batch);
+    if (lveDevice.rayTracingSupported()) {
+      std::vector<uint32_t> staticIndices;
+      staticIndices.reserve(translucentVertices.size() / 4 * 6);
+      for (uint32_t quad = 0; quad < translucentVertices.size() / 4; quad++)
+        appendQuadIndices(staticIndices, quad);
+      geometry->blasIndices = LveModel::createDeviceBuffer(
+          lveDevice, staticIndices.data(), sizeof(uint32_t), static_cast<uint32_t>(staticIndices.size()),
+          VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+          &batch);
+    }
     geometry->quadCentres = std::move(translucentCentres);
     geometry->generation = nextGeometryGeneration++;
 

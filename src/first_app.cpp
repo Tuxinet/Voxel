@@ -237,6 +237,17 @@ void FirstApp::run() {
   uint64_t frameCounter = 0;
   size_t visibleChunks = 0;
   bool menuOpenLastFrame = false;
+  // Hotbar: blocks the player can place (right click), picked with 1-9 or the mouse wheel.
+  const std::array<BlockState, 9> hotbar{BlockState::PLANKS,
+                                         BlockState::LOG,
+                                         BlockState::TORCH,
+                                         BlockState::GLASS,
+                                         BlockState::STAINED_GLASS_RED,
+                                         BlockState::STAINED_GLASS_YELLOW,
+                                         BlockState::STAINED_GLASS_GREEN,
+                                         BlockState::STAINED_GLASS_BLUE,
+                                         BlockState::STAINED_GLASS_PURPLE};
+  int hotbarSlot = 0;
 
   while (!lveWindow.shouldClose()) {
     glfwPollEvents();
@@ -252,6 +263,26 @@ void FirstApp::run() {
     player.update(frameTime, viewerObject);
     if (auto block = player.takeBreakRequest())
       world.breakBlock(*block);
+    if (!debugUi->wantsKeyboard() && !debugUi->isMenuOpen()) {
+      for (int i = 0; i < 9; i++)
+        if (glfwGetKey(lveWindow.getGLFWwindow(), GLFW_KEY_1 + i) == GLFW_PRESS)
+          hotbarSlot = i;
+    }
+    if (player.isMouseCaptured()) {
+      const float wheel = debugUi->mouseWheel();
+      if (wheel != 0.f)
+        hotbarSlot = ((hotbarSlot + (wheel > 0.f ? -1 : 1)) % 9 + 9) % 9;
+    }
+    if (auto cell = player.takePlaceRequest()) {
+      // Only into empty space (air, fluid, plants), never a solid block inside the player.
+      const BlockState placing = hotbar[hotbarSlot];
+      const BlockState existing = world.getBlock(cell->x, cell->y, cell->z);
+      const bool free = existing == BlockState::AIR || isFluid(existing) || isPlant(existing);
+      const bool blocked = blockProperties(placing).solid && player.getMode() == PlayerController::Mode::Survival &&
+                           player.overlapsBlock(*cell);
+      if (free && !blocked && cell->y > 0 && cell->y < CHUNK_SIZE_Y - 1)
+        world.setBlock(*cell, placing);
+    }
     if (logPlayer && (logTimer += frameTime) >= 0.5f) {
       logTimer = 0.f;
       player.printState(std::cout);
@@ -353,6 +384,7 @@ void FirstApp::run() {
       }
     }
     debugUi->drawHud(camera.getProjection() * camera.getView(), outlined, visibleFaces, player.isMouseCaptured());
+    debugUi->drawHotbar(*blockTextures, hotbar, hotbarSlot);
     debugUi->endFrame();
 
     if (auto commandBuffer = lveRenderer.beginFrame()) {

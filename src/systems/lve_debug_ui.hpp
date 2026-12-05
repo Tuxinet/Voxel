@@ -1,6 +1,8 @@
 #pragma once
 
+#include "block_types.hpp"
 #include "lve_device.hpp"
+#include "lve_texture.hpp"
 #include "lve_settings.hpp"
 #include "lve_window.hpp"
 #include "world_generator.hpp"
@@ -13,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
+#include <map>
 #include <memory>
 #include <vector>
 #include <optional>
@@ -89,6 +92,11 @@ public:
   // only edges of faces in `visibleFaces` are drawn (bit axis * 2 + side, side 1 = + direction).
   void drawHud(const glm::mat4 &viewProjection, const std::optional<glm::ivec3> &outlinedBlock,
                uint8_t visibleFaces, bool crosshair);
+  // Hotbar (Minecraft-style, bottom centre): block icons from `textures`, `selected` highlighted,
+  // the block's name shown for a moment after the selection changes.
+  void drawHotbar(const LveTextureArray &textures, const std::array<BlockState, 9> &slots, int selected);
+  // Mouse wheel steps this frame (scrolls the hotbar while playing).
+  float mouseWheel() const;
   // Finish the UI frame. Call once per frame, even when nothing gets drawn.
   void endFrame();
   // Record draw commands; inside the swapchain render pass, after the scene.
@@ -103,7 +111,18 @@ private:
   void buildOverlay(const DebugStats &stats);
   void buildMap(const DebugStats &stats, DebugActions &actions);
 
+  // ImGui texture (descriptor set) for one tile of the block texture array, created on first use.
+  uint64_t tileIcon(const LveTextureArray &textures, uint32_t tile);
+
   LveWindow &window;
+  LveDevice &device;
+  struct Icon {
+    VkImageView view;
+    VkDescriptorSet set;
+  };
+  std::map<uint32_t, Icon> icons;
+  int lastHotbarSlot = -1;
+  float hotbarNameTimer = 0.f;
   std::string iniPath; // must outlive the ImGui context (ImGui keeps the pointer)
   bool menuOpen = false;
   bool showDemoWindow = false;

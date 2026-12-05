@@ -401,6 +401,25 @@ bool testStructureBlock(int32_t x, int32_t y, int32_t z, BlockState &out) {
     out = BlockState::LEAVES;
     return true;
   }
+  // Pavilion with a stained glass roof (stripes of the 5 colours), log posts, planks floor and
+  // a torch: coloured light/shadows in the RT paths. Pose 41,138.6,41,-0.3,0.8.
+  if (x >= 40 && x <= 49 && z >= 40 && z <= 49) {
+    const bool corner = (x == 40 || x == 49) && (z == 40 || z == 49);
+    if (y == 141)
+      out = BlockState::PLANKS;
+    else if (y == 135) {
+      constexpr BlockState GLASS[5] = {BlockState::STAINED_GLASS_RED, BlockState::STAINED_GLASS_YELLOW,
+                                       BlockState::STAINED_GLASS_GREEN, BlockState::STAINED_GLASS_BLUE,
+                                       BlockState::STAINED_GLASS_PURPLE};
+      out = GLASS[((x - 40) / 2) % 5];
+    } else if (y > 135 && corner)
+      out = BlockState::LOG;
+    else if (y == 140 && x == 47 && z == 47)
+      out = BlockState::TORCH;
+    else
+      out = BlockState::AIR;
+    return true;
+  }
   return false;
 }
 } // namespace

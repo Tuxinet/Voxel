@@ -39,7 +39,7 @@ void main() {
   float ao = texelFetch(gAlbedo, pixel, 0).a;
   // Positions rebuilt from depth are off by up to a few hundredths of a block far away, enough
   // to start rays inside the block (black faces). Cube faces lie exactly on half-integer planes,
-  // so snap onto the face plane along the normal (not for plants: their quads are diagonal).
+  // so snap onto the face plane along the normal (not plants/torches: not on block faces).
   if (materials[normalBlock.y].params.z < 0.5) {
     vec3 axis = abs(n);
     vec3 snapped = round(position - 0.5) + 0.5;
@@ -55,13 +55,14 @@ void main() {
     result = directLight(position, n, push.sunCone, rng);
     vec3 dir = cosineSample(n, rng);
     SurfaceHit hit;
-    if (traceClosest(position, dir, 384.0, hit)) {
+    vec3 transmittance;
+    if (traceClosest(position, dir, 384.0, hit, transmittance)) {
       // Emitters' light is already in the voxel block light, so their surfaces don't add here.
       vec3 hitLight = directLight(hit.position + hit.normal * 0.002, hit.normal, push.sunCone, rng) +
                       ambientIrradiance(hit.normal) * levelBrightness(hit.light.x) + voxelBlockLight(hit.light);
-      result += hit.albedo * hitLight;
+      result += transmittance * hit.albedo * hitLight;
     } else {
-      result += skyRadiance(dir, false);
+      result += transmittance * skyRadiance(dir, false);
     }
     result += voxelBlockLight(light) * mix(0.3, 1.0, ao);
   } else {
@@ -73,7 +74,10 @@ void main() {
         result += throughput * directLight(p, pn, push.sunCone, rng);
         vec3 dir = cosineSample(pn, rng);
         SurfaceHit hit;
-        if (!traceClosest(p, dir, 1000.0, hit)) {
+        vec3 transmittance;
+        bool found = traceClosest(p, dir, 1000.0, hit, transmittance);
+        throughput *= transmittance; // glass on the way
+        if (!found) {
           result += throughput * skyRadiance(dir, false);
           break;
         }

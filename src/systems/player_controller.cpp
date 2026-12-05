@@ -115,6 +115,16 @@ void PlayerController::updateTargetAndBreaking(GLFWwindow *glfwWindow, float dt)
       breakRequest = target->block;
   }
 
+  // Placing (right button): same repeat rhythm as breaking.
+  placeCooldown = std::max(placeCooldown - dt, 0.f);
+  const bool rightDown = glfwGetMouseButton(glfwWindow, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+  if (!rightDown || !cursorCaptured || uiBlocksMouse) {
+    placeCooldown = 0.f;
+  } else if (target && placeCooldown <= 0.f) {
+    placeRequest = target->block + target->normal;
+    placeCooldown = BREAK_REPEAT;
+  }
+
   breakCooldown = std::max(breakCooldown - dt, 0.f);
   const bool buttonDown = glfwGetMouseButton(glfwWindow, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
   if (ignoreMouseUntilRelease) {
@@ -320,6 +330,14 @@ bool PlayerController::bodyInWater() const {
   // Sample the middle of the body: half-submerged counts as swimming.
   const glm::vec3 centre = feet - glm::vec3{0.f, HEIGHT / 2.f, 0.f};
   return world.getBlock(blockIndex(centre.x), blockIndex(centre.y), blockIndex(centre.z)) == BlockState::WATER;
+}
+
+bool PlayerController::overlapsBlock(glm::ivec3 block) const {
+  constexpr float HALF_WIDTH = WIDTH * 0.5f;
+  const glm::vec3 lo{feet.x - HALF_WIDTH, feet.y - HEIGHT, feet.z - HALF_WIDTH};
+  const glm::vec3 hi{feet.x + HALF_WIDTH, feet.y, feet.z + HALF_WIDTH};
+  const glm::vec3 blo = glm::vec3(block) - 0.5f, bhi = glm::vec3(block) + 0.5f;
+  return lo.x < bhi.x && hi.x > blo.x && lo.y < bhi.y && hi.y > blo.y && lo.z < bhi.z && hi.z > blo.z;
 }
 
 } // namespace lve

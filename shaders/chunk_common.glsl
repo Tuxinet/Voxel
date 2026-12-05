@@ -1,7 +1,7 @@
 // Shared by the chunk shaders: block material table (see ChunkRenderSystem::createMaterials).
 struct Material {
   vec4 emission; // rgb: emitted radiance as a multiple of the albedo, w: fluid absorption per block
-  vec4 params;   // x: animation frames, y: ms per frame, z: 1 = crossed-quad plant
+  vec4 params;   // x: animation frames, y: ms per frame, z: 1 = not a full cube (plant, torch), w: 1 = stained glass
 };
 
 layout(std430, set = 2, binding = 0) readonly buffer Materials { Material materials[]; };

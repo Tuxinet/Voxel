@@ -78,6 +78,9 @@ TILES = [
     ("FLOWER_BLUE", ("foliage", 61, (80, 120, 240))),
     ("FLOWER_WHITE", ("foliage", 61, (245, 245, 245))),
     ("LAVENDER", ("foliage", 73, (150, 90, 220))),
+    ("PLANKS", "wood"),
+    ("PLANKS_RED", "wood_red"),
+    ("GLASS_FRAME", "glass_frame"),
 ]
 
 STEM_GREEN = (70, 160, 60)

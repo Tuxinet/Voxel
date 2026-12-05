@@ -106,7 +106,7 @@ void RtScene::createTlas(Tlas &tlas) {
       VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 1, 16);
   tlas.instances->map();
-  tlas.geometry = std::make_unique<LveBuffer>(lveDevice, sizeof(uint64_t) * 2, MAX_INSTANCES,
+  tlas.geometry = std::make_unique<LveBuffer>(lveDevice, sizeof(uint64_t) * 4, MAX_INSTANCES,
                                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
   tlas.geometry->map();
@@ -123,8 +123,8 @@ void RtScene::buildBlases(VkCommandBuffer cmd, const std::vector<LveChunk *> &ch
   struct Build {
     LveChunk *chunk;
     std::shared_ptr<ChunkBlas> blas;
-    std::array<VkAccelerationStructureGeometryKHR, 2> geometries{};
-    std::array<VkAccelerationStructureBuildRangeInfoKHR, 2> ranges{};
+    std::array<VkAccelerationStructureGeometryKHR, 3> geometries{};
+    std::array<VkAccelerationStructureBuildRangeInfoKHR, 3> ranges{};
     VkAccelerationStructureBuildGeometryInfoKHR info{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
     VkDeviceSize scratchOffset = 0;
   };
@@ -143,9 +143,11 @@ void RtScene::buildBlases(VkCommandBuffer cmd, const std::vector<LveChunk *> &ch
     }
     const auto solid = chunk->getModel(RenderLayer::Solid);
     const auto cutout = chunk->getModel(RenderLayer::Cutout);
+    const auto translucent = chunk->getTranslucent().geometry;
+    const bool hasTranslucent = translucent && translucent->blasIndices;
     chunk->rtBlasGeneration = chunk->modelGeneration;
     changed = true;
-    if (!solid && !cutout) {
+    if (!solid && !cutout && !hasTranslucent) {
       deletionQueue.retire(std::move(chunk->rtBlas)); // nothing to hit any more
       continue;
     }
@@ -153,27 +155,41 @@ void RtScene::buildBlases(VkCommandBuffer cmd, const std::vector<LveChunk *> &ch
     Build b{};
     b.chunk = chunk;
     b.blas = std::make_shared<ChunkBlas>(lveDevice);
-    uint32_t maxPrimitives[2]{};
-    for (const auto &[mesh, opaque] : {std::pair{solid, true}, std::pair{cutout, false}}) {
-      if (!mesh)
+    uint32_t maxPrimitives[3]{};
+    struct Source {
+      std::shared_ptr<ChunkMesh> mesh;
+      uint32_t layer; // 0 solid, 1 cutout, 2 translucent
+      std::shared_ptr<const TranslucentGeometry> owner;
+    };
+    for (const Source &source : {Source{solid, 0, nullptr}, Source{cutout, 1, nullptr},
+                                 Source{hasTranslucent ? translucent->vertices : nullptr, 2, translucent}}) {
+      if (!source.mesh)
         continue;
       const uint32_t index = b.blas->geometryCount++;
-      b.blas->geometries[index] = mesh;
-      b.blas->vertexAddresses[index] = mesh->deviceAddress();
+      b.blas->geometries[index] = source.owner ? std::shared_ptr<const void>(source.owner)
+                                               : std::shared_ptr<const void>(source.mesh);
+      b.blas->vertexAddresses[index] = source.mesh->deviceAddress();
+      b.blas->layers |= source.layer << (2 * index);
       auto &g = b.geometries[index];
       g = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
       g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-      g.flags = opaque ? VK_GEOMETRY_OPAQUE_BIT_KHR : VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR;
+      g.flags = source.layer == 0 ? VK_GEOMETRY_OPAQUE_BIT_KHR : VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR;
       auto &t = g.geometry.triangles;
       t = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR};
       t.vertexFormat = VK_FORMAT_R16G16B16A16_SFLOAT; // w (texture tile) is ignored
-      t.vertexData.deviceAddress = mesh->deviceAddress();
+      t.vertexData.deviceAddress = source.mesh->deviceAddress();
       t.vertexStride = sizeof(ChunkVertex);
-      t.maxVertex = mesh->getVertexCount() - 1;
-      t.indexType = VK_INDEX_TYPE_NONE_KHR;
-      maxPrimitives[index] = mesh->getVertexCount() / 3;
+      t.maxVertex = source.mesh->getVertexCount() - 1;
+      if (source.layer == 2) { // quads: 4 vertices, 2 triangles each
+        t.indexType = VK_INDEX_TYPE_UINT32;
+        t.indexData.deviceAddress = source.owner->blasIndices->deviceAddress();
+        maxPrimitives[index] = source.mesh->getVertexCount() / 4 * 2;
+      } else {
+        t.indexType = VK_INDEX_TYPE_NONE_KHR;
+        maxPrimitives[index] = source.mesh->getVertexCount() / 3;
+      }
       b.ranges[index] = {maxPrimitives[index], 0, 0, 0};
-      vertices += mesh->getVertexCount();
+      vertices += source.mesh->getVertexCount();
     }
     b.info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
     b.info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
@@ -267,8 +283,9 @@ void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std:
     instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
     instance.accelerationStructureReference = blas.address;
     instanceData[instances] = instance;
-    for (uint32_t g = 0; g < 2; g++)
-      geometryData[instances * 2 + g] = blas.vertexAddresses[g];
+    for (uint32_t g = 0; g < 3; g++)
+      geometryData[instances * 4 + g] = blas.vertexAddresses[g];
+    geometryData[instances * 4 + 3] = blas.layers;
     instances++;
   }
 

@@ -35,7 +35,7 @@ void linearizeStyleColors(ImGuiStyle &style) {
 
 LveDebugUi::LveDebugUi(LveWindow &window, LveDevice &device, VkRenderPass renderPass, uint32_t imageCount,
                        std::string iniPath)
-    : window{window}, iniPath{std::move(iniPath)} {
+    : window{window}, device{device}, iniPath{std::move(iniPath)} {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGuiIO &io = ImGui::GetIO();
@@ -54,7 +54,7 @@ LveDebugUi::LveDebugUi(LveWindow &window, LveDevice &device, VkRenderPass render
   info.Device = device.device();
   info.QueueFamily = device.findPhysicalQueueFamilies().graphicsFamily;
   info.Queue = device.graphicsQueue(); // only the main thread uses the queue
-  info.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE; // backend owns its pool (font atlas)
+  info.DescriptorPoolSize = 64; // backend owns its pool: font atlas + hotbar icons
   info.MinImageCount = 2;
   info.ImageCount = std::max(imageCount, 2u);
   info.PipelineInfoMain.RenderPass = renderPass; // compatible with later swapchain render passes
@@ -65,6 +65,10 @@ LveDebugUi::LveDebugUi(LveWindow &window, LveDevice &device, VkRenderPass render
 
 LveDebugUi::~LveDebugUi() {
   // The app waits for the device to go idle before tearing down.
+  for (auto &[tile, icon] : icons) {
+    ImGui_ImplVulkan_RemoveTexture(icon.set);
+    vkDestroyImageView(device.device(), icon.view, nullptr);
+  }
   ImGui_ImplVulkan_Shutdown();
   ImGui_ImplGlfw_Shutdown();
   ImGui::DestroyContext();
@@ -484,6 +488,96 @@ void LveDebugUi::buildMap(const DebugStats &stats, DebugActions &actions) {
   ImGui::TextDisabled("%d x %d blocks, north up (-z). Hover for details, click to teleport.", MAP_CELLS * MAP_SCALE,
                       MAP_CELLS * MAP_SCALE);
   ImGui::End();
+}
+
+uint64_t LveDebugUi::tileIcon(const LveTextureArray &textures, uint32_t tile) {
+  auto it = icons.find(tile);
+  if (it == icons.end()) {
+    Icon icon{};
+    icon.view = textures.createLayerView(tile);
+    icon.set = ImGui_ImplVulkan_AddTexture(textures.getSampler(), icon.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    it = icons.emplace(tile, icon).first;
+  }
+  return reinterpret_cast<uint64_t>(it->second.set);
+}
+
+float LveDebugUi::mouseWheel() const { return ImGui::GetIO().MouseWheel; }
+
+namespace {
+const char *hotbarName(BlockState state) {
+  switch (state) {
+  case BlockState::PLANKS: return "Planks";
+  case BlockState::LOG: return "Log";
+  case BlockState::TORCH: return "Torch";
+  case BlockState::GLASS: return "Glass";
+  case BlockState::STAINED_GLASS_RED: return "Red stained glass";
+  case BlockState::STAINED_GLASS_YELLOW: return "Yellow stained glass";
+  case BlockState::STAINED_GLASS_GREEN: return "Green stained glass";
+  case BlockState::STAINED_GLASS_BLUE: return "Blue stained glass";
+  case BlockState::STAINED_GLASS_PURPLE: return "Purple stained glass";
+  case BlockState::STONE: return "Stone";
+  case BlockState::DIRT: return "Dirt";
+  default: return "Block";
+  }
+}
+
+ImU32 linearColour(glm::vec3 c, float a = 1.f) {
+  c = glm::clamp(c, 0.f, 1.f);
+  return IM_COL32(static_cast<int>(c.r * 255.f), static_cast<int>(c.g * 255.f), static_cast<int>(c.b * 255.f),
+                  static_cast<int>(a * 255.f));
+}
+} // namespace
+
+void LveDebugUi::drawHotbar(const LveTextureArray &textures, const std::array<BlockState, 9> &slots, int selected) {
+  ImDrawList *draw = ImGui::GetBackgroundDrawList();
+  const ImVec2 display = ImGui::GetIO().DisplaySize;
+  const float slot = std::clamp(display.y * 0.055f, 40.f, 72.f);
+  const float gap = slot * 0.08f;
+  const float width = slots.size() * slot + (slots.size() - 1) * gap;
+  const ImVec2 origin{(display.x - width) * 0.5f, display.y - slot - slot * 0.35f};
+
+  draw->AddRectFilled({origin.x - gap * 2, origin.y - gap * 2}, {origin.x + width + gap * 2, origin.y + slot + gap * 2},
+                      IM_COL32(0, 0, 0, 110), gap * 2);
+  for (size_t i = 0; i < slots.size(); i++) {
+    const ImVec2 lo{origin.x + i * (slot + gap), origin.y};
+    const ImVec2 hi{lo.x + slot, lo.y + slot};
+    draw->AddRectFilled(lo, hi, IM_COL32(40, 40, 40, 150), gap);
+    const BlockProperties &p = blockProperties(slots[i]);
+    const float pad = slot * 0.14f;
+    const ImVec2 ilo{lo.x + pad, lo.y + pad}, ihi{hi.x - pad, hi.y - pad};
+    if (p.shape == BlockShape::Torch) {
+      // A little stick with a flame.
+      const float cx = (ilo.x + ihi.x) * 0.5f, w = slot * 0.07f;
+      draw->AddImage(ImTextureRef(tileIcon(textures, p.side.tile)), {cx - w, ilo.y + slot * 0.2f}, {cx + w, ihi.y});
+      draw->AddCircleFilled({cx, ilo.y + slot * 0.14f}, slot * 0.11f, IM_COL32(255, 150, 40, 255));
+      draw->AddCircleFilled({cx, ilo.y + slot * 0.15f}, slot * 0.06f, IM_COL32(255, 230, 140, 255));
+    } else if (p.stained) {
+      draw->AddRectFilled(ilo, ihi, linearColour(glm::vec3(p.tint), 0.85f));
+      draw->AddImage(ImTextureRef(tileIcon(textures, p.side.tile)), ilo, ihi);
+    } else {
+      draw->AddImage(ImTextureRef(tileIcon(textures, p.side.tile)), ilo, ihi, {0, 0}, {1, 1},
+                     linearColour(glm::vec3(p.tint)));
+    }
+    if (static_cast<int>(i) == selected)
+      draw->AddRect({lo.x - gap * 0.5f, lo.y - gap * 0.5f}, {hi.x + gap * 0.5f, hi.y + gap * 0.5f},
+                    IM_COL32(255, 255, 255, 230), gap, 0, gap * 0.9f);
+    char key[2] = {static_cast<char>('1' + i), 0};
+    draw->AddText({lo.x + gap, lo.y + gap * 0.5f}, IM_COL32(255, 255, 255, 160), key);
+  }
+
+  // Name of the selected block for a moment after it changes.
+  if (selected != lastHotbarSlot) {
+    lastHotbarSlot = selected;
+    hotbarNameTimer = 2.f;
+  }
+  hotbarNameTimer = std::max(hotbarNameTimer - ImGui::GetIO().DeltaTime, 0.f);
+  if (hotbarNameTimer > 0.f && selected >= 0 && selected < static_cast<int>(slots.size())) {
+    const char *name = hotbarName(slots[selected]);
+    const ImVec2 textSize = ImGui::CalcTextSize(name);
+    const float alpha = std::min(hotbarNameTimer, 1.f);
+    draw->AddText({(display.x - textSize.x) * 0.5f, origin.y - slot * 0.35f - textSize.y},
+                  IM_COL32(255, 255, 255, static_cast<int>(alpha * 255)), name);
+  }
 }
 
 } // namespace lve
