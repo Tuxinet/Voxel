@@ -65,11 +65,16 @@ void main() {
         vec3 blockLight = (bounce == 0 && push.restir != 0)
                               ? restirLight(pixel, p, pn, pOnPlant) + dynamicLight(p, pn, rng, pOnMob, pOnPlant)
                               : localLight(p, pn, rng, pOnMob, pOnPlant);
-        result += throughput * (directLight(p, pn, push.sunCone, rng, pOnPlant) + blockLight);
+        // Primary bounce keeps full alpha-tested leaf & coloured glass shadows; deeper GI bounces
+        // use hardware-opaque shadow rays and shorter diffuse range for a big RT speedup.
+        result += throughput * (directLight(p, pn, push.sunCone, rng, pOnPlant, bounce >= 1) + blockLight);
+        if (bounce + 1 >= push.bounces)
+          break;
         vec3 dir = cosineSample(pn, rng);
         SurfaceHit hit;
         vec3 transmittance;
-        bool found = traceClosest(p, dir, 1000.0, hit, transmittance, pOnPlant);
+        float rayLen = bounce == 0 ? 256.0 : 96.0;
+        bool found = traceClosest(p, dir, rayLen, hit, transmittance, pOnPlant, bounce >= 2);
         throughput *= transmittance; // glass on the way
         if (!found) {
           result += throughput * skyRadiance(dir, false);
@@ -78,7 +83,7 @@ void main() {
         // Emitters are sampled directly (emitterLight) every bounce, so hitting their surfaces
         // adds nothing here (that would count their light twice).
         throughput *= hit.albedo;
-        if (bounce >= 2) { // Russian roulette
+        if (bounce >= 1) { // unbiased Russian roulette starting after first indirect hit
           float keep = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
           if (random01(rng) > keep)
             break;

@@ -13,6 +13,7 @@
 #include "systems/rt_scene.hpp"
 #include "systems/mob_system.hpp"
 #include "systems/block_textures.hpp"
+#include "systems/gpu_profiler.hpp"
 #include "systems/valley_mist_map.hpp"
 #include <glm/geometric.hpp>
 #include <memory>
@@ -150,6 +151,9 @@ void FirstApp::run() {
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   ShadowMaps shadowMaps(lveDevice);
   ValleyMistMap valleyMistMap(lveDevice);
+  GpuProfiler gpuProfiler(lveDevice);
+  const bool logProfile = std::getenv("VOXEL_PROFILE") != nullptr;
+  float profileTimer = 0.f;
 
   std::vector<VkDescriptorSet> globalDescriptorSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT);
 
@@ -251,6 +255,7 @@ void FirstApp::run() {
   float logTimer = 0.f;
   uint64_t frameCounter = 0;
   size_t visibleChunks = 0;
+  int32_t lastUnloadCx = 0, lastUnloadCz = 0, lastUnloadRadius = -1;
   bool menuOpenLastFrame = false;
   // Hotbar: blocks the player can place (right click), picked with 1-9 or the mouse wheel.
   const std::array<BlockState, 9> hotbar{BlockState::PLANKS,
@@ -429,28 +434,44 @@ void FirstApp::run() {
     debugUi->endFrame();
 
     if (auto commandBuffer = lveRenderer.beginFrame()) {
+      const auto cpuFrameStart = std::chrono::high_resolution_clock::now();
       deletionQueue.nextFrame(); // beginFrame waited on the oldest in-flight frame's fence
       // Mesh uploads from workers: copies go into this frame's command buffer (before the
       // render pass), then their models are published and can be drawn this frame.
       uploadQueue.record(commandBuffer);
       int frameIndex = lveRenderer.getFrameIndex();
+      gpuProfiler.beginFrame(commandBuffer, frameIndex);
+      if (logProfile) {
+        profileTimer += frameTime;
+        if (profileTimer >= 1.f && !gpuProfiler.results().empty()) {
+          profileTimer = 0.f;
+          std::cout << "[PROFILE] frame=" << (frameTime * 1000.f) << "ms (" << (1.f / std::max(frameTime, 1e-4f))
+                    << " FPS) gpu=" << gpuProfiler.totalGpuMs() << "ms |";
+          for (const auto &z : gpuProfiler.results())
+            std::cout << " " << z.name << "=" << z.ms << "ms";
+          std::cout << std::endl;
+        }
+      }
       valleyMistMap.update(commandBuffer, frameIndex, world.getGenerator(),
                            {camera.getPosition().x, camera.getPosition().z});
+      const int32_t camCx = LveChunk::getChunkPositionX(camera.getPosition().x);
+      const int32_t camCz = LveChunk::getChunkPositionZ(camera.getPosition().z);
       FrameInfo frameInfo{frameIndex,
                           frameTime,
                           commandBuffer,
                           camera,
                           globalDescriptorSets[frameIndex],
                           gameObjects,
-                          world.getChunksAroundPosition(LveChunk::getChunkPositionX(camera.getPosition().x),
-                                                        LveChunk::getChunkPositionZ(camera.getPosition().z),
-                                                        settings.renderDistanceChunks)};
+                          world.getChunksAroundPosition(camCx, camCz, settings.renderDistanceChunks)};
       visibleChunks = frameInfo.chunks.size();
 
-      // Unload chunks a little beyond the render distance (the margin avoids load/unload
-      // churn when hovering at the edge).
-      world.unloadOutside(LveChunk::getChunkPositionX(camera.getPosition().x),
-                          LveChunk::getChunkPositionZ(camera.getPosition().z), settings.renderDistanceChunks + 2);
+      // Unload chunks beyond the render distance only when the camera crosses a chunk boundary.
+      if (camCx != lastUnloadCx || camCz != lastUnloadCz || settings.renderDistanceChunks != lastUnloadRadius) {
+        world.unloadOutside(camCx, camCz, settings.renderDistanceChunks + 2);
+        lastUnloadCx = camCx;
+        lastUnloadCz = camCz;
+        lastUnloadRadius = settings.renderDistanceChunks;
+      }
 
       // Dev aid (VOXEL_STRESS_REMESH=1 or the debug menu): keep remeshing the chunks around the
       // camera, to exercise deferred deletion (validation flags buffers freed while in use).
@@ -567,24 +588,43 @@ void FirstApp::run() {
       // render: G-buffer -> lighting -> translucent -> (DLSS-RR) -> post -> swapchain (tonemap + UI)
       const std::vector<EntityDraw> mobDraws = mobs.draws(world);
       deferred.skyIrradiance(commandBuffer, frameInfo.globaleDescriptorSet);
-      if (rtScene)
+      if (rtScene) {
+        int zRt = gpuProfiler.beginZone(commandBuffer, "RTscene");
         rtScene->update(commandBuffer, frameIndex, frameInfo.chunks, mobs.instances()); // kept current in every path
-      shadowMaps.beginFrame(commandBuffer);
-      for (int c = 0; c < ShadowMaps::CASCADES && settings.shadows && renderPath == 0; c++) {
-        shadowMaps.beginCascade(commandBuffer, c);
-        chunkRenderSystem.renderShadowCasters(frameInfo, shadowMaps.cascadeMatrix(c), mobDraws);
-        shadowMaps.endCascade(commandBuffer);
+        gpuProfiler.endZone(commandBuffer, zRt);
       }
-      shadowMaps.endFrame(commandBuffer);
-      deferred.beginGBuffer(commandBuffer);
-      chunkRenderSystem.renderChunks(frameInfo);
-      chunkRenderSystem.renderEntities(frameInfo, mobDraws);
-      deferred.endGBuffer(commandBuffer);
+      {
+        int zSh = gpuProfiler.beginZone(commandBuffer, "Shadows");
+        shadowMaps.beginFrame(commandBuffer);
+        for (int c = 0; c < ShadowMaps::CASCADES && settings.shadows && renderPath == 0; c++) {
+          shadowMaps.beginCascade(commandBuffer, c);
+          chunkRenderSystem.renderShadowCasters(frameInfo, shadowMaps.cascadeMatrix(c), mobDraws);
+          shadowMaps.endCascade(commandBuffer);
+        }
+        shadowMaps.endFrame(commandBuffer);
+        gpuProfiler.endZone(commandBuffer, zSh);
+      }
+      {
+        int zGb = gpuProfiler.beginZone(commandBuffer, "GBuffer");
+        const float camSurfaceY =
+            256.f - world.getGenerator()
+                        .describeColumn(static_cast<int>(std::floor(camera.getPosition().x)),
+                                        static_cast<int>(std::floor(camera.getPosition().z)))
+                        .shape.baseHeight;
+        const bool cameraAboveGround = camera.getPosition().y <= camSurfaceY + 6.f;
+        deferred.beginGBuffer(commandBuffer);
+        chunkRenderSystem.renderChunks(frameInfo, cameraAboveGround);
+        chunkRenderSystem.renderEntities(frameInfo, mobDraws);
+        deferred.endGBuffer(commandBuffer);
+        gpuProfiler.endZone(commandBuffer, zGb);
+      }
       VkDescriptorSet rtSet = VK_NULL_HANDLE;
       bool rtReset = sceneCut;
       sceneCut = false;
       if (renderPath == 0) {
+        int zLit = gpuProfiler.beginZone(commandBuffer, "Lighting");
         deferred.lighting(commandBuffer, frameInfo.globaleDescriptorSet, chunkRenderSystem.getMaterialSet());
+        gpuProfiler.endZone(commandBuffer, zLit);
       } else {
         rtSet = rtScene->set(frameIndex);
         const int config = renderPath * 1000 + settings.pathBounces * 100 + settings.pathSamples * 2 +
@@ -616,20 +656,36 @@ void FirstApp::run() {
         rt.restir = settings.restir;
         rt.dlssRR = useDlssRR;
         deferred.rayTracedLighting(commandBuffer, frameInfo.globaleDescriptorSet, chunkRenderSystem.getMaterialSet(),
-                                   rtSet, rt);
+                                   rtSet, rt, &gpuProfiler);
       }
-      deferred.beginForward(commandBuffer);
-      chunkRenderSystem.renderTranslucent(frameInfo, rtSet); // back to front, blended
-      deferred.endForward(commandBuffer);
-      if (useDlss)
+      {
+        int zTr = gpuProfiler.beginZone(commandBuffer, "Translucent");
+        deferred.beginForward(commandBuffer);
+        chunkRenderSystem.renderTranslucent(frameInfo, rtSet); // back to front, blended
+        deferred.endForward(commandBuffer);
+        gpuProfiler.endZone(commandBuffer, zTr);
+      }
+      if (useDlss) {
+        int zDlss = gpuProfiler.beginZone(commandBuffer, "DLSS");
         deferred.runDLSS(commandBuffer, frameInfo.globaleDescriptorSet, jitterPx, frameTime * 1000.f, rtReset);
-      deferred.postProcess(commandBuffer, frameInfo.globaleDescriptorSet, frameTime);
+        gpuProfiler.endZone(commandBuffer, zDlss);
+      }
+      {
+        int zPost = gpuProfiler.beginZone(commandBuffer, "Post+UI");
+        deferred.postProcess(commandBuffer, frameInfo.globaleDescriptorSet, frameTime);
 
-      lveRenderer.beginSwapChainRenderPass(commandBuffer);
-      deferred.composite(commandBuffer, settings.bloomStrength, settings.debugView);
-      debugUi->render(commandBuffer); // UI on top of everything
+        lveRenderer.beginSwapChainRenderPass(commandBuffer);
+        deferred.composite(commandBuffer, settings.bloomStrength, settings.debugView);
+        debugUi->render(commandBuffer); // UI on top of everything
 
-      lveRenderer.endSwapChainRenderPass(commandBuffer);
+        lveRenderer.endSwapChainRenderPass(commandBuffer);
+        gpuProfiler.endZone(commandBuffer, zPost);
+      }
+      const float cpuMs =
+          std::chrono::duration<float, std::milli>(std::chrono::high_resolution_clock::now() - cpuFrameStart).count();
+      if (logProfile && frameCounter % 120 == 0)
+        std::cout << "[PROFILE] cpu_record=" << cpuMs << "ms chunks=" << frameInfo.chunks.size()
+                  << " drawn=" << chunkRenderSystem.getDrawnChunks() << std::endl;
       lveRenderer.endFrame();
     }
   }

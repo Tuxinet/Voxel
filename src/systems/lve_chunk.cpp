@@ -220,8 +220,14 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
     return v;
   };
 
-  std::vector<ChunkVertex> translucentVertices;
-  std::vector<glm::vec3> translucentCentres;
+  // Solid faces are bucketed into 8 vertical 32-block sections so the renderer can frustum-cull
+  // and skip buried underground cave sections without extra vertex buffers.
+  std::array<std::vector<ChunkVertex>, ChunkMesh::SECTION_COUNT> solidSections;
+  std::array<ChunkMesh::Section, ChunkMesh::SECTION_COUNT> sectionMeta{};
+  // Translucent non-fluid quads (glass, ice) are stored before fluid quads (water) so RT BLAS
+  // builds only index [0..blasQuadCount) and completely skip ocean/river water triangles.
+  std::vector<ChunkVertex> glassVertices, fluidVertices;
+  std::vector<glm::vec3> glassCentres, fluidCentres;
 
   int minY = CHUNK_SIZE_Y, maxY = -1; // rows that produced geometry
   auto emitters = std::make_shared<Emitters>();
@@ -316,10 +322,12 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           // The face's 6 vertices are triangles A,B,C / A,D,B (A..D = vertices 0, 1, 2, 4).
           std::array<ChunkVertex, 4> quad;
           std::array<int, 4> aos;
+          bool faceHasSkyLight = false;
           const int corners[4] = {0, 1, 2, 4};
           for (int k = 0; k < 4; k++) {
             const LveModel::Vertex &src = faceVertices[i][corners[k]];
             const Corner c = cornerOf(src.position);
+            faceHasSkyLight |= (c.light.x > 0.f);
             glm::vec3 position = src.position + offset;
             position.y += drop; // +y is down
             quad[k] = makeVertex(position, static_cast<uint32_t>(i), src.uv, tile, state, faceTint, c.light, c.ao,
@@ -343,23 +351,51 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
               }
             }
             glm::vec3 centre{0.f};
+            auto &dstVerts = fluid ? fluidVertices : glassVertices;
+            auto &dstCentres = fluid ? fluidCentres : glassCentres;
             for (int k = 0; k < 4; k++) {
-              translucentVertices.push_back(quad[k]);
+              dstVerts.push_back(quad[k]);
               centre += faceVertices[i][corners[k]].position;
             }
             centre = centre / 4.f + offset;
             centre.y += drop;
-            translucentCentres.push_back(centre);
+            dstCentres.push_back(centre);
           } else {
             // Split the quad along the diagonal with the brighter AO so occlusion gradients
             // don't show the triangle seam ("anisotropy" fix).
-            auto &out = layerVertices[static_cast<size_t>(props.layer)];
-            if (aos[0] + aos[1] >= aos[2] + aos[3]) {
-              for (int k : {0, 1, 2, 0, 3, 1})
-                out.push_back(quad[k]);
+            // Flip winding on Bottom/Right/Tail so all 6 cube faces are consistently outward CCW
+            // (enabling hardware VK_CULL_MODE_BACK_BIT on solid terrain).
+            const bool flipWinding =
+                (f.face == Face::Bottom || f.face == Face::Right || f.face == Face::Tail);
+            std::vector<ChunkVertex> *outPtr = nullptr;
+            if (props.layer == RenderLayer::Solid) {
+              const int sec = std::clamp(y / ChunkMesh::SECTION_HEIGHT, 0, ChunkMesh::SECTION_COUNT - 1);
+              auto &meta = sectionMeta[sec];
+              meta.minY = std::min(meta.minY, y);
+              meta.maxY = std::max(meta.maxY, y);
+              meta.hasSkyLight |= faceHasSkyLight;
+              outPtr = &solidSections[sec];
             } else {
-              for (int k : {2, 3, 0, 2, 1, 3})
-                out.push_back(quad[k]);
+              outPtr = &layerVertices[static_cast<size_t>(props.layer)];
+            }
+            auto &out = *outPtr;
+            if (aos[0] + aos[1] >= aos[2] + aos[3]) {
+              if (!flipWinding) {
+                for (int k : {0, 1, 2, 0, 3, 1})
+                  out.push_back(quad[k]);
+              } else {
+                for (int k : {0, 2, 1, 0, 1, 3})
+                  out.push_back(quad[k]);
+              }
+            } else {
+              // Note: {2,0,3}/{2,3,1} has the same +1 winding as {0,1,2}/{0,3,1}.
+              if (!flipWinding) {
+                for (int k : {2, 0, 3, 2, 3, 1})
+                  out.push_back(quad[k]);
+              } else {
+                for (int k : {2, 3, 0, 2, 1, 3})
+                  out.push_back(quad[k]);
+              }
             }
           }
         }
@@ -372,6 +408,18 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - meshStart).count());
   meshCount++;
 
+  // Concatenate vertical Solid sections into one contiguous vertex buffer and record ranges.
+  auto &solidVerts = layerVertices[static_cast<size_t>(RenderLayer::Solid)];
+  size_t totalSolid = 0;
+  for (const auto &sv : solidSections)
+    totalSolid += sv.size();
+  solidVerts.reserve(totalSolid);
+  for (int sec = 0; sec < ChunkMesh::SECTION_COUNT; sec++) {
+    sectionMeta[sec].firstVertex = static_cast<uint32_t>(solidVerts.size());
+    sectionMeta[sec].vertexCount = static_cast<uint32_t>(solidSections[sec].size());
+    solidVerts.insert(solidVerts.end(), solidSections[sec].begin(), solidSections[sec].end());
+  }
+
   // Empty layers get no model. Old models keep being drawn until the swap in onReady.
   UploadBatch batch;
   LayerModels models{};
@@ -379,17 +427,31 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
     if (!layerVertices[layer].empty())
       models[layer] = ChunkMesh::create(lveDevice, layerVertices[layer], batch);
   }
+  if (models[static_cast<size_t>(RenderLayer::Solid)])
+    models[static_cast<size_t>(RenderLayer::Solid)]->setSections(sectionMeta);
 
-  // Translucent: sorted for the camera position at enqueue time, so a fresh mesh never shows
+  // Translucent: non-fluid quads (glass/ice) first, then fluid quads (water).
+  const uint32_t blasQuadCount = static_cast<uint32_t>(glassVertices.size() / 4);
+  std::vector<ChunkVertex> translucentVertices;
+  translucentVertices.reserve(glassVertices.size() + fluidVertices.size());
+  translucentVertices.insert(translucentVertices.end(), glassVertices.begin(), glassVertices.end());
+  translucentVertices.insert(translucentVertices.end(), fluidVertices.begin(), fluidVertices.end());
+  std::vector<glm::vec3> translucentCentres;
+  translucentCentres.reserve(glassCentres.size() + fluidCentres.size());
+  translucentCentres.insert(translucentCentres.end(), glassCentres.begin(), glassCentres.end());
+  translucentCentres.insert(translucentCentres.end(), fluidCentres.begin(), fluidCentres.end());
+
+  // Sorted for the camera position at enqueue time, so a fresh mesh never shows
   // an unsorted frame. The render system re-sorts as the camera moves.
   TranslucentDraw translucent{};
   if (!translucentVertices.empty()) {
     auto geometry = std::make_shared<TranslucentGeometry>();
     geometry->vertices = ChunkMesh::create(lveDevice, translucentVertices, batch);
-    if (lveDevice.rayTracingSupported()) {
+    geometry->blasQuadCount = blasQuadCount;
+    if (lveDevice.rayTracingSupported() && blasQuadCount > 0) {
       std::vector<uint32_t> staticIndices;
-      staticIndices.reserve(translucentVertices.size() / 4 * 6);
-      for (uint32_t quad = 0; quad < translucentVertices.size() / 4; quad++)
+      staticIndices.reserve(static_cast<size_t>(blasQuadCount) * 6);
+      for (uint32_t quad = 0; quad < blasQuadCount; quad++)
         appendQuadIndices(staticIndices, quad);
       geometry->blasIndices = LveModel::createDeviceBuffer(
           lveDevice, staticIndices.data(), sizeof(uint32_t), static_cast<uint32_t>(staticIndices.size()),

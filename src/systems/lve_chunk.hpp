@@ -33,9 +33,11 @@ struct ChunkBlas; // rt_scene.hpp
 // Translucent layer geometry: indexed quads (4 vertices each) whose draw order is re-sorted
 // back to front as the camera moves. Immutable once published; a remesh replaces it.
 struct TranslucentGeometry {
-  std::shared_ptr<ChunkMesh> vertices; // quads; indices come from TranslucentDraw
-  // Ray tracing only: quads in mesh order (0,1,2 / 0,3,1 per quad), a BLAS build input.
+  std::shared_ptr<ChunkMesh> vertices; // non-fluid quads (glass/ice) first, then fluid quads (water)
+  // Ray tracing only: non-fluid quads [0..blasQuadCount) in mesh order, a BLAS build input
+  // (water is excluded so rays over oceans/rivers never invoke software candidate loops).
   std::shared_ptr<LveBuffer> blasIndices;
+  uint32_t blasQuadCount = 0;
   std::vector<glm::vec3> quadCentres; // chunk-local, one per quad
   uint64_t generation = 0;            // unique per geometry (re-sort when it changes)
 };

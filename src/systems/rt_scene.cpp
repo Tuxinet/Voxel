@@ -190,10 +190,10 @@ void RtScene::buildBlases(VkCommandBuffer cmd, const std::vector<LveChunk *> &ch
       t.vertexData.deviceAddress = source.mesh->deviceAddress();
       t.vertexStride = sizeof(ChunkVertex);
       t.maxVertex = source.mesh->getVertexCount() - 1;
-      if (source.layer == 2) { // quads: 4 vertices, 2 triangles each
+      if (source.layer == 2) { // non-fluid quads (glass/ice): 4 vertices, 2 triangles each
         t.indexType = VK_INDEX_TYPE_UINT32;
         t.indexData.deviceAddress = source.owner->blasIndices->deviceAddress();
-        maxPrimitives[index] = source.mesh->getVertexCount() / 4 * 2;
+        maxPrimitives[index] = source.owner->blasQuadCount * 2;
       } else {
         t.indexType = VK_INDEX_TYPE_NONE_KHR;
         maxPrimitives[index] = source.mesh->getVertexCount() / 3;
@@ -309,33 +309,80 @@ std::shared_ptr<ChunkBlas> RtScene::meshBlas(VkCommandBuffer cmd, const std::sha
 void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std::shared_ptr<LveChunk>> &chunks,
                      const std::vector<EntityInstance> &entities) {
   changed = false;
-  fullBarrier(cmd); // vertex uploads -> BLAS build inputs
 
-  // Nearest chunks first (the list is in grid order; sort by distance to its centre).
-  std::vector<LveChunk *> order;
-  order.reserve(chunks.size());
-  for (const auto &chunk : chunks)
-    order.push_back(chunk.get());
-  if (!order.empty()) {
-    const LveChunk *centre = order[order.size() / 2];
-    auto distance = [&](const LveChunk *c) {
-      const int dx = c->m_pos_x - centre->m_pos_x, dz = c->m_pos_z - centre->m_pos_z;
-      return dx * dx + dz * dz;
-    };
-    std::stable_sort(order.begin(), order.end(),
-                     [&](const LveChunk *a, const LveChunk *b) { return distance(a) < distance(b); });
+  // Only sort & build BLASes when at least one chunk has a newer mesh generation.
+  bool anyPendingBlas = false;
+  for (const auto &chunk : chunks) {
+    if (chunk->rtBlasGeneration != chunk->modelGeneration) {
+      anyPendingBlas = true;
+      break;
+    }
   }
-  buildBlases(cmd, order);
+  if (anyPendingBlas) {
+    fullBarrier(cmd); // vertex uploads -> BLAS build inputs
+    std::vector<LveChunk *> order;
+    order.reserve(chunks.size());
+    for (const auto &chunk : chunks)
+      order.push_back(chunk.get());
+    if (!order.empty()) {
+      const LveChunk *centre = order[order.size() / 2];
+      auto distance = [&](const LveChunk *c) {
+        const int dx = c->m_pos_x - centre->m_pos_x, dz = c->m_pos_z - centre->m_pos_z;
+        return dx * dx + dz * dz;
+      };
+      std::stable_sort(order.begin(), order.end(),
+                       [&](const LveChunk *a, const LveChunk *b) { return distance(a) < distance(b); });
+    }
+    buildBlases(cmd, order);
+  } else {
+    pending = 0;
+  }
+
   std::vector<std::shared_ptr<ChunkBlas>> entityBlas;
+  entityBlas.reserve(entities.size());
+  const size_t prevEntityBlasCount = entityBlases.size();
   for (const EntityInstance &e : entities)
     entityBlas.push_back(meshBlas(cmd, e.mesh));
-  fullBarrier(cmd); // BLAS builds -> TLAS build
+  const bool newEntityBlas = entityBlases.size() != prevEntityBlasCount;
 
+  buildLightGrid(chunks);
   Tlas &tlas = tlases[frameIndex];
+  if (uploadedGridVersion[frameIndex] != lightGridVersion) {
+    std::memcpy(tlas.emitters->getMappedMemory(), lightGrid.data(), lightGrid.size() * sizeof(uint32_t));
+    uploadedGridVersion[frameIndex] = lightGridVersion;
+  }
+
+  // Fingerprint every chunk's BLAS address + every mob's transform. If this frame-in-flight slot's
+  // TLAS already matches, skip the entire GPU TLAS rebuild and barriers (0.00 ms steady state).
+  uint64_t sig = 1469598103934665603ull;
+  auto mix64 = [&](uint64_t v) { sig = (sig ^ v) * 1099511628211ull; };
+  mix64(chunks.size());
+  for (const auto &chunk : chunks) {
+    if (!chunk->rtBlas)
+      continue;
+    mix64(chunk->rtBlas->address);
+    mix64(static_cast<uint64_t>(static_cast<uint32_t>(chunk->m_pos_x)) |
+          (static_cast<uint64_t>(static_cast<uint32_t>(chunk->m_pos_z)) << 32));
+  }
+  mix64(entities.size());
+  for (size_t i = 0; i < entities.size(); i++) {
+    mix64(entityBlas[i]->address);
+    const auto *words = reinterpret_cast<const uint32_t *>(&entities[i].model);
+    for (int w = 0; w < 16; w++)
+      mix64(words[w]);
+  }
+  if (sig == builtTlasSignature[frameIndex] && !newEntityBlas) {
+    instances = builtInstanceCount[frameIndex];
+    return;
+  }
+
+  if (changed || newEntityBlas)
+    fullBarrier(cmd); // BLAS builds -> TLAS build
+
   auto *instanceData = static_cast<VkAccelerationStructureInstanceKHR *>(tlas.instances->getMappedMemory());
   auto *geometryData = static_cast<uint64_t *>(tlas.geometry->getMappedMemory());
   instances = 0;
-  for (LveChunk *chunk : order) {
+  for (const auto &chunk : chunks) {
     if (!chunk->rtBlas || instances >= MAX_INSTANCES)
       continue;
     const ChunkBlas &blas = *chunk->rtBlas;
@@ -372,12 +419,6 @@ void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std:
     instances++;
   }
 
-  buildLightGrid(chunks);
-  if (uploadedGridVersion[frameIndex] != lightGridVersion) {
-    std::memcpy(tlas.emitters->getMappedMemory(), lightGrid.data(), lightGrid.size() * sizeof(uint32_t));
-    uploadedGridVersion[frameIndex] = lightGridVersion;
-  }
-
   VkAccelerationStructureGeometryKHR geometry{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
   geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
   geometry.geometry.instances = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR};
@@ -394,6 +435,8 @@ void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std:
   const VkAccelerationStructureBuildRangeInfoKHR *rangePtr = &range;
   lveDevice.rt().cmdBuild(cmd, 1, &build, &rangePtr);
   fullBarrier(cmd); // TLAS build -> ray queries
+  builtTlasSignature[frameIndex] = sig;
+  builtInstanceCount[frameIndex] = instances;
 }
 
 void RtScene::buildLightGrid(const std::vector<std::shared_ptr<LveChunk>> &chunks) {

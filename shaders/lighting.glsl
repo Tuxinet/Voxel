@@ -234,29 +234,47 @@ vec4 fogColorAmount(vec3 worldPos, vec3 cameraPos, int mistSteps, float mistJitt
 }
 
 vec4 fogColorAmount(vec3 worldPos, vec3 cameraPos) {
-  return fogColorAmount(worldPos, cameraPos, 12, 0.5);
+  return fogColorAmount(worldPos, cameraPos, 8, 0.5);
 }
 
-vec3 applyFog(vec3 color, vec3 worldPos, vec3 cameraPos, float mistJitter) {
-  vec4 fog = fogColorAmount(worldPos, cameraPos, 20, mistJitter);
+// Fast linear-only distance fog (no volumetric mist march; for secondary reflections).
+vec3 applyDistanceFogOnly(vec3 color, vec3 worldPos, vec3 cameraPos) {
+  vec3 toPoint = worldPos - cameraPos;
+  float dist = length(toPoint);
+  if (ubo.fogParams.w > 0.0)
+    return mix(color, ubo.fogColor.rgb, 1.0 - exp(-ubo.fogParams.w * max(dist - ubo.fogParams.x, 0.0)));
+  float linFog = clamp((dist - ubo.fogParams.x) / max(ubo.fogParams.y - ubo.fogParams.x, 0.001), 0.0, 1.0);
+  return mix(color, skyRadiance(toPoint / max(dist, 1e-4), false), linFog);
+}
+
+vec3 applyFog(vec3 color, vec3 worldPos, vec3 cameraPos, int mistSteps, float mistJitter) {
+  vec4 fog = fogColorAmount(worldPos, cameraPos, mistSteps, mistJitter);
   return mix(color, fog.rgb, fog.a);
 }
 
+vec3 applyFog(vec3 color, vec3 worldPos, vec3 cameraPos, float mistJitter) {
+  return applyFog(color, worldPos, cameraPos, 20, mistJitter);
+}
+
 vec3 applyFog(vec3 color, vec3 worldPos, vec3 cameraPos, vec2 pixel) {
-  return applyFog(color, worldPos, cameraPos, cloudIgn(pixel));
+  return applyFog(color, worldPos, cameraPos, 20, cloudIgn(pixel));
 }
 
 vec3 applyFog(vec3 color, vec3 worldPos, vec3 cameraPos) {
-  return applyFog(color, worldPos, cameraPos, 0.5);
+  return applyFog(color, worldPos, cameraPos, 16, 0.5);
 }
 
-vec3 applySkyMist(vec3 sky, vec3 cameraPos, vec3 dir, float mistJitter) {
-  vec4 mist = marchValleyMist(cameraPos, dir, 380.0, 20, mistJitter);
+vec3 applySkyMist(vec3 sky, vec3 cameraPos, vec3 dir, int mistSteps, float mistJitter) {
+  vec4 mist = marchValleyMist(cameraPos, dir, 380.0, mistSteps, mistJitter);
   return sky * mist.a + mist.rgb;
 }
 
+vec3 applySkyMist(vec3 sky, vec3 cameraPos, vec3 dir, float mistJitter) {
+  return applySkyMist(sky, cameraPos, dir, 20, mistJitter);
+}
+
 vec3 applySkyMist(vec3 sky, vec3 cameraPos, vec3 dir, vec2 pixel) {
-  return applySkyMist(sky, cameraPos, dir, cloudIgn(pixel));
+  return applySkyMist(sky, cameraPos, dir, 20, cloudIgn(pixel));
 }
 
 vec3 shadeDiffuse(vec3 albedo, vec3 n, vec4 light, float ao, float shadow) {

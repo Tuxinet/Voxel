@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dlss_rr.hpp"
+#include "gpu_profiler.hpp"
 #include "lve_buffer.hpp"
 #include "lve_descriptors.hpp"
 #include "lve_device.hpp"
@@ -71,7 +72,7 @@ public:
     bool dlssRR = false;   // NVIDIA DLSS Ray Reconstruction (skips temporal/a-trous, preps RR inputs)
   };
   void rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, VkDescriptorSet materialSet,
-                         VkDescriptorSet rtSceneSet, const RtSettings &rt);
+                         VkDescriptorSet rtSceneSet, const RtSettings &rt, GpuProfiler *profiler = nullptr);
   // Forward translucent pass into the render-res HDR buffer (dlssColor when DLSS is active, else hdr).
   void beginForward(VkCommandBuffer cmd);
   void endForward(VkCommandBuffer cmd);

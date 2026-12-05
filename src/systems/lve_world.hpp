@@ -6,7 +6,8 @@
 #include "lve_device.hpp"
 
 // std
-#include <map>
+#include <unordered_map>
+#include <utility>
 
 namespace lve {
 class LveWorld {
@@ -18,7 +19,9 @@ public:
   // Main thread only (may create chunks). x/z world, y chunk-local (0 = top of world).
   BlockState getBlock(int32_t x, int32_t y, int32_t z);
   BlockState blockAtPosition(glm::vec3 position);
-  std::vector<std::shared_ptr<LveChunk>> getChunksAroundPosition(int32_t x, int32_t z, int32_t radius);
+  // Cached circular chunk list around (x, z) within `radius` chunks (rebuilt only when centre,
+  // radius, or world seed changes).
+  const std::vector<std::shared_ptr<LveChunk>> &getChunksAroundPosition(int32_t x, int32_t z, int32_t radius);
 
   // Drops chunks farther than `radius` chunks (Chebyshev) from chunk (x, z). Their GPU
   // resources go through the deletion queue; jobs still holding them finish as no-ops.
@@ -42,10 +45,20 @@ public:
   glm::ivec2 findSpawnColumn() const;
 
 private:
+  struct PairHash {
+    size_t operator()(const std::pair<int, int> &p) const noexcept {
+      return (static_cast<size_t>(static_cast<uint32_t>(p.first)) * 73856093u) ^
+             (static_cast<size_t>(static_cast<uint32_t>(p.second)) * 19349663u);
+    }
+  };
+
   void initializeChunk(int32_t x, int32_t z);
   void markAllUnloaded();
 
-  std::map<std::pair<int, int>, std::shared_ptr<LveChunk>> m_world{};
+  std::unordered_map<std::pair<int, int>, std::shared_ptr<LveChunk>, PairHash> m_world{};
+  std::vector<std::shared_ptr<LveChunk>> cachedChunks{};
+  int32_t cachedCenterX = 0, cachedCenterZ = 0, cachedRadius = -1;
+  uint64_t worldVersion = 1, cachedVersion = 0;
 
   LveDevice &lveDevice;
   LveDeletionQueue &deletionQueue;

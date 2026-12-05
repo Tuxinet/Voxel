@@ -44,9 +44,11 @@ void main() {
     vec3 t = normalize(abs(n.x) > 0.5 ? cross(n, vec3(0, 1, 0)) : cross(n, vec3(1, 0, 0)));
     vec3 b = cross(n, t);
     vec3 origin = fragPosWorld + n * 0.01;
-    float open = traceVisibility(origin, n, 24.0) * 2.0;
-    open += traceVisibility(origin, normalize(n + 0.9 * t), 24.0) + traceVisibility(origin, normalize(n - 0.9 * t), 24.0);
-    open += traceVisibility(origin, normalize(n + 0.9 * b), 24.0) + traceVisibility(origin, normalize(n - 0.9 * b), 24.0);
+    float open = traceOpaqueVisibility(origin, n, 24.0) * 2.0;
+    open += traceOpaqueVisibility(origin, normalize(n + 0.9 * t), 24.0) +
+            traceOpaqueVisibility(origin, normalize(n - 0.9 * t), 24.0);
+    open += traceOpaqueVisibility(origin, normalize(n + 0.9 * b), 24.0) +
+            traceOpaqueVisibility(origin, normalize(n - 0.9 * b), 24.0);
     float brightness = open / 6.0;
     shadeLight.x = 4.0 * brightness / (1.0 + 3.0 * brightness); // inverse of levelBrightness
   }
@@ -82,20 +84,20 @@ void main() {
       vec3 reflected;
       SurfaceHit hit;
       vec3 through;
-      if (traceClosest(fragPosWorld + n * 0.01, R, 512.0, hit, through)) {
+      if (traceClosest(fragPosWorld + n * 0.01, R, 256.0, hit, through)) {
         vec3 hitLight = ambientIrradiance(hit.normal) * levelBrightness(hit.light.x) +
                         vec3(levelBrightness(hit.light.y), levelBrightness(hit.light.z), levelBrightness(hit.light.w)) *
                             ubo.lightParams.x;
         if (dot(hit.normal, toLight) > 0.0)
           hitLight += ubo.lightRadiance.rgb * dot(hit.normal, toLight) *
-                      traceTransmittance(hit.position + hit.normal * 0.002, toLight, 1000.0);
+                      traceOpaqueVisibility(hit.position + hit.normal * 0.002, toLight, 512.0);
         reflected = hit.albedo * hitLight + hit.albedo * materials[hit.block].emission.rgb * ubo.lightParams.y;
-        reflected = through * applyFog(reflected, hit.position, cameraPos);
+        reflected = through * applyDistanceFogOnly(reflected, hit.position, cameraPos);
       } else {
-        reflected = through * skyWithClouds(fragPosWorld, R, false, 12);
+        reflected = through * skyWithClouds(fragPosWorld, R, false, 8);
       }
 #else
-      vec3 reflected = skyWithClouds(fragPosWorld, R, false, 12) * skyVisible;
+      vec3 reflected = skyWithClouds(fragPosWorld, R, false, 8) * skyVisible;
 #endif
       vec3 glint = ubo.sunRadiance.rgb * 12.0 * pow(max(dot(R, ubo.sunDirection.xyz), 0.0), 900.0) * shadow;
       alpha = mix(opacity, 1.0, fresnel);
@@ -105,7 +107,7 @@ void main() {
       // From below: the sky is only visible inside Snell's window (~48.6 deg from straight
       // up); outside it the surface reflects the dark water (total internal reflection).
       float window = smoothstep(0.62, 0.72, cosTheta);
-      vec3 refracted = skyWithClouds(fragPosWorld, refract(-V, -n, 1.33), false, 12) * skyVisible;
+      vec3 refracted = skyWithClouds(fragPosWorld, refract(-V, -n, 1.33), false, 8) * skyVisible;
       color = mix(ubo.fogColor.rgb, refracted * 0.8 + color * 0.2, window);
       alpha = mix(1.0, 0.55, window);
     }
@@ -122,7 +124,7 @@ void main() {
     float fresnel = 0.04 + 0.96 * pow(1.0 - cosTheta, 5.0);
     vec3 R = reflect(normalize(fragPosWorld - cameraPos), n);
     emitted =
-        color * frame + (1.0 - frame) * fresnel * skyWithClouds(fragPosWorld, R, false, 12) * levelBrightness(shadeLight.x);
+        color * frame + (1.0 - frame) * fresnel * skyWithClouds(fragPosWorld, R, false, 8) * levelBrightness(shadeLight.x);
     transmittance = fragColor.rgb * (1.0 - frame) * (1.0 - fresnel);
   }
   // Distance fog: fade the surface's own light towards the fog colour where it covers the

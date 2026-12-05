@@ -106,6 +106,8 @@ private:
   uint64_t lightGridSignature = 0;
   uint64_t lightGridVersion = 0;
   std::array<uint64_t, LveSwapChain::MAX_FRAMES_IN_FLIGHT> uploadedGridVersion{};
+  std::array<uint64_t, LveSwapChain::MAX_FRAMES_IN_FLIGHT> builtTlasSignature{};
+  std::array<uint32_t, LveSwapChain::MAX_FRAMES_IN_FLIGHT> builtInstanceCount{};
   size_t pending = 0;
 };
 

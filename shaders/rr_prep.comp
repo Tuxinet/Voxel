@@ -26,13 +26,14 @@ void main() {
   vec3 world = reconstruct(pixel, depth, viewDepth);
   vec3 cameraPos = ubo.invView[3].xyz;
 
-  // Temporal golden-ratio IGN lets DLSS-RR accumulate smooth volumetric god rays with zero stipple.
+  // Temporal golden-ratio IGN lets DLSS-RR accumulate smooth volumetric god rays and clouds with
+  // fewer steps per frame (12 mist / 20 clouds -> ~100+ effective samples across frames).
   float mistJitter = fract(cloudIgn(vec2(pixel)) + 0.61803399 * mod(ubo.lightParams.z, 64.0));
   if (depth >= 1.0) {
     vec3 dir = normalize(world - cameraPos);
     vec3 sky = ubo.fogParams.w > 0.0
                    ? ubo.fogColor.rgb
-                   : applySkyMist(skyWithClouds(cameraPos, dir, true, vec2(pixel)), cameraPos, dir, mistJitter);
+                   : applySkyMist(skyWithClouds(cameraPos, dir, true, 20, mistJitter), cameraPos, dir, 12, mistJitter);
     imageStore(rrColorOut, pixel, vec4(sky, 1.0));
     imageStore(rrNormalRoughnessOut, pixel, vec4(0.0));
     imageStore(geometryCur, pixel, vec4(-1.0, 0.0, 0.0, 0.0));
@@ -58,7 +59,7 @@ void main() {
   Material material = materials[normalBlock.y];
 
   vec3 color = albedoAo.rgb * light + albedoAo.rgb * material.emission.rgb * ubo.lightParams.y;
-  color = applyFog(color, world, cameraPos, mistJitter);
+  color = applyFog(color, world, cameraPos, 12, mistJitter);
 
   imageStore(rrColorOut, pixel, vec4(color, 1.0));
   imageStore(rrNormalRoughnessOut, pixel, vec4(n, 1.0));

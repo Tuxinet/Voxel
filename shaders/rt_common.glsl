@@ -124,17 +124,32 @@ float traceVisibility(vec3 origin, vec3 dir, float maxT) {
   return dot(t, vec3(1.0 / 3.0));
 }
 
-// Closest opaque surface; `transmittance` is the glass filtering between origin and it (or the
-// sky if nothing is hit).
-bool traceClosest(vec3 origin, vec3 dir, float maxT, out SurfaceHit hit, out vec3 transmittance, bool fromPlant) {
+// Fast hardware-only opaque shadow ray (zero software candidate loop): used for secondary GI
+// bounces and local water sky-occlusion rays where fine leaf/glass alpha isn't needed.
+float traceOpaqueVisibility(vec3 origin, vec3 dir, float maxT) {
   rayQueryEXT q;
-  rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0xFF, origin, 0.0, dir, maxT);
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, MASK_ALL, origin, 0.0,
+                        dir, maxT);
+  while (rayQueryProceedEXT(q)) {
+  }
+  return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
+}
+
+// Closest opaque surface; `transmittance` is the glass filtering between origin and it (or the
+// sky if nothing is hit). `opaqueOnly` skips non-opaque candidate loops (deep GI bounces).
+bool traceClosest(vec3 origin, vec3 dir, float maxT, out SurfaceHit hit, out vec3 transmittance, bool fromPlant,
+                  bool opaqueOnly) {
+  rayQueryEXT q;
+  uint flags = opaqueOnly ? gl_RayFlagsCullNoOpaqueEXT : gl_RayFlagsNoneEXT;
+  rayQueryInitializeEXT(q, scene, flags, 0xFF, origin, 0.0, dir, maxT);
   // Glass is reported in no particular order: remember it, keep what's in front of the hit.
   const int MAX_PASSES = 8;
   float passT[MAX_PASSES];
   vec3 passes[MAX_PASSES];
   int passCount = 0;
   while (rayQueryProceedEXT(q)) {
+    if (opaqueOnly)
+      continue;
     if (rayQueryGetIntersectionTypeEXT(q, false) != gl_RayQueryCandidateIntersectionTriangleEXT)
       continue;
     vec3 pass;
@@ -188,8 +203,12 @@ bool traceClosest(vec3 origin, vec3 dir, float maxT, out SurfaceHit hit, out vec
   return true;
 }
 
+bool traceClosest(vec3 origin, vec3 dir, float maxT, out SurfaceHit hit, out vec3 transmittance, bool fromPlant) {
+  return traceClosest(origin, dir, maxT, hit, transmittance, fromPlant, false);
+}
+
 bool traceClosest(vec3 origin, vec3 dir, float maxT, out SurfaceHit hit, out vec3 transmittance) {
-  return traceClosest(origin, dir, maxT, hit, transmittance, false);
+  return traceClosest(origin, dir, maxT, hit, transmittance, false, false);
 }
 
 // --- Sampling helpers
@@ -220,7 +239,7 @@ vec3 coneSample(vec3 axis, float angle, inout uint rng) {
 }
 
 // Direct sun + moon light on a surface (one shadow ray toward whichever is up).
-vec3 directLight(vec3 position, vec3 n, float coneAngle, inout uint rng, bool fromPlant) {
+vec3 directLight(vec3 position, vec3 n, float coneAngle, inout uint rng, bool fromPlant, bool fastOpaque) {
   vec3 toLight = ubo.lightDirection.xyz;
   vec3 radiance = ubo.lightRadiance.rgb;
   float nDotL = dot(n, toLight);
@@ -228,11 +247,17 @@ vec3 directLight(vec3 position, vec3 n, float coneAngle, inout uint rng, bool fr
     return vec3(0.0);
   vec3 dir = coneSample(toLight, coneAngle, rng);
   float cloud = cloudShadowFactor(position, toLight);
+  if (fastOpaque)
+    return radiance * (nDotL * cloud * traceOpaqueVisibility(position + n * 0.002, dir, 512.0));
   return radiance * (nDotL * cloud) * traceTransmittance(position + n * 0.002, dir, 1000.0, MASK_ALL, fromPlant);
 }
 
+vec3 directLight(vec3 position, vec3 n, float coneAngle, inout uint rng, bool fromPlant) {
+  return directLight(position, n, coneAngle, rng, fromPlant, false);
+}
+
 vec3 directLight(vec3 position, vec3 n, float coneAngle, inout uint rng) {
-  return directLight(position, n, coneAngle, rng, false);
+  return directLight(position, n, coneAngle, rng, false, false);
 }
 
 // --- Block light from emitters (torches, lava, crystals...): point lights at block centres,

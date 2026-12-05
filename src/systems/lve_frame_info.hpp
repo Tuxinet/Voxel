@@ -82,6 +82,6 @@ struct FrameInfo {
   LveCamera &camera;
   VkDescriptorSet globaleDescriptorSet;
   LveGameObject::Map &gameObjects;
-  std::vector<std::shared_ptr<LveChunk>> chunks;
+  const std::vector<std::shared_ptr<LveChunk>> &chunks;
 };
 } // namespace lve

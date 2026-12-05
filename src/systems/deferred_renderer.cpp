@@ -492,7 +492,7 @@ void DeferredRenderer::lighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, 
 }
 
 void DeferredRenderer::rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, VkDescriptorSet materialSet,
-                                         VkDescriptorSet rtSceneSet, const RtSettings &rt) {
+                                         VkDescriptorSet rtSceneSet, const RtSettings &rt, GpuProfiler *profiler) {
   (dlssTargetsBound ? dlssColor : hdr)->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
   if (!rtHistoryValid) { // fresh targets: history images enter GENERAL once and are then kept
     for (LveImage *image : {rawLight.get(), filterA.get(), filterB.get(), history[0].get(), history[1].get(),
@@ -520,15 +520,27 @@ void DeferredRenderer::rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet gl
     vkCmdDispatch(cmd, groups(renderSize.width, 8), groups(renderSize.height, 8), 1);
     fullBarrier(cmd);
   };
+  int zRestir = profiler ? profiler->beginZone(cmd, "ReSTIR") : -1;
   run(rtRestirTemporal); // block-light reservoirs: fresh + last frame's
   run(rtRestirSpatial);  // + neighbours'
+  if (profiler)
+    profiler->endZone(cmd, zRestir);
+
+  int zTrace = profiler ? profiler->beginZone(cmd, "RT trace") : -1;
   run(rtTrace);
+  if (profiler)
+    profiler->endZone(cmd, zTrace);
+
   if (rt.dlssRR) {
     // Compose noisy HDR colour + normals/roughness + sky motion; translucent draws on top next,
     // then runDLSS() runs DLSS Ray Reconstruction into display-res `hdr`.
+    int zPrep = profiler ? profiler->beginZone(cmd, "RR prep") : -1;
     run(rrPrep);
+    if (profiler)
+      profiler->endZone(cmd, zPrep);
     return;
   }
+  int zDenoise = profiler ? profiler->beginZone(cmd, "RT denoise+resolve") : -1;
   run(rtTemporal);
   constexpr int ATROUS_ITERATIONS = 4; // even: the result ends in filterB
   if (rt.denoise) {
@@ -539,6 +551,8 @@ void DeferredRenderer::rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet gl
     push.source = 1;
   }
   run(rtResolve);
+  if (profiler)
+    profiler->endZone(cmd, zDenoise);
 }
 
 void DeferredRenderer::beginForward(VkCommandBuffer cmd) {

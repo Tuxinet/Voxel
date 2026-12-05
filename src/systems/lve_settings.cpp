@@ -209,6 +209,8 @@ bool saveSettings(const Settings &settings, const std::string &path) {
 void applyEnvironmentOverrides(Settings &settings) {
   if (const char *seed = std::getenv("VOXEL_SEED"))
     settings.worldSeed = std::atoi(seed);
+  if (const char *rd = std::getenv("VOXEL_RENDER_DISTANCE"))
+    settings.renderDistanceChunks = std::clamp(std::atoi(rd), 2, 32);
   if (std::getenv("VOXEL_NO_SORT"))
     settings.translucentSorting = false;
   if (std::getenv("VOXEL_STRESS_REMESH"))

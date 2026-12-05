@@ -38,34 +38,57 @@ void LveWorld::initializeChunk(int32_t x, int32_t z) {
   m_world[idx] = std::move(chunk);
 }
 
-// gets all chunks in the span {position-radius, position+radius}
-std::vector<std::shared_ptr<LveChunk>> LveWorld::getChunksAroundPosition(int32_t x, int32_t z, int32_t radius) {
-  std::vector<std::shared_ptr<LveChunk>> chunks{};
+// Cached circular chunk list within `radius` chunks of (x, z). Rebuilt only when the camera
+// crosses a chunk boundary, render distance changes, or the world resets.
+const std::vector<std::shared_ptr<LveChunk>> &LveWorld::getChunksAroundPosition(int32_t x, int32_t z, int32_t radius) {
+  if (cachedVersion == worldVersion && cachedRadius == radius && cachedCenterX == x && cachedCenterZ == z)
+    return cachedChunks;
 
-  auto genCounter = 0;
+  cachedChunks.clear();
+  const int outer = radius + 1;
+  const float rSq = (static_cast<float>(radius) + 0.5f) * (static_cast<float>(radius) + 0.5f);
+  const float outerSq = (static_cast<float>(outer) + 0.5f) * (static_cast<float>(outer) + 0.5f);
+  cachedChunks.reserve(static_cast<size_t>(3.2f * rSq) + 16);
+
+  int genCounter = 0;
   // One extra ring is created (not returned): mesh jobs read their neighbours' blocks for light.
-  for (auto chunk_x = x - radius - 1; chunk_x <= x + radius + 1; chunk_x++) {
-    for (auto chunk_z = z - radius - 1; chunk_z <= z + radius + 1; chunk_z++) {
-      auto idx = std::make_pair(chunk_x, chunk_z);
-      if (m_world.count(idx) == 0) {
+  // Symmetry in (dx, dz) keeps chunk (x, z) at cachedChunks[cachedChunks.size() / 2].
+  for (int32_t chunk_x = x - outer; chunk_x <= x + outer; chunk_x++) {
+    const float dx = static_cast<float>(chunk_x - x);
+    for (int32_t chunk_z = z - outer; chunk_z <= z + outer; chunk_z++) {
+      const float dz = static_cast<float>(chunk_z - z);
+      const float d2 = dx * dx + dz * dz;
+      if (d2 > outerSq)
+        continue;
+      const auto idx = std::make_pair(chunk_x, chunk_z);
+      auto it = m_world.find(idx);
+      if (it == m_world.end()) {
         initializeChunk(chunk_x, chunk_z);
+        it = m_world.find(idx);
         genCounter++;
       }
-      if (std::abs(chunk_x - x) <= radius && std::abs(chunk_z - z) <= radius)
-        chunks.push_back(m_world[idx]);
+      if (d2 <= rSq)
+        cachedChunks.push_back(it->second);
     }
   }
+
+  cachedCenterX = x;
+  cachedCenterZ = z;
+  cachedRadius = radius;
+  cachedVersion = worldVersion;
 
   if (genCounter)
     std::cout << "Generated " << genCounter << " chunks" << std::endl;
 
-  return chunks;
+  return cachedChunks;
 }
 size_t LveWorld::unloadOutside(int32_t x, int32_t z, int32_t radius) {
   size_t unloaded = 0;
+  const float rSq = (static_cast<float>(radius) + 0.5f) * (static_cast<float>(radius) + 0.5f);
   for (auto it = m_world.begin(); it != m_world.end();) {
-    const auto [cx, cz] = it->first;
-    if (std::abs(cx - x) > radius || std::abs(cz - z) > radius) {
+    const float dx = static_cast<float>(it->first.first - x);
+    const float dz = static_cast<float>(it->first.second - z);
+    if (dx * dx + dz * dz > rSq) {
       it->second->unloaded = true;
       it = m_world.erase(it);
       unloaded++;
@@ -128,6 +151,9 @@ void LveWorld::markAllUnloaded() {
 void LveWorld::reset(int seed) {
   markAllUnloaded(); // queued jobs for the old world become no-ops
   m_world.clear();   // destructors retire GPU buffers to the deletion queue
+  cachedChunks.clear();
+  cachedRadius = -1;
+  worldVersion++;
   edits.clear();
   generator = std::make_shared<WorldGenerator>(seed);
 }

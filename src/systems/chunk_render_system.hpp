@@ -33,7 +33,9 @@ public:
   ChunkRenderSystem &operator=(const ChunkRenderSystem &) = delete;
 
   // Opaque layers (Solid, then Cutout). Also kicks off meshing jobs for dirty chunks.
-  void renderChunks(FrameInfo &frameInfo);
+  // When `cameraAboveGround` is true, completely enclosed underground cave sections (no sky light)
+  // on distant chunks (> 2 chunks away) are skipped.
+  void renderChunks(FrameInfo &frameInfo, bool cameraAboveGround = false);
   // Translucent layer (water). Call after all opaque geometry: blended, no depth writes,
   // chunks drawn back to front.
   // With rtSceneSet, water reflections and shadows are ray traced.
@@ -62,7 +64,9 @@ private:
   void createPipelines();
   void bindDescriptorSets(FrameInfo &frameInfo);
   void drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderLayer layer);
+  void drawSolidSectioned(FrameInfo &frameInfo, LveChunk &chunk, bool skipBuried);
   void updateFrustum(const glm::mat4 &viewProjection);
+  bool isBoxVisible(const glm::vec3 &lo, const glm::vec3 &hi) const;
   bool isVisible(const LveChunk &chunk) const;
   void drawTranslucent(FrameInfo &frameInfo, LveChunk &chunk);
   void scheduleSort(const std::shared_ptr<LveChunk> &chunk, const TranslucentDraw &draw, glm::vec3 camera,
@@ -86,6 +90,7 @@ private:
   std::unique_ptr<LveBuffer> materialBuffer;
   VkDescriptorSet materialSet = VK_NULL_HANDLE;
   std::array<glm::vec4, 6> frustum{}; // world-space planes (xyz normal, w offset), inside >= 0
+  std::vector<std::pair<float, LveChunk *>> visibleChunks;
   size_t drawnChunks = 0;
 
   LveThreadPool pool;

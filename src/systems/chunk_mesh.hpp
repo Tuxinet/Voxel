@@ -38,15 +38,36 @@ struct ChunkVertex {
 static_assert(sizeof(ChunkVertex) == 20, "ChunkVertex must stay packed");
 
 // GPU vertex buffer of one chunk layer (non-indexed triangles, or quads drawn with an external
-// index buffer for the translucent layer).
+// index buffer for the translucent layer). Solid meshes are additionally bucketed into 8 vertical
+// 32-block sections so the renderer can frustum-cull and skip buried underground cave sections.
 class ChunkMesh {
 public:
+  static constexpr int SECTION_COUNT = 8;
+  static constexpr int SECTION_HEIGHT = 32;
+  struct Section {
+    uint32_t firstVertex = 0;
+    uint32_t vertexCount = 0;
+    int minY = 256;
+    int maxY = -1;
+    bool hasSkyLight = false; // false => completely sealed underground (no sky light reaches any face)
+  };
+
   // Uploads through `batch` (see LveUploadQueue); don't draw before the batch's onReady.
   static std::shared_ptr<ChunkMesh> create(LveDevice &device, const std::vector<ChunkVertex> &vertices,
                                            UploadBatch &batch);
 
+  void setSections(const std::array<Section, SECTION_COUNT> &s) {
+    sections = s;
+    sectioned = true;
+  }
+  bool hasSections() const { return sectioned; }
+  const std::array<Section, SECTION_COUNT> &getSections() const { return sections; }
+
   void bind(VkCommandBuffer commandBuffer) const;
   void draw(VkCommandBuffer commandBuffer) const { vkCmdDraw(commandBuffer, vertexCount, 1, 0, 0); }
+  void drawRange(VkCommandBuffer commandBuffer, uint32_t firstVertex, uint32_t count) const {
+    vkCmdDraw(commandBuffer, count, 1, firstVertex, 0);
+  }
   uint32_t getVertexCount() const { return vertexCount; }
   VkBuffer getBuffer() const { return buffer->getBuffer(); }
   VkDeviceAddress deviceAddress() const { return buffer->deviceAddress(); } // ray tracing only
@@ -54,6 +75,8 @@ public:
 private:
   std::unique_ptr<LveBuffer> buffer;
   uint32_t vertexCount = 0;
+  std::array<Section, SECTION_COUNT> sections{};
+  bool sectioned = false;
 };
 
 } // namespace lve
