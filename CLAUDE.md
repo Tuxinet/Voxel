@@ -79,6 +79,7 @@ src/systems/                 Everything else (engine + game, flat)
   lve_sky.hpp           Day/night: sun/moon/sky colours for a time of day (CPU)
   shadow_maps           Cascaded shadow maps (raster path)
   rt_scene              Ray tracing scene: per-chunk BLAS, per-frame TLAS, hit-shading data
+  mob_system            Mobs (BALLEFAR): spawning, AI, physics, box models, draw lists
   simple_render_system, point_light_system  Tutorial leftovers, no longer used
   lve_frame_info.hpp    GlobalUbo (must match shader UBO layout) + FrameInfo
 shaders/                     chunk.vert + chunk_gbuffer/chunk_translucent.frag, lighting/exposure/
@@ -194,6 +195,28 @@ validation report `vkDestroyBuffer ... in use` within seconds under that stress 
 - Automating it on Hyprland: `hyprctl dispatch 'hl.dsp.send_shortcut({ mods = "", key = "F1",
   window = "address:<addr from hyprctl clients -j>" })'`. The F1 toggle reads ImGui's event
   queue (`IsKeyPressed`), so even a synthetic press+release within one frame registers.
+
+## Mobs
+
+`MobSystem` (`mob_system.*`, owned by `FirstApp::run`, main thread). **BALLEFAR**: a bearded dad in
+a red flannel shirt, jeans and a cap; passive, wanders (idle or walk 1.4 b/s for 2–7 s), hops
+single blocks, won't walk off drops > 3 blocks, flees (4.2 b/s, 6 s) with knockback when hit,
+dies after 3 hits (topples over). Left click hits the nearest mob under the crosshair if it's
+closer than the targeted block (`PlayerController::takeAttack`, press edge). Spawns every 0.75 s
+(max 12) 12–40 blocks away on a solid floor with 2 free blocks, only in the dark: nothing opaque
+above within 64 blocks counts as open sky, allowed only when `daylight` < 0.25. Despawns beyond 96
+blocks. Hitbox 0.6 × 1.8, own copy of the player's axis-separated collision.
+- Model: boxes in `ChunkVertex` format (material `BlockState::ENTITY`, white SNOW tile tinted),
+  one mesh per part, limbs rotated about hip/shoulder pivots (walk swing). Drawn by
+  `ChunkRenderSystem::renderEntities` (`mob.vert` = `chunk_vertex.glsl` with `ENTITY`: rotated
+  normals, voxel light + hurt tint from the spare `normalMatrix` columns) into the G-buffer, and
+  into the raster shadow cascades. G-buffer normal index 7 = custom normal, octahedral in z/w
+  (`gbufferNormal`). Raster light: open sky above the head + emitters within 15 blocks.
+- RT: one rest-pose mesh per mob kind, BLAS cached by `RtScene::meshBlas`, one TLAS instance per
+  mob with its transform (hit normals use the instance's object-to-world). Mob pixels keep a
+  2-frame history in `rt_temporal.comp` (reprojection only follows the camera).
+- `VOXEL_MOB_TEST=1` (+ `VOXEL_TEST_STRUCTURES=1`) places three on the pavilion floor (pose
+  `41,138.6,41,-0.2,0.8`).
 
 ## Player
 

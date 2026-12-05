@@ -129,8 +129,12 @@ void PlayerController::updateTargetAndBreaking(GLFWwindow *glfwWindow, float dt)
   const bool buttonDown = glfwGetMouseButton(glfwWindow, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
   if (ignoreMouseUntilRelease) {
     ignoreMouseUntilRelease = buttonDown;
+    leftWasDown = buttonDown;
     return;
   }
+  if (buttonDown && !leftWasDown && cursorCaptured && !uiBlocksMouse)
+    attackRequest = true;
+  leftWasDown = buttonDown;
   if (!cursorCaptured || uiBlocksMouse || !buttonDown) {
     breakCooldown = 0.f; // next click breaks immediately
     return;

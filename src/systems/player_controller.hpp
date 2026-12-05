@@ -63,6 +63,12 @@ public:
     placeRequest.reset();
     return request;
   }
+  // True once per left-button press while playing (attacks mobs). Cleared by reading it.
+  bool takeAttack() {
+    const bool attack = attackRequest;
+    attackRequest = false;
+    return attack;
+  }
   // True if the hitbox overlaps the unit cube of `block`.
   bool overlapsBlock(glm::ivec3 block) const;
   bool isMouseCaptured() const { return cursorCaptured; }
@@ -132,6 +138,8 @@ private:
   std::optional<BlockHit> target;
   std::optional<glm::ivec3> breakRequest;
   std::optional<glm::ivec3> placeRequest;
+  bool attackRequest = false;
+  bool leftWasDown = false;
   float placeCooldown = 0.f;
   float breakCooldown = 0.f;
   bool ignoreMouseUntilRelease = false; // the click that captured the mouse doesn't break

@@ -11,6 +11,7 @@
 #include "systems/lve_sky.hpp"
 #include "systems/shadow_maps.hpp"
 #include "systems/rt_scene.hpp"
+#include "systems/mob_system.hpp"
 #include "systems/block_textures.hpp"
 #include <glm/geometric.hpp>
 #include <memory>
@@ -177,6 +178,14 @@ void FirstApp::run() {
                                       textureSetLayout->getDescriptorSetLayout(), textureSet, rtLayout);
   DeferredRenderer deferred(lveDevice, globalSetLayout->getDescriptorSetLayout(),
                             chunkRenderSystem.getMaterialSetLayout(), lveRenderer.getSwapChainRenderPass(), rtLayout);
+  MobSystem mobs(lveDevice, uploadQueue);
+  // Dev aid: VOXEL_MOB_TEST=1 puts three BALLEFARs on the test pavilion floor (needs
+  // VOXEL_TEST_STRUCTURES; pose 41,138.6,41,-0.3,0.8 looks at them).
+  if (std::getenv("VOXEL_MOB_TEST")) {
+    for (int i = 0; i < 3; i++)
+      mobs.spawnAt({43.f + 2.f * i, 140.5f - 0.001f, 44.f + i}, 3.6f + 0.4f * i);
+  }
+
   // Accumulation bookkeeping for the RT paths (reference mode restarts when anything changes).
   glm::mat4 lastRtView{0.f};
   glm::vec3 lastRtSun{0.f};
@@ -261,8 +270,21 @@ void FirstApp::run() {
     if (autoFly)
       player.translate(glm::vec3{autoFlyVelocity.x, 0.f, autoFlyVelocity.y} * frameTime);
     player.update(frameTime, viewerObject);
-    if (auto block = player.takeBreakRequest())
-      world.breakBlock(*block);
+    // Left click hits a mob if one is closer than the targeted block; otherwise it breaks.
+    std::optional<glm::ivec3> breakRequest = player.takeBreakRequest();
+    if (player.takeAttack()) {
+      const glm::vec3 eye = player.getFeet() - glm::vec3{0.f, PlayerController::EYE_HEIGHT, 0.f};
+      const float reach = settings.player.reach + (player.getMode() == PlayerController::Mode::Creative ? 0.5f : 0.f);
+      if (auto hit = mobs.raycast(eye, player.lookDirection(), reach)) {
+        const auto &target = player.getTarget();
+        if (!target || hit->second < target->distance) {
+          mobs.hit(hit->first, eye);
+          breakRequest.reset();
+        }
+      }
+    }
+    if (breakRequest)
+      world.breakBlock(*breakRequest);
     if (!debugUi->wantsKeyboard() && !debugUi->isMenuOpen()) {
       for (int i = 0; i < 9; i++)
         if (glfwGetKey(lveWindow.getGLFWwindow(), GLFW_KEY_1 + i) == GLFW_PRESS)
@@ -305,6 +327,7 @@ void FirstApp::run() {
       settings.timeOfDay = std::fmod(settings.timeOfDay + frameTime * 24.f / (settings.dayLengthMinutes * 60.f), 24.f);
     const SkyState sky = skyAt(settings.timeOfDay);
     const Fog fog = fogFor(world, camera.getPosition(), settings, sky);
+    mobs.update(frameTime, world, player.getFeet(), sky.daylight);
     lveRenderer.setClearColor(fog.color);
     chunkRenderSystem.sortingEnabled = settings.translucentSorting;
 
@@ -355,6 +378,7 @@ void FirstApp::run() {
     }
     if (actions.regenerateWorld) {
       world.reset(settings.worldSeed);
+      mobs.clear();
       const glm::ivec2 spawnColumn = world.findSpawnColumn();
       player.spawnOnSurface(spawnColumn.x, spawnColumn.y);
       std::cout << "World regenerated with seed " << settings.worldSeed << std::endl;
@@ -470,18 +494,20 @@ void FirstApp::run() {
       // render: G-buffer -> lighting -> translucent -> post -> swapchain (tonemap + UI)
       deferred.resize(extent);
       const int renderPath = rtScene ? settings.renderPath : 0;
+      const std::vector<EntityDraw> mobDraws = mobs.draws(world);
       deferred.skyIrradiance(commandBuffer, frameInfo.globaleDescriptorSet);
       if (rtScene)
-        rtScene->update(commandBuffer, frameIndex, frameInfo.chunks); // kept current in every path
+        rtScene->update(commandBuffer, frameIndex, frameInfo.chunks, mobs.instances()); // kept current in every path
       shadowMaps.beginFrame(commandBuffer);
       for (int c = 0; c < ShadowMaps::CASCADES && settings.shadows && renderPath == 0; c++) {
         shadowMaps.beginCascade(commandBuffer, c);
-        chunkRenderSystem.renderShadowCasters(frameInfo, shadowMaps.cascadeMatrix(c));
+        chunkRenderSystem.renderShadowCasters(frameInfo, shadowMaps.cascadeMatrix(c), mobDraws);
         shadowMaps.endCascade(commandBuffer);
       }
       shadowMaps.endFrame(commandBuffer);
       deferred.beginGBuffer(commandBuffer);
       chunkRenderSystem.renderChunks(frameInfo);
+      chunkRenderSystem.renderEntities(frameInfo, mobDraws);
       deferred.endGBuffer(commandBuffer);
       VkDescriptorSet rtSet = VK_NULL_HANDLE;
       if (renderPath == 0) {

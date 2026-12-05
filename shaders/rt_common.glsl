@@ -154,7 +154,8 @@ bool traceClosest(vec3 origin, vec3 dir, float maxT, out SurfaceHit hit, out vec
   float tile = unpackHalf2x16(v.words[base + 1u]).y;
   hit.t = hitT;
   hit.position = origin + dir * hit.t;
-  hit.normal = NORMALS[packedWord & 7u];
+  // Object space -> world (chunks are only translated; mobs are rotated instances).
+  hit.normal = normalize(mat3(rayQueryGetIntersectionObjectToWorldEXT(q, true)) * NORMALS[packedWord & 7u]);
   if (dot(hit.normal, dir) > 0.0)
     hit.normal = -hit.normal;
   hit.block = (packedWord >> 8) & 255u;

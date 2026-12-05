@@ -27,7 +27,7 @@ void main() {
   float viewDepth;
   vec3 position = reconstruct(pixel, depth, viewDepth);
   uvec4 normalBlock = texelFetch(gNormal, pixel, 0);
-  vec3 n = NORMALS[normalBlock.x & 7u];
+  vec3 n = gbufferNormal(normalBlock);
   vec3 cameraPos = ubo.invView[3].xyz;
   if (dot(n, cameraPos - position) < 0.0)
     n = -n; // plants are seen from both sides

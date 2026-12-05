@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lve_chunk.hpp"
+#include "mob_system.hpp"
 #include "lve_camera.hpp"
 #include "lve_device.hpp"
 #include "lve_frame_info.hpp"
@@ -37,8 +38,11 @@ public:
   // chunks drawn back to front.
   // With rtSceneSet, water reflections and shadows are ray traced.
   void renderTranslucent(FrameInfo &frameInfo, VkDescriptorSet rtSceneSet = VK_NULL_HANDLE);
-  // Opaque layers into the current shadow cascade, culled to its light-space box.
-  void renderShadowCasters(FrameInfo &frameInfo, const glm::mat4 &lightViewProjection);
+  // Mobs into the G-buffer (after renderChunks, same rendering).
+  void renderEntities(FrameInfo &frameInfo, const std::vector<EntityDraw> &entities);
+  // Opaque layers (and mobs) into the current shadow cascade, culled to its light-space box.
+  void renderShadowCasters(FrameInfo &frameInfo, const glm::mat4 &lightViewProjection,
+                           const std::vector<EntityDraw> &entities = {});
 
   // Drops queued meshing jobs and waits for running ones. Call before vkDeviceWaitIdle at
   // shutdown, since workers submit to the graphics queue. Safe to call more than once.
@@ -71,6 +75,7 @@ private:
   std::unique_ptr<LvePipeline> translucentPipeline;
   std::unique_ptr<LvePipeline> translucentRtPipeline;
   VkPipelineLayout rtPipelineLayout = VK_NULL_HANDLE;
+  std::unique_ptr<LvePipeline> entityPipeline;
   std::unique_ptr<LvePipeline> shadowSolidPipeline;
   std::unique_ptr<LvePipeline> shadowCutoutPipeline;
   VkPipelineLayout pipelineLayout;

@@ -185,6 +185,17 @@ void ChunkRenderSystem::createPipelines() {
       std::make_unique<LvePipeline>(lveDevice, "shaders/chunk.vert.spv", "shaders/chunk_translucent.frag.spv",
                                     translucentConfig);
 
+  // Mobs: same G-buffer output, rotated normals (mob.vert).
+  PipelineConfigInfo entityConfig{};
+  LvePipeline::defaultPipelineConfigInfo(entityConfig);
+  entityConfig.colorFormats = DeferredRenderer::gBufferFormats();
+  entityConfig.depthFormat = DeferredRenderer::DEPTH_FORMAT;
+  entityConfig.pipelineLayout = pipelineLayout;
+  entityConfig.bindingDescriptions = ChunkVertex::bindingDescriptions();
+  entityConfig.attributeDescriptions = ChunkVertex::attributeDescriptions();
+  entityPipeline =
+      std::make_unique<LvePipeline>(lveDevice, "shaders/mob.vert.spv", "shaders/chunk_gbuffer.frag.spv", entityConfig);
+
   // Shadow casters: depth only, slope-scaled bias against acne, depth clamp so casters
   // between the light and the cascade's near plane still land in the map.
   PipelineConfigInfo shadowConfig{};
@@ -202,7 +213,25 @@ void ChunkRenderSystem::createPipelines() {
                                                        "shaders/shadow_cutout.frag.spv", shadowConfig);
 }
 
-void ChunkRenderSystem::renderShadowCasters(FrameInfo &frameInfo, const glm::mat4 &lightViewProjection) {
+void ChunkRenderSystem::renderEntities(FrameInfo &frameInfo, const std::vector<EntityDraw> &entities) {
+  if (entities.empty())
+    return;
+  entityPipeline->bind(frameInfo.commandBuffer);
+  bindDescriptorSets(frameInfo);
+  for (const EntityDraw &e : entities) {
+    SimplePushConstantData push{};
+    push.modelMatrix = e.model;
+    push.normalMatrix[2] = e.tint;  // mob.vert: colour multiplier
+    push.normalMatrix[3] = e.light; // mob.vert: voxel light
+    vkCmdPushConstants(frameInfo.commandBuffer, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof(SimplePushConstantData), &push);
+    e.mesh->bind(frameInfo.commandBuffer);
+    e.mesh->draw(frameInfo.commandBuffer);
+  }
+}
+
+void ChunkRenderSystem::renderShadowCasters(FrameInfo &frameInfo, const glm::mat4 &lightViewProjection,
+                                            const std::vector<EntityDraw> &entities) {
   VkCommandBuffer cmd = frameInfo.commandBuffer;
   // A chunk can cast into the cascade if its box overlaps the cascade's square (depth: anything
   // in front of the far plane; the near side is depth-clamped).
@@ -242,6 +271,15 @@ void ChunkRenderSystem::renderShadowCasters(FrameInfo &frameInfo, const glm::mat
       model->bind(cmd);
       model->draw(cmd);
     }
+  }
+  shadowSolidPipeline->bind(cmd);
+  for (const EntityDraw &e : entities) {
+    SimplePushConstantData push{};
+    push.modelMatrix = lightViewProjection * e.model;
+    vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(SimplePushConstantData), &push);
+    e.mesh->bind(cmd);
+    e.mesh->draw(cmd);
   }
 }
 

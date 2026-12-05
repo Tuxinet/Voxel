@@ -36,5 +36,5 @@ void main() {
   }
   outAlbedo = vec4(min(base.rgb, vec3(1.0)), fragAo);
   outLight = fragLight;
-  outNormal = uvec4(fragNormalIndex, fragBlock, 0u, 0u);
+  outNormal = uvec4(fragNormalIndex, fragBlock, encodeOctahedral(normalize(fragNormalWorld)));
 }

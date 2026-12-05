@@ -35,7 +35,7 @@ void main() {
   if (debugView == 1)
     color = albedoAo.rgb;
   else if (debugView == 2)
-    color = NORMALS[normalBlock.x & 7u] * vec3(0.5, -0.5, 0.5) + 0.5;
+    color = gbufferNormal(normalBlock) * vec3(0.5, -0.5, 0.5) + 0.5;
   else if (debugView == 3)
     color = vec3(albedoAo.a);
   else if (debugView == 4)

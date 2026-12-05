@@ -254,7 +254,60 @@ void RtScene::buildBlases(VkCommandBuffer cmd, const std::vector<LveChunk *> &ch
   }
 }
 
-void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std::shared_ptr<LveChunk>> &chunks) {
+std::shared_ptr<ChunkBlas> RtScene::meshBlas(VkCommandBuffer cmd, const std::shared_ptr<ChunkMesh> &mesh) {
+  if (auto it = entityBlases.find(mesh.get()); it != entityBlases.end())
+    return it->second;
+  auto blas = std::make_shared<ChunkBlas>(lveDevice);
+  blas->geometries[0] = mesh;
+  blas->vertexAddresses[0] = mesh->deviceAddress();
+  blas->geometryCount = 1;
+  VkAccelerationStructureGeometryKHR g{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+  g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+  g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+  g.geometry.triangles = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR};
+  g.geometry.triangles.vertexFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+  g.geometry.triangles.vertexData.deviceAddress = mesh->deviceAddress();
+  g.geometry.triangles.vertexStride = sizeof(ChunkVertex);
+  g.geometry.triangles.maxVertex = mesh->getVertexCount() - 1;
+  g.geometry.triangles.indexType = VK_INDEX_TYPE_NONE_KHR;
+  const uint32_t primitives = mesh->getVertexCount() / 3;
+  VkAccelerationStructureBuildGeometryInfoKHR info{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
+  info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+  info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+  info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+  info.geometryCount = 1;
+  info.pGeometries = &g;
+  VkAccelerationStructureBuildSizesInfoKHR sizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
+  lveDevice.rt().getBuildSizes(lveDevice.device(), VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, &primitives,
+                               &sizes);
+  blas->buffer = std::make_unique<LveBuffer>(
+      lveDevice, sizes.accelerationStructureSize, 1,
+      VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  VkAccelerationStructureCreateInfoKHR create{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
+  create.buffer = blas->buffer->getBuffer();
+  create.size = sizes.accelerationStructureSize;
+  create.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+  if (lveDevice.rt().create(lveDevice.device(), &create, nullptr, &blas->handle) != VK_SUCCESS)
+    throw std::runtime_error("failed to create entity BLAS");
+  auto scratch = std::make_shared<LveBuffer>(lveDevice, sizes.buildScratchSize, 1,
+                                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, lveDevice.scratchAlignment());
+  info.dstAccelerationStructure = blas->handle;
+  info.scratchData.deviceAddress = scratch->deviceAddress();
+  VkAccelerationStructureBuildRangeInfoKHR range{primitives, 0, 0, 0};
+  const VkAccelerationStructureBuildRangeInfoKHR *rangePtr = &range;
+  lveDevice.rt().cmdBuild(cmd, 1, &info, &rangePtr);
+  deletionQueue.retire(std::move(scratch));
+  VkAccelerationStructureDeviceAddressInfoKHR addressInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
+  addressInfo.accelerationStructure = blas->handle;
+  blas->address = lveDevice.rt().getDeviceAddress(lveDevice.device(), &addressInfo);
+  entityBlases[mesh.get()] = blas;
+  return blas;
+}
+
+void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std::shared_ptr<LveChunk>> &chunks,
+                     const std::vector<EntityInstance> &entities) {
   changed = false;
   fullBarrier(cmd); // vertex uploads -> BLAS build inputs
 
@@ -273,6 +326,9 @@ void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std:
                      [&](const LveChunk *a, const LveChunk *b) { return distance(a) < distance(b); });
   }
   buildBlases(cmd, order);
+  std::vector<std::shared_ptr<ChunkBlas>> entityBlas;
+  for (const EntityInstance &e : entities)
+    entityBlas.push_back(meshBlas(cmd, e.mesh));
   fullBarrier(cmd); // BLAS builds -> TLAS build
 
   Tlas &tlas = tlases[frameIndex];
@@ -296,6 +352,23 @@ void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std:
     for (uint32_t g = 0; g < 3; g++)
       geometryData[instances * 4 + g] = blas.vertexAddresses[g];
     geometryData[instances * 4 + 3] = blas.layers;
+    instances++;
+  }
+  for (size_t i = 0; i < entities.size() && instances < MAX_INSTANCES; i++) {
+    const glm::mat4 &m = entities[i].model;
+    VkAccelerationStructureInstanceKHR instance{};
+    for (int row = 0; row < 3; row++)
+      for (int col = 0; col < 4; col++)
+        instance.transform.matrix[row][col] = m[col][row];
+    instance.instanceCustomIndex = instances;
+    instance.mask = 0xFF;
+    instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+    instance.accelerationStructureReference = entityBlas[i]->address;
+    instanceData[instances] = instance;
+    geometryData[instances * 4 + 0] = entityBlas[i]->vertexAddresses[0];
+    geometryData[instances * 4 + 1] = 0;
+    geometryData[instances * 4 + 2] = 0;
+    geometryData[instances * 4 + 3] = 0; // solid
     instances++;
   }
 

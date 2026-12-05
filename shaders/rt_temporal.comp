@@ -35,8 +35,10 @@ void main() {
         history = imageLoad(historyPrev, prevPixel);
     }
   }
-  float count = min(history.a + 1.0, 60000.0);
-  float alpha = max(1.0 / count, push.alphaMin);
+  // Mobs move on their own (reprojection only follows the camera): keep a very short history.
+  bool moving = normalIndex == 7u;
+  float count = min(history.a + 1.0, moving ? 2.0 : 60000.0);
+  float alpha = max(1.0 / count, moving ? 0.5 : push.alphaMin);
   vec3 result = mix(history.rgb, current, alpha);
   imageStore(historyCur, pixel, vec4(result, count));
   imageStore(geometryCur, pixel, vec4(viewDepth, float(normalIndex), 0.0, 0.0));

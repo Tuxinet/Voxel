@@ -7,6 +7,10 @@
 #include "lve_descriptors.hpp"
 #include "lve_device.hpp"
 #include "lve_swap_chain.hpp"
+#include "mob_system.hpp"
+
+// std
+#include <map>
 
 // std
 #include <array>
@@ -62,7 +66,9 @@ public:
 
   // Builds outstanding BLASes (within budget) and this frame's TLAS. Records into cmd after the
   // upload queue's copies; ends with a barrier so later passes can trace.
-  void update(VkCommandBuffer cmd, int frameIndex, const std::vector<std::shared_ptr<LveChunk>> &chunks);
+  // `entities`: mobs (rigid meshes with a transform), added as extra instances.
+  void update(VkCommandBuffer cmd, int frameIndex, const std::vector<std::shared_ptr<LveChunk>> &chunks,
+              const std::vector<EntityInstance> &entities = {});
 
   // True if any BLAS changed in the last update (reference accumulation restarts).
   bool changedLastUpdate() const { return changed; }
@@ -80,6 +86,8 @@ private:
   // Rebuilds `lightGrid` (CPU) if the emitters around the camera changed.
   void buildLightGrid(const std::vector<std::shared_ptr<LveChunk>> &chunks);
   void buildBlases(VkCommandBuffer cmd, const std::vector<LveChunk *> &chunks);
+  // A single opaque-geometry BLAS for a mob mesh (cached per mesh).
+  std::shared_ptr<ChunkBlas> meshBlas(VkCommandBuffer cmd, const std::shared_ptr<ChunkMesh> &mesh);
 
   LveDevice &lveDevice;
   LveDeletionQueue &deletionQueue;
@@ -93,6 +101,7 @@ private:
   // Light grid layout (uints): [0..2] origin (int), [3..5] cells per axis, [6] emitter data
   // offset, [7] emitter count, [8..] per cell (start, count) into the index list, then the index
   // list, then per emitter 4 floats (world position, block id).
+  std::map<const ChunkMesh *, std::shared_ptr<ChunkBlas>> entityBlases;
   std::vector<uint32_t> lightGrid;
   uint64_t lightGridSignature = 0;
   uint64_t lightGridVersion = 0;

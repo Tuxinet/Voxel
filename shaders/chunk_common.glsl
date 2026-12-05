@@ -10,3 +10,21 @@ layout(std430, set = 2, binding = 0) readonly buffer Materials { Material materi
 // Normal index table (ChunkVertex::NORMALS); -Y is up.
 const vec3 NORMALS[6] = vec3[](vec3(0, -1, 0), vec3(0, 1, 0), vec3(-1, 0, 0), vec3(1, 0, 0), vec3(0, 0, 1),
                                vec3(0, 0, -1));
+
+// G-buffer normal (DeferredRenderer::NORMAL_FORMAT, RGBA8_UINT): x = normal index, y = block id;
+// index 7 = custom normal (mobs), octahedral-encoded in z, w.
+uvec2 encodeOctahedral(vec3 n) {
+  n /= abs(n.x) + abs(n.y) + abs(n.z);
+  vec2 e = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+  return uvec2(clamp(round((e * 0.5 + 0.5) * 255.0), 0.0, 255.0));
+}
+vec3 gbufferNormal(uvec4 normalBlock) {
+  uint index = normalBlock.x & 7u;
+  if (index < 6u)
+    return NORMALS[index];
+  vec2 e = vec2(normalBlock.zw) / 255.0 * 2.0 - 1.0;
+  vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+  if (n.z < 0.0)
+    n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+  return normalize(n);
+}

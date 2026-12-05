@@ -31,6 +31,8 @@ enum BlockState : uint8_t {
   // building blocks (player placed)
   PLANKS, TORCH, STAINED_GLASS_RED, STAINED_GLASS_YELLOW, STAINED_GLASS_GREEN, STAINED_GLASS_BLUE,
   STAINED_GLASS_PURPLE,
+  // never in the world: material of mob geometry
+  ENTITY,
   BLOCK_STATE_COUNT
 };
 
@@ -45,8 +47,9 @@ constexpr size_t RENDER_LAYER_COUNT = 4;
 
 // Geometry: a full cube (faces culled against neighbours), or two crossed quads (plants;
 // always drawn, never hide neighbouring faces).
-// Cube: full block. Cross: two crossed quads (plants). Torch: a thin upright stick.
-enum class BlockShape : uint8_t { Cube, Cross, Torch };
+// Cube: full block. Cross: two crossed quads (plants). Torch: a thin upright stick. Entity: not a
+// block (mob geometry uses it as its material id).
+enum class BlockShape : uint8_t { Cube, Cross, Torch, Entity };
 
 // A tile in textures/blocks.png (see block_textures.hpp). Animated textures are `frames`
 // consecutive tiles, each shown for `frameMs` milliseconds.
@@ -167,6 +170,13 @@ inline const BlockProperties &blockProperties(BlockState state) {
     t[STAINED_GLASS_GREEN] = stained({0.08f, 0.7f, 0.06f});
     t[STAINED_GLASS_BLUE] = stained({0.04f, 0.15f, 0.9f});
     t[STAINED_GLASS_PURPLE] = stained({0.5f, 0.05f, 0.8f});
+
+    BlockProperties entity{}; // layer None: never meshed or collided with
+    entity.shape = BlockShape::Entity;
+    entity.solid = false;
+    entity.breakable = false;
+    entity.lightOpacity = 0;
+    t[ENTITY] = entity;
     t[LEAVES] = biomeTinted(cube(tex::LEAVES, RenderLayer::Cutout));
 
     t[LOG] = cube(tex::LOG_TOP, tex::LOG_SIDE, tex::LOG_TOP);
