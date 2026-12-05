@@ -264,7 +264,9 @@ near via a sorted index buffer:
   meanwhile (geometry pointer changed → result dropped).
 - Dev aids: `VOXEL_TEST_STRUCTURES=1` floats a 3D checkerboard of ice/water cubes near spawn
   (pose `16,124,28,-0.46,0` looks at it), a stained-glass-roofed pavilion with a torch at x/z 40..49
-  (pose `41,138.6,41,-0.3,0.8`; coloured light in the RT paths), a glass wall and a leaf block (pose
+  (pose `41,138.6,41,-0.3,0.8`; coloured light in the RT paths), a sealed L-shaped stone tunnel with
+  a torch around the corner at x 52..70 (pose `55,138.3,43,0,1.5708`; block light must not reach
+  around the corner in the RT paths), a glass wall and a leaf block (pose
   `30,128,30,-0.3,0`), and a platform showing every block type in enum order 2 blocks apart
   at z = 61 (poses `34,135.5,45,-0.35,0` and `74,137.2,52,-0.3,0`); `VOXEL_NO_SORT=1` disables quad sorting to compare.
 - Test poses depend on the seed: get coordinates from `WorldPreview` (it prints a camera y per
@@ -295,13 +297,21 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   are not in it. Shaders read hit vertices via `GL_EXT_buffer_reference` (instance custom index →
   `instanceGeometry[]` addresses; 5 words per `ChunkVertex`). Set 3 in RT pipelines. Kept
   current in every path, so switching is instant.
+- **Ray-traced block light** (`emitterLight`, `rt_common.glsl`): emitter blocks are point lights at
+  their block centres. Mesh jobs record exposed emitters (`LveChunk::getEmitters`, a see-through
+  neighbour of another kind, so buried lava doesn't count); `RtScene::buildLightGrid` bins those
+  of the 5×5 chunks around the camera into 8³ cells listing emitters within `LIGHT_RANGE` = 16
+  blocks (rebuilt only when those chunks' models or the camera chunk change; binding 3). A pixel
+  picks one of ≤ 8 candidates from its cell by RIS (weight = unshadowed contribution, smooth window
+  to 0 at 16 blocks) and casts one shadow ray. Unlike voxel light, it doesn't go around corners.
 - **Hybrid** (`rt_trace.comp` mode 0): per pixel one cone-sampled sun/moon shadow ray (`sunAngle`)
-  + one cosine diffuse ray (miss → sky; hit → albedo × (its own shadow-ray sun + voxel sky
-  ambient + voxel block light), emitters excluded since the voxel block light already has them)
-  + voxel block light. Output is demodulated light (no albedo).
+  + one block-light ray + one cosine diffuse ray (miss → sky; hit → albedo × (its own sun and
+  block-light rays + voxel sky ambient standing in for further bounces)). Output is demodulated
+  light (no albedo).
 - **Path traced** (mode 1): `pathBounces` bounces, `pathSamples` per pixel, next-event estimation
-  to the sun/moon, emissive surfaces light the scene, Russian roulette after 2 bounces, luminance
-  clamp against fireflies. No voxel light at all. **Reference**: same, never forgets history while
+  to the sun/moon and to emitters every bounce (so hitting an emitter's surface adds nothing:
+  that would count it twice), Russian roulette after 2 bounces, luminance clamp against fireflies.
+  No voxel light at all. **Reference**: same, never forgets history while
   the view, sun, settings and BLASes stay unchanged (`accumulatedFrames` in the UI).
 - RT denoising (`DeferredRenderer::rayTracedLighting`): `rt_temporal.comp` reprojects through
   `previousViewProjection` (the world is static), rejects on view depth / normal mismatch, blends

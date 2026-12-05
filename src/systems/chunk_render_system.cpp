@@ -63,6 +63,7 @@ namespace {
 struct GpuMaterial {
   glm::vec4 emission; // rgb: emitted radiance as a multiple of the albedo, w: fluid absorption per block
   glm::vec4 params;   // x: animation frames, y: ms per frame, z: 1 = not a full cube, w: 1 = stained glass
+  glm::vec4 light;    // rgb: light emitted as a point light (lightEmission / 15), RT block light
 };
 } // namespace
 
@@ -73,6 +74,7 @@ void ChunkRenderSystem::createMaterials() {
     materials[i].emission = glm::vec4{p.emission, p.absorption};
     materials[i].params = glm::vec4{static_cast<float>(p.side.frames), static_cast<float>(p.side.frameMs),
                                     p.shape == BlockShape::Cube ? 0.f : 1.f, p.stained ? 1.f : 0.f};
+    materials[i].light = glm::vec4{glm::vec3(p.lightEmission) / 15.f, 0.f};
   }
   materialBuffer = std::make_unique<LveBuffer>(lveDevice, sizeof(GpuMaterial), static_cast<uint32_t>(materials.size()),
                                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,

@@ -22,6 +22,9 @@
 #include <map>
 #include <mutex>
 
+// libs
+#include <glm/gtc/type_precision.hpp>
+
 
 namespace lve {
 
@@ -128,6 +131,14 @@ public:
     return m_models[static_cast<size_t>(layer)];
   }
 
+  // Light-emitting blocks of the current mesh (chunk-local x, y, z, block id): point lights for
+  // ray-traced block light. Same locking as getModel(); may be null.
+  using Emitters = std::vector<glm::i16vec4>;
+  std::shared_ptr<const Emitters> getEmitters() {
+    std::lock_guard<std::mutex> lock(m_modelMutex);
+    return m_emitters;
+  }
+
   // Translucent layer (empty geometry = none). Same locking as getModel().
   TranslucentDraw getTranslucent() {
     std::lock_guard<std::mutex> lock(m_modelMutex);
@@ -171,8 +182,9 @@ private:
   // Replaced models may still be in use by in-flight frames, so they go to the deletion
   // queue instead of being destroyed here. The translucent layer lives in `translucent`;
   // its slot in `models` is unused.
-  void setModels(LayerModels models, TranslucentDraw translucent) {
+  void setModels(LayerModels models, TranslucentDraw translucent, std::shared_ptr<const Emitters> emitters) {
     std::lock_guard<std::mutex> lock(m_modelMutex);
+    m_emitters = std::move(emitters);
     for (size_t layer = 0; layer < RENDER_LAYER_COUNT; layer++) {
       deletionQueue.retire(std::move(m_models[layer]));
       m_models[layer] = std::move(models[layer]);
@@ -202,6 +214,7 @@ private:
   std::mutex m_modelMutex;
   LayerModels m_models{};
   TranslucentDraw m_translucent{};
+  std::shared_ptr<const Emitters> m_emitters;
 
   static std::atomic<uint64_t> meshMicros;
   static std::atomic<uint64_t> meshCount;

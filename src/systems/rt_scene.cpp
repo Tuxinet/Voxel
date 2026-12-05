@@ -2,6 +2,7 @@
 
 // std
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 
@@ -39,12 +40,13 @@ RtScene::RtScene(LveDevice &device, LveDeletionQueue &deletionQueue, VkDescripto
                .addBinding(0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, STAGES)
                .addBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, STAGES)
                .addBinding(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, STAGES)
+               .addBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, STAGES)
                .build();
   constexpr uint32_t FRAMES = LveSwapChain::MAX_FRAMES_IN_FLIGHT;
   pool = LveDescriptorPool::Builder(device)
              .setMaxSets(FRAMES)
              .addPoolSize(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, FRAMES)
-             .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, FRAMES)
+             .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * FRAMES)
              .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, FRAMES)
              .build();
 
@@ -56,7 +58,8 @@ RtScene::RtScene(LveDevice &device, LveDeletionQueue &deletionQueue, VkDescripto
     asInfo.accelerationStructureCount = 1;
     asInfo.pAccelerationStructures = &tlases[i].handle;
     VkDescriptorBufferInfo geometryInfo = tlases[i].geometry->descriptorInfo();
-    std::array<VkWriteDescriptorSet, 3> writes{};
+    VkDescriptorBufferInfo emitterInfo = tlases[i].emitters->descriptorInfo();
+    std::array<VkWriteDescriptorSet, 4> writes{};
     for (auto &w : writes) {
       w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       w.dstSet = sets[i];
@@ -71,6 +74,9 @@ RtScene::RtScene(LveDevice &device, LveDeletionQueue &deletionQueue, VkDescripto
     writes[2].dstBinding = 2;
     writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writes[2].pImageInfo = &blockTextures;
+    writes[3].dstBinding = 3;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[3].pBufferInfo = &emitterInfo;
     vkUpdateDescriptorSets(device.device(), static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
   }
 }
@@ -110,6 +116,10 @@ void RtScene::createTlas(Tlas &tlas) {
                                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
   tlas.geometry->map();
+  tlas.emitters = std::make_unique<LveBuffer>(lveDevice, sizeof(uint32_t), GRID_WORDS,
+                                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  tlas.emitters->map();
 
   VkAccelerationStructureCreateInfoKHR create{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
   create.buffer = tlas.buffer->getBuffer();
@@ -289,6 +299,12 @@ void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std:
     instances++;
   }
 
+  buildLightGrid(chunks);
+  if (uploadedGridVersion[frameIndex] != lightGridVersion) {
+    std::memcpy(tlas.emitters->getMappedMemory(), lightGrid.data(), lightGrid.size() * sizeof(uint32_t));
+    uploadedGridVersion[frameIndex] = lightGridVersion;
+  }
+
   VkAccelerationStructureGeometryKHR geometry{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
   geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
   geometry.geometry.instances = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR};
@@ -305,6 +321,100 @@ void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std:
   const VkAccelerationStructureBuildRangeInfoKHR *rangePtr = &range;
   lveDevice.rt().cmdBuild(cmd, 1, &build, &rangePtr);
   fullBarrier(cmd); // TLAS build -> ray queries
+}
+
+void RtScene::buildLightGrid(const std::vector<std::shared_ptr<LveChunk>> &chunks) {
+  if (chunks.empty())
+    return;
+  const LveChunk &centre = *chunks[chunks.size() / 2]; // the camera's chunk (grid order)
+  std::vector<LveChunk *> region;
+  uint64_t signature = 1469598103934665603ull;
+  auto mix = [&](uint64_t v) { signature = (signature ^ v) * 1099511628211ull; };
+  mix(static_cast<uint32_t>(centre.m_pos_x));
+  mix(static_cast<uint32_t>(centre.m_pos_z));
+  for (const auto &chunk : chunks) {
+    if (std::abs(chunk->m_pos_x - centre.m_pos_x) > EMITTER_RADIUS ||
+        std::abs(chunk->m_pos_z - centre.m_pos_z) > EMITTER_RADIUS)
+      continue;
+    region.push_back(chunk.get());
+    mix(chunk->modelGeneration);
+  }
+  if (signature == lightGridSignature && !lightGrid.empty())
+    return;
+  lightGridSignature = signature;
+
+  std::vector<glm::vec4> lights;
+  for (LveChunk *chunk : region) {
+    const auto list = chunk->getEmitters();
+    if (!list)
+      continue;
+    const glm::vec3 origin = chunk->transform.translation;
+    for (const glm::i16vec4 &e : *list)
+      if (lights.size() < MAX_EMITTERS)
+        lights.push_back(glm::vec4{origin + glm::vec3(e.x, e.y, e.z), static_cast<float>(e.w)});
+  }
+
+  // Grid over the region (blocks are centred on integers, so it starts half a block early).
+  const glm::ivec3 gridOrigin{(centre.m_pos_x - EMITTER_RADIUS) * CHUNK_SIZE_X - 1, -1,
+                              (centre.m_pos_z - EMITTER_RADIUS) * CHUNK_SIZE_Z - 1};
+  const int spanXZ = (2 * EMITTER_RADIUS + 1) * CHUNK_SIZE_X + 2;
+  const glm::ivec3 cells{(spanXZ + CELL - 1) / CELL, (CHUNK_SIZE_Y + 2 + CELL - 1) / CELL, (spanXZ + CELL - 1) / CELL};
+  const size_t cellCount = static_cast<size_t>(cells.x) * cells.y * cells.z;
+  auto cellIndex = [&](glm::ivec3 c) { return (static_cast<size_t>(c.x) * cells.y + c.y) * cells.z + c.z; };
+
+  // Two passes (count, then fill) over the cells each light reaches.
+  std::vector<uint32_t> counts(cellCount, 0);
+  auto forEachCell = [&](const glm::vec4 &light, auto &&visit) {
+    const glm::vec3 p = glm::vec3(light) - glm::vec3(gridOrigin);
+    const glm::ivec3 lo = glm::max(glm::ivec3(glm::floor((p - LIGHT_RANGE) / static_cast<float>(CELL))), glm::ivec3(0));
+    const glm::ivec3 hi =
+        glm::min(glm::ivec3(glm::floor((p + LIGHT_RANGE) / static_cast<float>(CELL))), cells - glm::ivec3(1));
+    for (int x = lo.x; x <= hi.x; x++)
+      for (int y = lo.y; y <= hi.y; y++)
+        for (int z = lo.z; z <= hi.z; z++) {
+          const glm::vec3 boxLo = glm::vec3(x, y, z) * static_cast<float>(CELL);
+          const glm::vec3 closest = glm::clamp(p, boxLo, boxLo + static_cast<float>(CELL));
+          if (glm::dot(closest - p, closest - p) < LIGHT_RANGE * LIGHT_RANGE)
+            visit(cellIndex({x, y, z}));
+        }
+  };
+  for (const glm::vec4 &light : lights)
+    forEachCell(light, [&](size_t cell) { counts[cell]++; });
+
+  const size_t header = 8, cellsOffset = header, listOffset = cellsOffset + 2 * cellCount;
+  size_t total = 0;
+  for (uint32_t c : counts)
+    total += c;
+  size_t emitterOffset = listOffset + total;
+  if (emitterOffset + 4 * lights.size() > GRID_WORDS) { // too dense: drop lights, keep it valid
+    lights.clear();
+    std::fill(counts.begin(), counts.end(), 0);
+    total = 0;
+    emitterOffset = listOffset;
+  }
+  lightGrid.assign(emitterOffset + 4 * lights.size(), 0);
+  lightGrid[0] = static_cast<uint32_t>(gridOrigin.x);
+  lightGrid[1] = static_cast<uint32_t>(gridOrigin.y);
+  lightGrid[2] = static_cast<uint32_t>(gridOrigin.z);
+  lightGrid[3] = static_cast<uint32_t>(cells.x);
+  lightGrid[4] = static_cast<uint32_t>(cells.y);
+  lightGrid[5] = static_cast<uint32_t>(cells.z);
+  lightGrid[6] = static_cast<uint32_t>(emitterOffset);
+  lightGrid[7] = static_cast<uint32_t>(lights.size());
+  std::vector<uint32_t> cursor(cellCount);
+  uint32_t start = static_cast<uint32_t>(listOffset);
+  for (size_t c = 0; c < cellCount; c++) {
+    lightGrid[cellsOffset + 2 * c] = start;
+    lightGrid[cellsOffset + 2 * c + 1] = counts[c];
+    cursor[c] = start;
+    start += counts[c];
+  }
+  for (uint32_t i = 0; i < lights.size(); i++) {
+    forEachCell(lights[i], [&](size_t cell) { lightGrid[cursor[cell]++] = i; });
+    std::memcpy(&lightGrid[emitterOffset + 4 * i], &lights[i], sizeof(glm::vec4));
+  }
+  emitters = static_cast<uint32_t>(lights.size());
+  lightGridVersion++;
 }
 
 } // namespace lve

@@ -7,6 +7,10 @@
 layout(set = 3, binding = 0) uniform accelerationStructureEXT scene;
 layout(std430, set = 3, binding = 1) readonly buffer InstanceGeometry { uvec2 instanceGeometry[]; };
 layout(set = 3, binding = 2) uniform sampler2DArray rtTextures;
+// Light grid (RtScene::buildLightGrid): [0..2] origin, [3..5] cells per axis, [6] emitter data
+// offset, [7] emitter count, [8..] per cell (start, count) into the index list; emitters are
+// 4 floats (world position of the block centre, block id).
+layout(std430, set = 3, binding = 3) readonly buffer LightGrid { uint lightGrid[]; };
 
 // Packed ChunkVertex, 5 words: xy halves, z + tile halves, normalUv|block|fluid|ao, light, tint/2.
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer VertexWords { uint words[]; };
@@ -196,4 +200,64 @@ vec3 directLight(vec3 position, vec3 n, float coneAngle, inout uint rng) {
     return vec3(0.0);
   vec3 dir = coneSample(toLight, coneAngle, rng);
   return radiance * nDotL * traceTransmittance(position + n * 0.002, dir, 1000.0);
+}
+
+// --- Block light from emitters (torches, lava, crystals...): point lights at block centres,
+// shadowed by a ray. Candidates come from the light grid cell of the shading point (emitters
+// within LIGHT_RANGE); one is picked by resampled importance sampling (RIS) among up to 8,
+// weighted by its unshadowed contribution, which gives an unbiased estimate of their sum.
+const float EMITTER_INTENSITY = 7.0; // point-light intensity per unit of lightEmission / 15
+const float LIGHT_RANGE = 16.0;      // RtScene::LIGHT_RANGE; lights fade to 0 there
+const int GRID_CELL = 8;             // RtScene::CELL
+
+vec3 emitterLight(vec3 position, vec3 n, inout uint rng) {
+  ivec3 origin = ivec3(lightGrid[0], lightGrid[1], lightGrid[2]);
+  ivec3 cells = ivec3(lightGrid[3], lightGrid[4], lightGrid[5]);
+  ivec3 cell = ivec3(floor((position - vec3(origin)) / float(GRID_CELL)));
+  if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, cells)))
+    return vec3(0.0);
+  uint cellIndex = uint((cell.x * cells.y + cell.y) * cells.z + cell.z);
+  uint start = lightGrid[8u + 2u * cellIndex], count = lightGrid[9u + 2u * cellIndex];
+  if (count == 0u)
+    return vec3(0.0);
+  uint emitterOffset = lightGrid[6];
+
+  const uint MAX_CANDIDATES = 8u;
+  uint candidates = min(count, MAX_CANDIDATES);
+  bool all = count <= MAX_CANDIDATES; // few lights: look at every one once
+  float weightSum = 0.0, chosenTarget = 0.0, chosenDistance = 0.0;
+  vec3 chosenContribution = vec3(0.0), chosenDir = vec3(0.0);
+  for (uint i = 0u; i < candidates; i++) {
+    uint pick = all ? i : min(uint(random01(rng) * float(count)), count - 1u);
+    uint base = emitterOffset + 4u * lightGrid[start + pick];
+    vec3 lightPos = vec3(uintBitsToFloat(lightGrid[base]), uintBitsToFloat(lightGrid[base + 1u]),
+                         uintBitsToFloat(lightGrid[base + 2u]));
+    uint block = uint(uintBitsToFloat(lightGrid[base + 3u]));
+    vec3 toLight = lightPos - position;
+    float distanceSquared = dot(toLight, toLight);
+    float distance = sqrt(distanceSquared);
+    vec3 dir = toLight / max(distance, 1e-4);
+    float cosine = dot(n, dir);
+    if (cosine <= 0.0 || distance < 0.3 || distance >= LIGHT_RANGE)
+      continue;
+    float window = 1.0 - pow(distance / LIGHT_RANGE, 4.0);
+    vec3 intensity = materials[block].light.rgb * EMITTER_INTENSITY * ubo.lightParams.x;
+    vec3 contribution = intensity * cosine * window * window / max(distanceSquared, 0.5);
+    float target = dot(contribution, vec3(0.2126, 0.7152, 0.0722));
+    // RIS weight = target / source pdf (uniform over the cell's list).
+    float weight = all ? target : target * float(count);
+    weightSum += weight;
+    if (weight > 0.0 && random01(rng) * weightSum < weight) {
+      chosenTarget = target;
+      chosenContribution = contribution;
+      chosenDir = dir;
+      chosenDistance = distance;
+    }
+  }
+  if (chosenTarget <= 0.0)
+    return vec3(0.0);
+  // Stop short of the emitter's own block (the ray would enter it before reaching the centre).
+  vec3 visible = traceTransmittance(position, chosenDir, max(chosenDistance - 0.9, 0.0));
+  float normalisation = all ? weightSum : weightSum / float(candidates);
+  return chosenContribution * visible / chosenTarget * normalisation;
 }

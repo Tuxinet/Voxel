@@ -15,10 +15,6 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #include "rt_common.glsl"
 #include "rt_pass.glsl"
 
-vec3 voxelBlockLight(vec4 light) {
-  return vec3(levelBrightness(light.y), levelBrightness(light.z), levelBrightness(light.w)) * ubo.lightParams.x;
-}
-
 void main() {
   ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
   if (!insideViewport(pixel))
@@ -57,21 +53,24 @@ void main() {
     SurfaceHit hit;
     vec3 transmittance;
     if (traceClosest(position, dir, 384.0, hit, transmittance)) {
-      // Emitters' light is already in the voxel block light, so their surfaces don't add here.
-      vec3 hitLight = directLight(hit.position + hit.normal * 0.002, hit.normal, push.sunCone, rng) +
-                      ambientIrradiance(hit.normal) * levelBrightness(hit.light.x) + voxelBlockLight(hit.light);
+      // The hit gets its own sun and block-light shadow rays, plus voxel sky light standing in for
+      // the further bounces. Emitter surfaces don't add: their light comes from the light rays.
+      vec3 hitPosition = hit.position + hit.normal * 0.002;
+      vec3 hitLight = directLight(hitPosition, hit.normal, push.sunCone, rng) +
+                      emitterLight(hitPosition, hit.normal, rng) +
+                      ambientIrradiance(hit.normal) * levelBrightness(hit.light.x);
       result += transmittance * hit.albedo * hitLight;
     } else {
       result += transmittance * skyRadiance(dir, false);
     }
-    result += voxelBlockLight(light) * mix(0.3, 1.0, ao);
+    result += emitterLight(position, n, rng); // ray-traced block light (no light around corners)
   } else {
     int samples = max(push.samples, 1);
     for (int s = 0; s < samples; s++) {
       vec3 throughput = vec3(1.0);
       vec3 p = position, pn = n;
       for (int bounce = 0; bounce < push.bounces; bounce++) {
-        result += throughput * directLight(p, pn, push.sunCone, rng);
+        result += throughput * (directLight(p, pn, push.sunCone, rng) + emitterLight(p, pn, rng));
         vec3 dir = cosineSample(pn, rng);
         SurfaceHit hit;
         vec3 transmittance;
@@ -81,8 +80,8 @@ void main() {
           result += throughput * skyRadiance(dir, false);
           break;
         }
-        Material material = materials[hit.block];
-        result += throughput * hit.albedo * material.emission.rgb * ubo.lightParams.y;
+        // Emitters are sampled directly (emitterLight) every bounce, so hitting their surfaces
+        // adds nothing here (that would count their light twice).
         throughput *= hit.albedo;
         if (bounce >= 2) { // Russian roulette
           float keep = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);

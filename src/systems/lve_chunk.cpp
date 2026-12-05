@@ -224,6 +224,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   std::vector<glm::vec3> translucentCentres;
 
   int minY = CHUNK_SIZE_Y, maxY = -1; // rows that produced geometry
+  auto emitters = std::make_shared<Emitters>();
 
   for (auto x = global_x; x < global_x + CHUNK_SIZE_X; x++) {
     for (auto z = global_z; z < global_z + CHUNK_SIZE_Z; z++) {
@@ -232,6 +233,17 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
         const BlockProperties &props = blockProperties(state);
         if (props.layer == RenderLayer::None)
           continue;
+        if (props.lightEmission != glm::u8vec3{0}) {
+          // Only emitters that can shine out (a see-through neighbour of another kind): a buried
+          // lava lake is just its surface.
+          bool exposed = false;
+          for (const FaceInfo &f : FACES) {
+            const BlockState n = getBlock(x + f.dx, y + f.dy, z + f.dz);
+            exposed |= n != state && blockProperties(n).lightOpacity < 15;
+          }
+          if (exposed)
+            emitters->push_back(glm::i16vec4{x - global_x, y, z - global_z, static_cast<int16_t>(state)});
+        }
         minY = std::min(minY, y);
         maxY = std::max(maxY, y);
         const glm::vec3 offset{x - global_x, y, z - global_z};
@@ -395,10 +407,11 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   }
 
   batch.onReady = [self = shared_from_this(), models = std::move(models), translucent = std::move(translucent),
+                   emitters = std::shared_ptr<const Emitters>(std::move(emitters)),
                    minY, maxY]() mutable {
     self->meshMinY = minY;
     self->meshMaxY = maxY;
-    self->setModels(std::move(models), std::move(translucent));
+    self->setModels(std::move(models), std::move(translucent), std::move(emitters));
     self->hasStartedThread = false;
   };
   uploadQueue.submit(std::move(batch));

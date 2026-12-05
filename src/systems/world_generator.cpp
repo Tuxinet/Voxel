@@ -401,6 +401,17 @@ bool testStructureBlock(int32_t x, int32_t y, int32_t z, BlockState &out) {
     out = BlockState::LEAVES;
     return true;
   }
+  // Sealed stone block with an L-shaped tunnel and a torch around the corner (light must not
+  // reach around corners except by bouncing). Pose 55,138.3,43,0,1.5708 looks down the tunnel.
+  if (x >= 52 && x <= 70 && z >= 40 && z <= 52 && y >= 130) {
+    const bool corridorA = x >= 54 && x <= 68 && z >= 42 && z <= 44 && y >= 137 && y <= 139;
+    const bool corridorB = x >= 66 && x <= 68 && z >= 44 && z <= 50 && y >= 137 && y <= 139;
+    if (x == 67 && z == 49 && y == 139)
+      out = BlockState::TORCH;
+    else
+      out = (corridorA || corridorB) ? BlockState::AIR : BlockState::STONE;
+    return true;
+  }
   // Pavilion with a stained glass roof (stripes of the 5 colours), log posts, planks floor and
   // a torch: coloured light/shadows in the RT paths. Pose 41,138.6,41,-0.3,0.8.
   if (x >= 40 && x <= 49 && z >= 40 && z <= 49) {

@@ -39,10 +39,18 @@ struct ChunkBlas {
 // budget per frame) and a TLAS over the visible chunks rebuilt every frame (per frame in
 // flight). Shaders get it through descriptor set `set(frameIndex)`:
 //   binding 0: TLAS, 1: per instance 4 x uint64: vertex addresses of geometry 0..2, then the
-//   layer bits (ChunkBlas::layers), 2: block texture array.
+//   layer bits (ChunkBlas::layers), 2: block texture array, 3: the light grid (see
+//   buildLightGrid), for ray-traced block light.
 class RtScene {
 public:
   static constexpr uint32_t MAX_INSTANCES = 4608; // render distance 32 = 65^2 chunks + margin
+  // Light grid: emitter blocks of the chunks within EMITTER_RADIUS of the camera's chunk, binned
+  // into CELL^3 cells, each listing the emitters within LIGHT_RANGE blocks of it.
+  static constexpr int EMITTER_RADIUS = 2;
+  static constexpr int CELL = 8;
+  static constexpr float LIGHT_RANGE = 16.f; // must match rt_common.glsl
+  static constexpr uint32_t MAX_EMITTERS = 8192;
+  static constexpr uint32_t GRID_WORDS = 1u << 20; // buffer size in uints (4 MB)
 
   RtScene(LveDevice &device, LveDeletionQueue &deletionQueue, VkDescriptorImageInfo blockTextures);
   ~RtScene();
@@ -59,15 +67,18 @@ public:
   // True if any BLAS changed in the last update (reference accumulation restarts).
   bool changedLastUpdate() const { return changed; }
   uint32_t instanceCount() const { return instances; }
+  uint32_t emitterCount() const { return emitters; }
   size_t pendingBuilds() const { return pending; }
 
 private:
   struct Tlas {
     VkAccelerationStructureKHR handle = VK_NULL_HANDLE;
-    std::unique_ptr<LveBuffer> buffer, scratch, instances, geometry;
+    std::unique_ptr<LveBuffer> buffer, scratch, instances, geometry, emitters;
   };
 
   void createTlas(Tlas &tlas);
+  // Rebuilds `lightGrid` (CPU) if the emitters around the camera changed.
+  void buildLightGrid(const std::vector<std::shared_ptr<LveChunk>> &chunks);
   void buildBlases(VkCommandBuffer cmd, const std::vector<LveChunk *> &chunks);
 
   LveDevice &lveDevice;
@@ -78,6 +89,14 @@ private:
   std::array<VkDescriptorSet, LveSwapChain::MAX_FRAMES_IN_FLIGHT> sets{};
   bool changed = false;
   uint32_t instances = 0;
+  uint32_t emitters = 0;
+  // Light grid layout (uints): [0..2] origin (int), [3..5] cells per axis, [6] emitter data
+  // offset, [7] emitter count, [8..] per cell (start, count) into the index list, then the index
+  // list, then per emitter 4 floats (world position, block id).
+  std::vector<uint32_t> lightGrid;
+  uint64_t lightGridSignature = 0;
+  uint64_t lightGridVersion = 0;
+  std::array<uint64_t, LveSwapChain::MAX_FRAMES_IN_FLIGHT> uploadedGridVersion{};
   size_t pending = 0;
 };
 
