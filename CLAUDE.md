@@ -76,7 +76,9 @@ src/systems/                 Everything else (engine + game, flat)
   lve_thread_pool.h  Simple std::thread pool (6 workers, used for meshing)
   chunk_render_system   Draws chunks; also kicks off meshing jobs (!)
   deferred_renderer     G-buffer/HDR targets, lighting/exposure/bloom compute, composite
+  dlss_rr               Optional NVIDIA DLSS-SR & DLSS-RR wrapper (DLAA..UltraPerf; external/dlss)
   lve_sky.hpp           Day/night: sun/moon/sky colours for a time of day (CPU)
+  valley_mist_map.hpp   128x128 terrain/river/valley affinity & flow map for morning mist
   shadow_maps           Cascaded shadow maps (raster path)
   rt_scene              Ray tracing scene: per-chunk BLAS, per-frame TLAS, hit-shading data
   mob_system            Mobs (BALLEFAR): spawning, AI, physics, box models, draw lists
@@ -377,6 +379,34 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   σ = 4·√(3×3-blurred variance), variance filtered along in the filter images' alpha; off in
   reference) → `rt_resolve.comp`: albedo × light + emission, fog, sky, debug views.
   History images live in GENERAL and ping-pong by frame parity (two descriptor sets).
+- **DLSS Super Resolution & Ray Reconstruction** (`dlss_rr.*`, `rr_prep.comp`, `dlss_motion.comp`,
+  optional when `external/dlss` is present at CMake configure time): `LveDevice` queries NGX's
+  required Vulkan instance/device extensions for both `SuperSampling` and `RayReconstruction` and
+  initializes NGX after device creation. F1 → Rendering exposes **DLSS** (`Off`, `DLAA`, `Quality`,
+  `Balanced`, `Performance`, `Ultra Performance`; `render.dlss_mode`, env `VOXEL_DLSS=<mode>`) and
+  **DLSS Ray Reconstruction** (`render.dlss_rr`, env `VOXEL_DLSS_RR=0|1`, greyed out when
+  unavailable or `VOXEL_DISABLE_DLSS=1`). When DLSS is active (disabled automatically in Reference
+  mode and Debug views):
+  - `DeferredRenderer::configure` queries NGX optimal render resolution and splits targets into
+    **render-res** (G-buffer, RT/ReSTIR buffers, `dlssColor`, `rrMotion`, RR guides) and
+    **display-res** (`hdr`, bloom, exposure via `textureSize(hdr, 0)`, composite).
+  - Projection is jittered with a Halton(2, 3) pattern (`max(32, ceil(8 * scale^2))` phases;
+    `+2*jitterPx/renderSize` in projection and `+jitterPx` to NGX; subtracted in
+    `chunk_gbuffer.frag` so motion vectors stay jitter-free), and `GlobalUbo::dlssParams.x` applies
+    `log2(renderWidth / displayWidth)` texture mip LOD bias in `chunk_gbuffer.frag` and
+    `chunk_translucent.glsl`.
+  - **DLSS-RR** (RT paths with RR checked; uses DLAA if DLSS is Off, else upscales at the chosen
+    DLSS mode): skips `rt_temporal` and `rt_atrous`; `rr_prep.comp` writes noisy HDR colour
+    (`dlssColor`), world-space normals + roughness (`rrNormalRoughness`, `1.0` diffuse / `0` sky),
+    sky-aware `RG16F` motion (`rrMotion`), and `geometryCur` (keeping ReSTIR temporal reuse alive);
+    translucent water/glass draws on top of `dlssColor`, then `DeferredRenderer::runDLSS` evaluates
+    DLSS-RR into display-res `hdr` (sky albedo cleared to `(0.5, 0.5, 0.5)` in `beginGBuffer`,
+    all-zero `rrSpecular`).
+  - **DLSS-SR** (Raster or RT+SVGF when DLSS != Off and RR is off): shades + draws translucent into
+    render-res `dlssColor`, `dlss_motion.comp` writes sky-aware `RG16F` motion into `rrMotion`, and
+    `runDLSS` evaluates DLSS-SR (`IsHDR | MVLowRes | AutoExposure`) into display-res `hdr`.
+  - `VOXEL_DLSS_DEV=1` loads `external/dlss/lib/Linux_x86_64/dev` (debug overlay);
+    `VOXEL_DLSS_PRESET=D|E|F` (RR) or `J|K|L|M` (SR) overrides the render preset.
 - Water in RT paths: `chunk_translucent_rt.frag` (same body, `#define RT_REFLECTIONS`) traces a
   mirror reflection ray, a sun shadow ray and 5 fixed short (24-block) sky-occlusion rays instead
   of the voxel sky light (which only looks straight up: the sea under a floating island went dark).
@@ -406,16 +436,52 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   brighter than in the RT paths.
 - RT ray origins: G-buffer positions are snapped onto the block face plane along the normal
   (depth reconstruction is off by ~0.01 far away, which started rays inside blocks: black faces).
+  Crossed-quad plants (`BlockShape::Cross`, flagged in `Material::light.w` / `isPlantBlock`)
+  store an upward shading normal `(0,-1,0)` rather than their vertical quad normal, so RT
+  (`rt_surface.glsl`, `rr_prep.comp`, `rt_common.glsl`) never flips their normal, nudges their
+  origin slightly up (`-0.02` in Y), and skips crossed-quad plant hits on rays originating on
+  plants so thin foliage never self-shadows across its vertical quads (while still casting
+  shadows onto terrain and receiving shadows from terrain/trees/leaves/mobs).
 - Exposure: `exposure.comp` adapts to a centre-weighted log average clamped to [0.045, 3] so nights
   and caves stay dark; key 0.11, plus `exposureCompensation` EV.
 
 ## Fog, sky, day/night
 
 - Day/night: `Settings::timeOfDay` (hours; advances by `dayLengthMinutes`, `timePaused`; not
-  persisted) → `skyAt()` (`lve_sky.hpp`): sun/moon direction + radiance (sun reddens with air
-  mass), zenith/horizon colours, dawn/dusk glow, ambient up/down irradiance, star visibility.
-  Uploaded in `GlobalUbo`; `sky.glsl::skyRadiance(dir)` draws the sky (+ sun/moon discs, stars).
-  `VOXEL_TIME=<hours>` starts at that time, paused (screenshots).
+  persisted) → `skyAt()` (`lve_sky.hpp`): sun/moon direction + radiance (stronger green/blue air-mass
+  extinction turns low sun golden-amber/crimson), zenith/horizon colours, vivid twilight palette
+  (deep indigo-violet zenith, coral-amber horizon, magenta mid-sky bridge, and anti-solar rose Belt
+  of Venus in `sky.glsl::skyRadiance`, with `twilight` packed in `GlobalUbo::sunsetGlow.w`), ambient
+  up/down irradiance, star visibility. `VOXEL_TIME=<hours>` starts at that time, paused.
+- **Volumetric clouds** (`sky.glsl::skyWithClouds`, `marchClouds`, `cloudShadowFactor`): a 3D
+  cumulus slab from `y = -110` to `-230` (~130–250 blocks above mountain peaks; `-Y` up) driven by
+  2D warped FBM coverage + 3-octave ridged 3D erosion, 28-step raymarching (with static
+  Interleaved Gradient Noise ray-start jitter on sky pixels to eliminate grazing-angle step
+  slicing without temporal flicker under DLSS-SR/RR), 2-step self-shadowing with dual-octave Beer
+  + powder shading, and dual-lobe Henyey-Greenstein silver lining. Composited over sky/discs/stars
+  in `lighting.comp`, `rt_resolve.comp`, and `rr_prep.comp`; 12-step reflections/Snell's window in
+  `chunk_translucent.glsl`; soft drifting cloud shadows (`cloudShadowFactor`) on direct sun/moon
+  light in `lighting.glsl` and `rt_common.glsl`. Controlled via `GlobalUbo::cloudParams` and
+  F1 → World (`world.clouds`, `world.cloud_coverage`, `world.cloud_speed`, `world.cloud_shadows`;
+  env `VOXEL_NO_CLOUDS`, `VOXEL_CLOUDS=0|1`).
+- **Morning valley & river mist** (`valley_mist_map.hpp`, `lighting.glsl::marchValleyMist`): a
+  re-centering 128×128 RGBA8 world geography texture (1024×1024 blocks, 8 blocks/texel, global
+  set 0 binding 3; rebuilds only when crossing a 64-block snap or seed change) computed from
+  `WorldGenerator::describeColumn`. Stores local basin floor `floorY` (smoothed 3×3 minimum so mist
+  pools horizontally across valleys/rivers without climbing steep cliffs and stays out of caves),
+  cliff-masked mist `affinity` (high in rivers, mountain valleys detected by local height deficit,
+  damp forests/lowlands/shores; low on steep cliff walls, peaks, dry deserts/badlands, and deep
+  ocean), and contour-aligned wind `flow` so mist visibly blows through valleys and along
+  riverbanks. Active around dawn/morning (`3.8..10.8h`, peaking `5.4..8.2h`, zero GPU cost outside
+  that window unless **Morning only** is unchecked); 20-step non-linear volumetric march with two
+  drifting 3D wisp layers, real sun occlusion (`mistSunVisibility`: hardware-opaque `rayQueryEXT`
+  against `scene` TLAS in RT/DLSS-RR/translucent-RT for true volumetric god rays through mountain
+  passes; cascaded `shadowMap` + 6-tap heightmap horizon march in raster), cool sky-only ambient in
+  shadowed valleys, and Henyey-Greenstein golden forward scattering in sunlit shafts (temporal
+  golden-ratio IGN in `rr_prep.comp` for smooth DLSS-RR accumulation). Controlled via
+  `GlobalUbo::mistParams` / `mistMapBounds` and F1 → World (`world.morning_fog`,
+  `world.morning_fog_only`, `world.morning_fog_density`, `world.morning_fog_speed`; env
+  `VOXEL_NO_MORNING_FOG`, `VOXEL_MORNING_FOG=0|1|always`).
 - HDR units: noon sun ~3.2, night moon ~0.05; emissive = albedo × `emission` ×
   `Settings::emissiveIntensity`; block light × `blockLightIntensity`.
 - `FirstApp` (`fogFor`) picks fog each frame: above water, linear distance fog towards the sky
@@ -447,13 +513,14 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   1. `climateAt`: domain-warped 2D noises: continentalness, erosion, peaks (ridged), hills,
      temperature, humidity, weirdness, river (|noise|).
   2. `shapeAt`: continuous shape from climate: base height (continent spline + mountains on
-     low erosion up to ~245 + hills), 3D-noise amplitude (cliffs/overhangs in mountains,
-     pillars/arches in badlands), river valleys carving a channel below sea level, floating
-     islands (flat top ~190, hanging stone bottom) in high-weirdness spots. Shape is continuous,
-     so biome borders blend.
-  3. `density = baseHeight − h + amplitude·noise3D` (+ islands) sampled on a world-aligned
-     lattice (4×8×4) and trilinearly interpolated. World-aligned nodes = identical results
-     in neighbouring chunks.
+     low erosion with a smooth `tanh` soft ceiling above 205 asymptoting at 234 + hills),
+     3D-noise amplitude (cliffs/overhangs in mountains, pillars/arches in badlands), river valleys
+     carving a channel below sea level, floating islands (flat top ~190, hanging stone bottom) in
+     high-weirdness spots. Shape is continuous, so biome borders blend.
+  3. `density = baseHeight − h + amplitude·ceilingFade·noise3D` (+ islands) sampled on a
+     world-aligned lattice (4×8×4) and trilinearly interpolated (`ceilingFade` tapers 3D noise to 0
+     between heights 208 and `WORLD_CEILING` = 248 so peaks taper instead of flat-topping at 256).
+     World-aligned nodes = identical results in neighbouring chunks.
   4. `biomeAt` picks the biome (surface + decoration only). `foliageTint` gives the
      grass/leaf colour multiplier stored per column in `ChunkData::tints`.
   5. Surface rules top-down per column (depth below air/water): grass/dirt, sand (desert,

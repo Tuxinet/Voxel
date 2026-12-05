@@ -114,7 +114,7 @@ void mergeReservoir(inout Reservoir r, Reservoir other, vec3 position, vec3 n, i
 Reservoir packedReservoir(vec4 light, vec4 data) { return Reservoir(light, data.x, data.y, data.z); }
 
 // Shades the final reservoir of a pixel: the chosen light, one shadow ray, weighted by W.
-vec3 restirLight(ivec2 pixel, vec3 position, vec3 n) {
+vec3 restirLight(ivec2 pixel, vec3 position, vec3 n, bool fromPlant) {
   Reservoir r = packedReservoir(imageLoad(reservoirLightCur, pixel), imageLoad(reservoirDataCur, pixel));
   if (r.W <= 0.0)
     return vec3(0.0);
@@ -123,6 +123,6 @@ vec3 restirLight(ivec2 pixel, vec3 position, vec3 n) {
   vec3 contribution = emitterContribution(r.light, position, n, dir, distance);
   if (dot(contribution, contribution) <= 0.0)
     return vec3(0.0);
-  vec3 visible = traceTransmittance(position, dir, max(distance - 0.9, 0.0));
+  vec3 visible = traceTransmittance(position, dir, max(distance - 0.9, 0.0), MASK_ALL, fromPlant);
   return contribution * visible * r.W;
 }

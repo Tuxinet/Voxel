@@ -25,6 +25,7 @@ struct SkyState {
   glm::vec3 ambientDown; // on a downward face (light bounced off the ground)
   float daylight;        // 0 night .. 1 day
   float stars;           // star visibility 0..1
+  float twilight;        // 0..1 dawn/dusk peak (packed in GlobalUbo::sunsetGlow.w)
 };
 
 inline float smoothstepf(float e0, float e1, float x) {
@@ -42,10 +43,11 @@ inline SkyState skyAt(float hours) {
   const float sunUp = -s.sunDirection.y; // sine of the elevation
   const float moonUp = -s.moonDirection.y;
 
-  // Sunlight through more air near the horizon: blue scatters out first, so it reddens.
-  const float airMass = std::min(1.f / (std::max(sunUp, 0.f) + 0.035f), 40.f);
-  const glm::vec3 extinction{0.025f, 0.06f, 0.14f};
-  s.sunRadiance = 3.2f * glm::exp(-extinction * airMass) * smoothstepf(-0.04f, 0.06f, sunUp);
+  // Sunlight through more air near the horizon: blue/green scatter out first, turning sunrise and
+  // sunset light into rich molten gold -> tangerine -> deep crimson while keeping noon crisp.
+  const float airMass = std::min(1.f / (std::max(sunUp, 0.f) + 0.032f), 40.f);
+  const glm::vec3 extinction{0.020f, 0.085f, 0.22f};
+  s.sunRadiance = 3.35f * glm::exp(-extinction * airMass) * smoothstepf(-0.045f, 0.055f, sunUp);
   s.moonRadiance = glm::vec3{0.045f, 0.06f, 0.09f} * smoothstepf(-0.04f, 0.15f, moonUp);
 
   s.daylight = smoothstepf(-0.18f, 0.22f, sunUp);
@@ -54,13 +56,20 @@ inline SkyState skyAt(float hours) {
   const glm::vec3 nightZenith{0.0025f, 0.004f, 0.011f}, nightHorizon{0.008f, 0.012f, 0.025f};
   s.zenith = glm::mix(nightZenith, dayZenith, s.daylight);
   s.horizon = glm::mix(nightHorizon, dayHorizon, s.daylight);
-  // Dawn/dusk: orange glow around the sun near the horizon, warmer horizon overall.
-  const float twilight = smoothstepf(-0.22f, 0.0f, sunUp) * (1.f - smoothstepf(0.0f, 0.3f, sunUp));
-  s.sunsetGlow = glm::vec3{1.2f, 0.42f, 0.12f} * twilight;
-  s.horizon = glm::mix(s.horizon, glm::vec3{0.85f, 0.5f, 0.35f}, twilight * 0.45f);
+
+  // Dawn/dusk spectacle: wide golden-hour envelope + deep magenta/crimson twilight right at the
+  // horizon. Zenith deepens into royal indigo-violet while the horizon blazes coral-amber.
+  const float twilight = smoothstepf(-0.20f, 0.02f, sunUp) * (1.f - smoothstepf(0.04f, 0.38f, sunUp));
+  const float deepTwilight = smoothstepf(-0.22f, -0.01f, sunUp) * (1.f - smoothstepf(-0.01f, 0.18f, sunUp));
+  s.twilight = twilight;
+  s.sunsetGlow = glm::mix(glm::vec3{2.15f, 0.62f, 0.14f}, glm::vec3{2.45f, 0.36f, 0.22f}, deepTwilight * 0.65f) *
+                 twilight;
+  s.zenith = glm::mix(s.zenith, glm::vec3{0.11f, 0.09f, 0.36f}, twilight * 0.72f);
+  s.horizon = glm::mix(s.horizon, glm::vec3{1.15f, 0.38f, 0.24f}, twilight * 0.76f);
+  s.horizon = glm::mix(s.horizon, glm::vec3{0.82f, 0.20f, 0.38f}, deepTwilight * 0.35f);
 
   // Ambient: the sky dome seen by an upward face, and light bounced from the lit ground below.
-  s.ambientUp = glm::mix(s.horizon, s.zenith, 0.55f) * 0.9f + s.sunsetGlow * 0.08f;
+  s.ambientUp = glm::mix(s.horizon, s.zenith, 0.55f) * 0.9f + s.sunsetGlow * 0.10f;
   s.ambientDown = s.ambientUp * 0.25f + (s.sunRadiance * std::max(sunUp, 0.f) + s.moonRadiance * std::max(moonUp, 0.f)) *
                                             glm::vec3{0.07f, 0.065f, 0.05f};
   return s;

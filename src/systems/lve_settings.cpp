@@ -25,6 +25,14 @@ template <typename S, typename F> void visitSettings(S &s, F &&f) {
   f("world.render_distance_chunks", s.renderDistanceChunks);
   f("world.distance_fog", s.distanceFog);
   f("world.fog_start_fraction", s.fogStartFraction);
+  f("world.clouds", s.clouds);
+  f("world.cloud_coverage", s.cloudCoverage);
+  f("world.cloud_speed", s.cloudSpeed);
+  f("world.cloud_shadows", s.cloudShadows);
+  f("world.morning_fog", s.morningFog);
+  f("world.morning_fog_only", s.morningFogOnly);
+  f("world.morning_fog_density", s.morningFogDensity);
+  f("world.morning_fog_speed", s.morningFogSpeed);
   f("world.day_length_minutes", s.dayLengthMinutes);
 
   f("render.auto_exposure", s.autoExposure);
@@ -36,6 +44,8 @@ template <typename S, typename F> void visitSettings(S &s, F &&f) {
   f("render.path_bounces", s.pathBounces);
   f("render.path_samples", s.pathSamples);
   f("render.rt_denoise", s.rtDenoise);
+  f("render.dlss_mode", s.dlssMode);
+  f("render.dlss_rr", s.dlssRR);
   f("render.restir", s.restir);
   f("render.sun_angle", s.sunAngle);
   f("render.shadows", s.shadows);
@@ -112,6 +122,10 @@ void sanitize(Settings &s) {
   s.fovDegrees = std::clamp(s.fovDegrees, 10.f, 150.f);
   s.renderDistanceChunks = std::clamp(s.renderDistanceChunks, 2, 32);
   s.fogStartFraction = std::clamp(s.fogStartFraction, 0.f, 0.95f);
+  s.cloudCoverage = std::clamp(s.cloudCoverage, 0.f, 1.f);
+  s.cloudSpeed = std::clamp(s.cloudSpeed, 0.f, 10.f);
+  s.morningFogDensity = std::clamp(s.morningFogDensity, 0.f, 2.5f);
+  s.morningFogSpeed = std::clamp(s.morningFogSpeed, 0.f, 5.f);
   s.player.mouseSensitivity = std::clamp(s.player.mouseSensitivity, 0.0001f, 0.05f);
   s.player.reach = std::clamp(s.player.reach, 1.f, 64.f);
   s.dayLengthMinutes = std::clamp(s.dayLengthMinutes, 0.1f, 600.f);
@@ -121,6 +135,7 @@ void sanitize(Settings &s) {
   s.emissiveIntensity = std::clamp(s.emissiveIntensity, 0.f, 50.f);
   s.shadowDistance = std::clamp(s.shadowDistance, 32.f, 1024.f);
   s.renderPath = std::clamp(s.renderPath, 0, 2);
+  s.dlssMode = std::clamp(s.dlssMode, 0, 5);
   s.pathBounces = std::clamp(s.pathBounces, 1, 16);
   s.pathSamples = std::clamp(s.pathSamples, 1, 64);
   s.sunAngle = std::clamp(s.sunAngle, 0.f, 10.f);
@@ -202,6 +217,38 @@ void applyEnvironmentOverrides(Settings &settings) {
     settings.restir = false;
   if (std::getenv("VOXEL_NO_DENOISE"))
     settings.rtDenoise = false;
+  if (std::getenv("VOXEL_NO_CLOUDS"))
+    settings.clouds = false;
+  if (const char *c = std::getenv("VOXEL_CLOUDS"))
+    settings.clouds = std::atoi(c) != 0;
+  if (std::getenv("VOXEL_NO_MORNING_FOG"))
+    settings.morningFog = false;
+  if (const char *mf = std::getenv("VOXEL_MORNING_FOG")) {
+    const std::string v = mf;
+    if (v == "always") {
+      settings.morningFog = true;
+      settings.morningFogOnly = false;
+    } else {
+      settings.morningFog = std::atoi(mf) != 0;
+    }
+  }
+  if (const char *dlss = std::getenv("VOXEL_DLSS")) {
+    const std::string m = dlss;
+    if (m == "off" || m == "0")
+      settings.dlssMode = 0;
+    else if (m == "dlaa" || m == "1")
+      settings.dlssMode = 1;
+    else if (m == "quality" || m == "2")
+      settings.dlssMode = 2;
+    else if (m == "balanced" || m == "3")
+      settings.dlssMode = 3;
+    else if (m == "performance" || m == "perf" || m == "4")
+      settings.dlssMode = 4;
+    else if (m == "ultraperformance" || m == "ultra" || m == "5")
+      settings.dlssMode = 5;
+  }
+  if (const char *rr = std::getenv("VOXEL_DLSS_RR"))
+    settings.dlssRR = std::atoi(rr) != 0;
   // VOXEL_DEBUG_VIEW=<n>: start in that debug view (see Settings::debugView)
   if (const char *view = std::getenv("VOXEL_DEBUG_VIEW"))
     settings.debugView = std::atoi(view);

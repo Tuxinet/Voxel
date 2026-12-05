@@ -13,6 +13,7 @@
 #include "systems/rt_scene.hpp"
 #include "systems/mob_system.hpp"
 #include "systems/block_textures.hpp"
+#include "systems/valley_mist_map.hpp"
 #include <glm/geometric.hpp>
 #include <memory>
 #include <mutex>
@@ -92,8 +93,8 @@ FirstApp::FirstApp() {
   globalPool = LveDescriptorPool::Builder(lveDevice)
                    .setMaxSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT + 1)
                    .addPoolSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, LveSwapChain::MAX_FRAMES_IN_FLIGHT)
-                   // per frame: shadow map; plus the block texture set
-                   .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, LveSwapChain::MAX_FRAMES_IN_FLIGHT + 1)
+                   // per frame: shadow map + valley mist map; plus the block texture set
+                   .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * LveSwapChain::MAX_FRAMES_IN_FLIGHT + 1)
                    .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, LveSwapChain::MAX_FRAMES_IN_FLIGHT) // sky SH
                    .build();
   // Settings: defaults <- file <- environment switches.
@@ -137,16 +138,18 @@ void FirstApp::run() {
     uboBuffers[i]->map();
   }
 
-  // Set 0 everywhere: the frame UBO and the shadow cascades.
+  // Set 0 everywhere: the frame UBO, shadow cascades, sky SH, and valley mist geography map.
   auto globalSetLayout = LveDescriptorSetLayout::Builder(lveDevice)
                              .addBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_ALL)
                              .addBinding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_ALL)
                              .addBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_ALL)
+                             .addBinding(3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_ALL)
                              .build();
   // Sky irradiance as spherical harmonics (9 vec4), written by DeferredRenderer::skyIrradiance.
   LveBuffer skyShBuffer(lveDevice, sizeof(glm::vec4), 9, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   ShadowMaps shadowMaps(lveDevice);
+  ValleyMistMap valleyMistMap(lveDevice);
 
   std::vector<VkDescriptorSet> globalDescriptorSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT);
 
@@ -154,10 +157,12 @@ void FirstApp::run() {
     auto bufferInfo = uboBuffers[i]->descriptorInfo();
     auto shadowInfo = shadowMaps.descriptorInfo();
     auto skyShInfo = skyShBuffer.descriptorInfo();
+    auto mistInfo = valleyMistMap.descriptorInfo();
     LveDescriptorWriter(*globalSetLayout, *globalPool)
         .writeBuffer(0, &bufferInfo)
         .writeImage(1, &shadowInfo)
         .writeBuffer(2, &skyShInfo)
+        .writeImage(3, &mistInfo)
         .build(globalDescriptorSets[i]);
   }
 
@@ -192,6 +197,7 @@ void FirstApp::run() {
   int lastRtConfig = -1;
   uint32_t accumulatedFrames = 0;
   glm::mat4 previousViewProjection{1.f};
+  bool sceneCut = true; // triggers temporal reset on first frame and teleports/world regens
 
   LveCamera camera{};
   camera.setViewTarget(glm::vec3(-1.f, -2.f, 2.f), glm::vec3(0.f, 0.f, 2.5f));
@@ -335,6 +341,12 @@ void FirstApp::run() {
     DebugStats stats{};
     stats.frameTimeMs = frameTime * 1000.f;
     stats.rayTracingSupported = rtScene != nullptr;
+    stats.dlssSRAvailable = deferred.dlssSRAvailable();
+    stats.dlssRRAvailable = deferred.dlssRRAvailable();
+    stats.dlssActive = deferred.dlssActive();
+    stats.dlssRRActive = deferred.dlssRRActive();
+    stats.renderExtent = deferred.renderExtent();
+    stats.displayExtent = deferred.displayExtent();
     stats.rtInstances = rtScene ? rtScene->instanceCount() : 0;
     stats.rtPendingBuilds = rtScene ? rtScene->pendingBuilds() : 0;
     stats.rtSamples = accumulatedFrames;
@@ -376,16 +388,20 @@ void FirstApp::run() {
       player.setMode(PlayerController::Mode::Survival);
       const glm::ivec2 respawn = world.findSpawnColumn();
       player.spawnOnSurface(respawn.x, respawn.y);
+      sceneCut = true;
     }
     if (actions.regenerateWorld) {
       world.reset(settings.worldSeed);
       mobs.clear();
       const glm::ivec2 spawnColumn = world.findSpawnColumn();
       player.spawnOnSurface(spawnColumn.x, spawnColumn.y);
+      sceneCut = true;
       std::cout << "World regenerated with seed " << settings.worldSeed << std::endl;
     }
-    if (actions.teleport)
+    if (actions.teleport) {
       player.spawnOnSurface(actions.teleportTarget.x, actions.teleportTarget.y);
+      sceneCut = true;
+    }
     if (actions.remeshAll) {
       for (auto &chunk : world.getChunksAroundPosition(stats.chunk.x, stats.chunk.y, settings.renderDistanceChunks))
         chunk->dirtyMesh = true;
@@ -418,6 +434,8 @@ void FirstApp::run() {
       // render pass), then their models are published and can be drawn this frame.
       uploadQueue.record(commandBuffer);
       int frameIndex = lveRenderer.getFrameIndex();
+      valleyMistMap.update(commandBuffer, frameIndex, world.getGenerator(),
+                           {camera.getPosition().x, camera.getPosition().z});
       FrameInfo frameInfo{frameIndex,
                           frameTime,
                           commandBuffer,
@@ -447,9 +465,40 @@ void FirstApp::run() {
       }
       frameCounter++;
 
+      // Configure deferred targets and active DLSS feature (SR or RR) before building the UBO.
+      const VkExtent2D displayExtent = lveRenderer.getSwapChainExtent();
+      const int renderPath = rtScene ? settings.renderPath : 0;
+      const bool reference = renderPath == 2 && settings.referenceMode;
+      const bool allowDlss = !reference && settings.debugView == 0;
+      const DlssQuality requestedQuality =
+          allowDlss ? static_cast<DlssQuality>(settings.dlssMode) : DlssQuality::Off;
+      const bool wantRR = allowDlss && renderPath != 0 && settings.dlssRR;
+      if (deferred.configure(displayExtent, requestedQuality, wantRR))
+        sceneCut = true;
+      const VkExtent2D renderExtent = deferred.renderExtent();
+      const bool useDlss = deferred.dlssActive();
+      const bool useDlssRR = deferred.dlssRRActive();
+
+      glm::vec2 jitterPx{0.f};
+      glm::vec2 jitterNdc{0.f};
+      float mipLodBias = 0.f;
+      if (useDlss) {
+        const uint32_t phases = DlssRR::jitterPhases(renderExtent, displayExtent);
+        jitterPx = DlssRR::haltonJitter(static_cast<uint32_t>(frameCounter), phases);
+        // Shift projection by (+2*jx/w, +2*jy/h) so screen pixels shift by (+jx, +jy),
+        // matching NGX's InJitterOffset = (+jx, +jy) convention in Vulkan screen space.
+        jitterNdc = {2.f * jitterPx.x / static_cast<float>(renderExtent.width),
+                     2.f * jitterPx.y / static_cast<float>(renderExtent.height)};
+        if (renderExtent.width < displayExtent.width)
+          mipLodBias = std::log2(static_cast<float>(renderExtent.width) / static_cast<float>(displayExtent.width));
+      }
+      glm::mat4 projection = camera.getProjection();
+      projection[2][0] += jitterNdc.x;
+      projection[2][1] += jitterNdc.y;
+
       // update
       GlobalUbo ubo{};
-      ubo.projection = camera.getProjection();
+      ubo.projection = projection;
       ubo.view = camera.getView();
       ubo.inverseView = camera.getInverseView();
       ubo.time = std::chrono::duration<float>(newTime - startTime).count();
@@ -457,20 +506,34 @@ void FirstApp::run() {
       ubo.fogParams = glm::vec4(fog.start, fog.end, fog.underwater ? 1.f : 0.f, fog.density);
       ubo.skyColor = glm::vec4(sky.horizon, 1.f);
       ubo.sunPosition = glm::vec4(sky.sunDirection, 0.f);
-      const VkExtent2D extent = lveRenderer.getSwapChainExtent();
-      ubo.inverseProjection = glm::inverse(camera.getProjection());
+      ubo.inverseProjection = glm::inverse(projection);
       ubo.previousViewProjection = previousViewProjection;
-      previousViewProjection = camera.getProjection() * camera.getView();
+      previousViewProjection = camera.getProjection() * camera.getView(); // unjittered for motion vectors
+      ubo.jitter = glm::vec4(jitterNdc, jitterPx);
+      ubo.dlssParams = glm::vec4(mipLodBias, 0.f, 0.f, 0.f);
+      ubo.cloudParams = glm::vec4(settings.clouds ? 1.f : 0.f, settings.cloudCoverage, settings.cloudSpeed,
+                                  settings.cloudShadows ? 1.f : 0.f);
+      float mistActive = 0.f;
+      if (settings.morningFog && settings.morningFogDensity > 0.001f && !fog.underwater) {
+        const float timeFactor =
+            settings.morningFogOnly
+                ? smoothstepf(3.8f, 5.4f, settings.timeOfDay) * (1.f - smoothstepf(8.2f, 10.8f, settings.timeOfDay))
+                : 1.f;
+        mistActive = settings.morningFogDensity * timeFactor;
+      }
+      ubo.mistParams = glm::vec4(mistActive, settings.morningFogSpeed, 38.f, 0.f);
+      ubo.mistMapBounds = valleyMistMap.bounds();
       ubo.sunDirection = glm::vec4(sky.sunDirection, 0.f);
       ubo.sunRadiance = glm::vec4(sky.sunRadiance, 0.f);
       ubo.moonDirection = glm::vec4(sky.moonDirection, 0.f);
       ubo.moonRadiance = glm::vec4(sky.moonRadiance, 0.f);
       ubo.skyZenith = glm::vec4(sky.zenith, sky.daylight);
       ubo.skyHorizon = glm::vec4(sky.horizon, sky.stars);
-      ubo.sunsetGlow = glm::vec4(sky.sunsetGlow, 0.f);
+      ubo.sunsetGlow = glm::vec4(sky.sunsetGlow, sky.twilight);
       ubo.ambientUp = glm::vec4(sky.ambientUp, 0.f);
       ubo.ambientDown = glm::vec4(sky.ambientDown, 0.f);
-      ubo.viewport = glm::vec4(extent.width, extent.height, 1.f / extent.width, 1.f / extent.height);
+      ubo.viewport =
+          glm::vec4(renderExtent.width, renderExtent.height, 1.f / renderExtent.width, 1.f / renderExtent.height);
       ubo.renderParams = glm::vec4(settings.exposureCompensation, settings.bloomStrength,
                                    settings.autoExposure ? 1.f : 0.f, static_cast<float>(settings.debugView));
       // Mobs' lighter flames as dynamic point lights.
@@ -501,9 +564,7 @@ void FirstApp::run() {
       uboBuffers[frameIndex]->writeToBuffer(&ubo);
       uboBuffers[frameIndex]->flush();
 
-      // render: G-buffer -> lighting -> translucent -> post -> swapchain (tonemap + UI)
-      deferred.resize(extent);
-      const int renderPath = rtScene ? settings.renderPath : 0;
+      // render: G-buffer -> lighting -> translucent -> (DLSS-RR) -> post -> swapchain (tonemap + UI)
       const std::vector<EntityDraw> mobDraws = mobs.draws(world);
       deferred.skyIrradiance(commandBuffer, frameInfo.globaleDescriptorSet);
       if (rtScene)
@@ -520,15 +581,16 @@ void FirstApp::run() {
       chunkRenderSystem.renderEntities(frameInfo, mobDraws);
       deferred.endGBuffer(commandBuffer);
       VkDescriptorSet rtSet = VK_NULL_HANDLE;
+      bool rtReset = sceneCut;
+      sceneCut = false;
       if (renderPath == 0) {
         deferred.lighting(commandBuffer, frameInfo.globaleDescriptorSet, chunkRenderSystem.getMaterialSet());
       } else {
         rtSet = rtScene->set(frameIndex);
-        const bool reference = renderPath == 2 && settings.referenceMode;
         const int config = renderPath * 1000 + settings.pathBounces * 100 + settings.pathSamples * 2 +
-                           (reference ? 1 : 0) + settings.debugView * 100000;
+                           (reference ? 1 : 0) + settings.debugView * 100000 + (useDlssRR ? 1000000 : 0);
         const glm::mat4 view = camera.getView();
-        bool reset = config != lastRtConfig;
+        bool reset = rtReset || config != lastRtConfig;
         if (reference) {
           float viewChange = 0.f;
           for (int col = 0; col < 4; col++)
@@ -540,6 +602,7 @@ void FirstApp::run() {
         lastRtSun = sky.sunDirection;
         lastRtConfig = config;
         accumulatedFrames = reset ? 1 : accumulatedFrames + 1;
+        rtReset = reset;
 
         DeferredRenderer::RtSettings rt;
         rt.mode = renderPath == 2 ? 1 : 0;
@@ -551,12 +614,15 @@ void FirstApp::run() {
         rt.denoise = settings.rtDenoise && !reference;
         rt.sunCone = glm::radians(settings.sunAngle);
         rt.restir = settings.restir;
+        rt.dlssRR = useDlssRR;
         deferred.rayTracedLighting(commandBuffer, frameInfo.globaleDescriptorSet, chunkRenderSystem.getMaterialSet(),
                                    rtSet, rt);
       }
       deferred.beginForward(commandBuffer);
       chunkRenderSystem.renderTranslucent(frameInfo, rtSet); // back to front, blended
       deferred.endForward(commandBuffer);
+      if (useDlss)
+        deferred.runDLSS(commandBuffer, frameInfo.globaleDescriptorSet, jitterPx, frameTime * 1000.f, rtReset);
       deferred.postProcess(commandBuffer, frameInfo.globaleDescriptorSet, frameTime);
 
       lveRenderer.beginSwapChainRenderPass(commandBuffer);

@@ -38,5 +38,10 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
   vec4 shadowParams;  // x softness (blocks), y enabled, z light fade
   vec4 lightDirection; // the main directional light (sun or moon, whichever is brighter)
   vec4 lightRadiance;
+  vec4 jitter;         // xy: NDC jitter added to projection[2].xy, zw: pixel jitter
+  vec4 dlssParams;     // x: texture mip LOD bias for upscaling (<= 0)
+  vec4 cloudParams;    // x: enabled (0/1), y: coverage (0..1), z: wind speed, w: shadow strength
+  vec4 mistParams;     // x: active density (0 = off), y: wind speed, z: max mist height (blocks), w: unused
+  vec4 mistMapBounds;  // xy: world XZ origin of texel (0,0), z: 1/worldSpan, w: valid (0/1)
 }
 ubo;

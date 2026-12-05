@@ -4,7 +4,10 @@
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
 
+#ifndef RT_SCENE_DECLARED
+#define RT_SCENE_DECLARED
 layout(set = 3, binding = 0) uniform accelerationStructureEXT scene;
+#endif
 layout(std430, set = 3, binding = 1) readonly buffer InstanceGeometry { uvec2 instanceGeometry[]; };
 layout(set = 3, binding = 2) uniform sampler2DArray rtTextures;
 // Light grid (RtScene::buildLightGrid): [0..2] origin, [3..5] cells per axis, [6] emitter data
@@ -53,7 +56,9 @@ vec3 hitUvTile(VertexWords v, uint layer, uint primitive, vec2 bary, out uint fi
 
 // How a candidate (non-opaque) triangle affects a ray: 0 = passes untouched (cutout hole, fluid),
 // 1 = blocks it, 2 = filters it (glass, ice): the light that gets through is `pass`.
-int classifyCandidate(rayQueryEXT q, out vec3 pass) {
+// When `fromPlant` is true, crossed-quad plants are skipped so thin foliage never self-shadows
+// across its vertical quads (terrain, leaves, buildings, and mobs still shadow it normally).
+int classifyCandidate(rayQueryEXT q, out vec3 pass, bool fromPlant) {
   uint instance = rayQueryGetIntersectionInstanceCustomIndexEXT(q, false);
   uint geometry = rayQueryGetIntersectionGeometryIndexEXT(q, false);
   uint layer = geometryLayer(instance, geometry);
@@ -63,9 +68,13 @@ int classifyCandidate(rayQueryEXT q, out vec3 pass) {
                           rayQueryGetIntersectionBarycentricsEXT(q, false), firstVertex);
   vec4 texel = textureLod(rtTextures, uvTile, 1.0);
   pass = vec3(1.0);
-  if (layer != 2u)
+  uint block = (v.words[firstVertex + 2u] >> 8) & 255u;
+  if (layer != 2u) {
+    if (fromPlant && isPlantBlock(block))
+      return 0;
     return texel.a >= 0.5 ? 1 : 0;
-  Material material = materials[(v.words[firstVertex + 2u] >> 8) & 255u];
+  }
+  Material material = materials[block];
   if (material.emission.w > 0.0)
     return 0; // fluids aren't traced (their surface is shaded in the forward pass)
   vec4 tint = unpackUnorm4x8(v.words[firstVertex + 4u]) * 2.0;
@@ -85,7 +94,7 @@ int classifyCandidate(rayQueryEXT q, out vec3 pass) {
 const uint MASK_ALL = 0xFFu;
 const uint MASK_TERRAIN = 0x01u;
 
-vec3 traceTransmittance(vec3 origin, vec3 dir, float maxT, uint mask) {
+vec3 traceTransmittance(vec3 origin, vec3 dir, float maxT, uint mask, bool fromPlant) {
   rayQueryEXT q;
   rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, mask, origin, 0.0, dir, maxT);
   vec3 transmittance = vec3(1.0);
@@ -93,7 +102,7 @@ vec3 traceTransmittance(vec3 origin, vec3 dir, float maxT, uint mask) {
     if (rayQueryGetIntersectionTypeEXT(q, false) != gl_RayQueryCandidateIntersectionTriangleEXT)
       continue;
     vec3 pass;
-    int kind = classifyCandidate(q, pass);
+    int kind = classifyCandidate(q, pass, fromPlant);
     if (kind == 1)
       rayQueryConfirmIntersectionEXT(q);
     else if (kind == 2)
@@ -102,7 +111,13 @@ vec3 traceTransmittance(vec3 origin, vec3 dir, float maxT, uint mask) {
   return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? transmittance : vec3(0.0);
 }
 
-vec3 traceTransmittance(vec3 origin, vec3 dir, float maxT) { return traceTransmittance(origin, dir, maxT, MASK_ALL); }
+vec3 traceTransmittance(vec3 origin, vec3 dir, float maxT, uint mask) {
+  return traceTransmittance(origin, dir, maxT, mask, false);
+}
+
+vec3 traceTransmittance(vec3 origin, vec3 dir, float maxT) {
+  return traceTransmittance(origin, dir, maxT, MASK_ALL, false);
+}
 
 float traceVisibility(vec3 origin, vec3 dir, float maxT) {
   vec3 t = traceTransmittance(origin, dir, maxT);
@@ -111,7 +126,7 @@ float traceVisibility(vec3 origin, vec3 dir, float maxT) {
 
 // Closest opaque surface; `transmittance` is the glass filtering between origin and it (or the
 // sky if nothing is hit).
-bool traceClosest(vec3 origin, vec3 dir, float maxT, out SurfaceHit hit, out vec3 transmittance) {
+bool traceClosest(vec3 origin, vec3 dir, float maxT, out SurfaceHit hit, out vec3 transmittance, bool fromPlant) {
   rayQueryEXT q;
   rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0xFF, origin, 0.0, dir, maxT);
   // Glass is reported in no particular order: remember it, keep what's in front of the hit.
@@ -123,7 +138,7 @@ bool traceClosest(vec3 origin, vec3 dir, float maxT, out SurfaceHit hit, out vec
     if (rayQueryGetIntersectionTypeEXT(q, false) != gl_RayQueryCandidateIntersectionTriangleEXT)
       continue;
     vec3 pass;
-    int kind = classifyCandidate(q, pass);
+    int kind = classifyCandidate(q, pass, fromPlant);
     if (kind == 1) {
       rayQueryConfirmIntersectionEXT(q);
     } else if (kind == 2 && passCount < MAX_PASSES) {
@@ -161,16 +176,20 @@ bool traceClosest(vec3 origin, vec3 dir, float maxT, out SurfaceHit hit, out vec
   float tile = unpackHalf2x16(v.words[base + 1u]).y;
   hit.t = hitT;
   hit.position = origin + dir * hit.t;
+  hit.block = (packedWord >> 8) & 255u;
   // Object space -> world (chunks are only translated; mobs are rotated instances).
   hit.normal = normalize(mat3(rayQueryGetIntersectionObjectToWorldEXT(q, true)) * NORMALS[packedWord & 7u]);
-  if (dot(hit.normal, dir) > 0.0)
+  if (!isPlantBlock(hit.block) && dot(hit.normal, dir) > 0.0)
     hit.normal = -hit.normal;
-  hit.block = (packedWord >> 8) & 255u;
   hit.entity = layer == 3u;
   hit.light = light;
   // A blurry mip is plenty for indirect light (and cheaper).
   hit.albedo = min(textureLod(rtTextures, vec3(uv, tile), 3.0).rgb * tint.rgb * 2.0, vec3(1.0));
   return true;
+}
+
+bool traceClosest(vec3 origin, vec3 dir, float maxT, out SurfaceHit hit, out vec3 transmittance) {
+  return traceClosest(origin, dir, maxT, hit, transmittance, false);
 }
 
 // --- Sampling helpers
@@ -201,14 +220,19 @@ vec3 coneSample(vec3 axis, float angle, inout uint rng) {
 }
 
 // Direct sun + moon light on a surface (one shadow ray toward whichever is up).
-vec3 directLight(vec3 position, vec3 n, float coneAngle, inout uint rng) {
+vec3 directLight(vec3 position, vec3 n, float coneAngle, inout uint rng, bool fromPlant) {
   vec3 toLight = ubo.lightDirection.xyz;
   vec3 radiance = ubo.lightRadiance.rgb;
   float nDotL = dot(n, toLight);
   if (nDotL <= 0.0 || dot(radiance, radiance) == 0.0)
     return vec3(0.0);
   vec3 dir = coneSample(toLight, coneAngle, rng);
-  return radiance * nDotL * traceTransmittance(position + n * 0.002, dir, 1000.0);
+  float cloud = cloudShadowFactor(position, toLight);
+  return radiance * (nDotL * cloud) * traceTransmittance(position + n * 0.002, dir, 1000.0, MASK_ALL, fromPlant);
+}
+
+vec3 directLight(vec3 position, vec3 n, float coneAngle, inout uint rng) {
+  return directLight(position, n, coneAngle, rng, false);
 }
 
 // --- Block light from emitters (torches, lava, crystals...): point lights at block centres,
@@ -219,7 +243,7 @@ const float EMITTER_INTENSITY = 7.0; // point-light intensity per unit of lightE
 const float LIGHT_RANGE = 16.0;      // RtScene::LIGHT_RANGE; lights fade to 0 there
 const int GRID_CELL = 8;             // RtScene::CELL
 
-vec3 emitterLight(vec3 position, vec3 n, inout uint rng) {
+vec3 emitterLight(vec3 position, vec3 n, inout uint rng, bool fromPlant) {
   ivec3 origin = ivec3(lightGrid[0], lightGrid[1], lightGrid[2]);
   ivec3 cells = ivec3(lightGrid[3], lightGrid[4], lightGrid[5]);
   ivec3 cell = ivec3(floor((position - vec3(origin)) / float(GRID_CELL)));
@@ -266,16 +290,18 @@ vec3 emitterLight(vec3 position, vec3 n, inout uint rng) {
   if (chosenTarget <= 0.0)
     return vec3(0.0);
   // Stop short of the emitter's own block (the ray would enter it before reaching the centre).
-  vec3 visible = traceTransmittance(position, chosenDir, max(chosenDistance - 0.9, 0.0));
+  vec3 visible = traceTransmittance(position, chosenDir, max(chosenDistance - 0.9, 0.0), MASK_ALL, fromPlant);
   float normalisation = all ? weightSum : weightSum / float(candidates);
   return chosenContribution * visible / chosenTarget * normalisation;
 }
+
+vec3 emitterLight(vec3 position, vec3 n, inout uint rng) { return emitterLight(position, n, rng, false); }
 
 // Dynamic point lights (ubo.pointLights: mobs' lighter flames): one picked by RIS among all of
 // them (they're few), one shadow ray. Unbiased estimate of their sum.
 // onMob: the shaded point is on a mob, whose own model mustn't shadow the light it carries (the
 // lighter sits right in front of the beard); everything else is shadowed by mobs too.
-vec3 dynamicLight(vec3 position, vec3 n, inout uint rng, bool onMob) {
+vec3 dynamicLight(vec3 position, vec3 n, inout uint rng, bool onMob, bool fromPlant) {
   float weightSum = 0.0, chosenTarget = 0.0, chosenDistance = 0.0;
   vec3 chosenContribution = vec3(0.0), chosenDir = vec3(0.0);
   for (int i = 0; i < ubo.numLights; i++) {
@@ -299,12 +325,16 @@ vec3 dynamicLight(vec3 position, vec3 n, inout uint rng, bool onMob) {
   }
   if (chosenTarget <= 0.0)
     return vec3(0.0);
-  vec3 visible =
-      traceTransmittance(position, chosenDir, max(chosenDistance - 0.05, 0.0), onMob ? MASK_TERRAIN : MASK_ALL);
+  vec3 visible = traceTransmittance(position, chosenDir, max(chosenDistance - 0.05, 0.0),
+                                    onMob ? MASK_TERRAIN : MASK_ALL, fromPlant);
   return chosenContribution * visible / chosenTarget * weightSum;
 }
 
 // All ray-traced light from blocks and carried lights.
+vec3 localLight(vec3 position, vec3 n, inout uint rng, bool onMob, bool fromPlant) {
+  return emitterLight(position, n, rng, fromPlant) + dynamicLight(position, n, rng, onMob, fromPlant);
+}
+
 vec3 localLight(vec3 position, vec3 n, inout uint rng, bool onMob) {
-  return emitterLight(position, n, rng) + dynamicLight(position, n, rng, onMob);
+  return localLight(position, n, rng, onMob, false);
 }

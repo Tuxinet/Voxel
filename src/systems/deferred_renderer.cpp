@@ -4,6 +4,7 @@
 #include <glm/glm.hpp>
 
 // std
+#include <iostream>
 #include <stdexcept>
 
 namespace lve {
@@ -56,10 +57,11 @@ DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout glob
   pool = LveDescriptorPool::Builder(device)
              .setMaxSets(32)
              .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64)
-             .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 64)
+             .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 96)
              .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8)
              .build();
   createPasses(globalSetLayout, materialSetLayout, swapChainRenderPass);
+  dlss = std::make_unique<DlssRR>(device);
 
   if (rtEnabled) {
     auto builder = LveDescriptorSetLayout::Builder(device);
@@ -72,6 +74,8 @@ DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout glob
     builder.addBinding(14, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT);          // moments cur
     for (uint32_t b = 15; b <= 20; b++) // ReSTIR reservoirs (prev, cur, temp)
       builder.addBinding(b, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT);
+    for (uint32_t b = 21; b <= 23; b++) // DLSS-RR prep outputs (color, normal+roughness, motion)
+      builder.addBinding(b, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT);
     rtTrace.setLayout = builder.build();
     const VkDescriptorSetLayout passLayout = rtTrace.setLayout->getDescriptorSetLayout();
     for (auto [pass, shader] : {std::pair{&rtTrace, "shaders/rt_trace.comp.spv"},
@@ -79,7 +83,8 @@ DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout glob
                                 {&rtAtrous, "shaders/rt_atrous.comp.spv"},
                                 {&rtResolve, "shaders/rt_resolve.comp.spv"},
                                 {&rtRestirTemporal, "shaders/rt_restir_temporal.comp.spv"},
-                                {&rtRestirSpatial, "shaders/rt_restir_spatial.comp.spv"}}) {
+                                {&rtRestirSpatial, "shaders/rt_restir_spatial.comp.spv"},
+                                {&rrPrep, "shaders/rr_prep.comp.spv"}}) {
       pass->layout = makeLayout({globalSetLayout, passLayout, materialSetLayout, rtSceneSetLayout}, sizeof(RtPush));
       pass->pipeline = std::make_unique<LveComputePipeline>(lveDevice, shader, pass->layout);
     }
@@ -93,9 +98,10 @@ DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout glob
 }
 
 DeferredRenderer::~DeferredRenderer() {
+  dlss.reset();
   VkDevice dev = lveDevice.device();
-  for (Pass *pass : {&lightingPass, &exposurePass, &bloomDownPass, &bloomUpPass, &skyShPass, &rtTrace, &rtTemporal,
-                     &rtAtrous, &rtResolve, &rtRestirTemporal, &rtRestirSpatial}) {
+  for (Pass *pass : {&lightingPass, &exposurePass, &bloomDownPass, &bloomUpPass, &skyShPass, &dlssMotionPass, &rtTrace,
+                     &rtTemporal, &rtAtrous, &rtResolve, &rtRestirTemporal, &rtRestirSpatial, &rrPrep}) {
     pass->pipeline.reset();
     vkDestroyPipelineLayout(dev, pass->layout, nullptr);
   }
@@ -152,6 +158,15 @@ void DeferredRenderer::createPasses(VkDescriptorSetLayout globalSetLayout, VkDes
   skyShPass.layout = makeLayout({globalSetLayout}, 0);
   skyShPass.pipeline = std::make_unique<LveComputePipeline>(lveDevice, "shaders/sky_sh.comp.spv", skyShPass.layout);
 
+  dlssMotionPass.setLayout = LveDescriptorSetLayout::Builder(lveDevice)
+                                 .addBinding(0, SAMPLED, COMPUTE)
+                                 .addBinding(1, SAMPLED, COMPUTE)
+                                 .addBinding(2, STORAGE, COMPUTE)
+                                 .build();
+  dlssMotionPass.layout = makeLayout({globalSetLayout, dlssMotionPass.setLayout->getDescriptorSetLayout()}, 0);
+  dlssMotionPass.pipeline =
+      std::make_unique<LveComputePipeline>(lveDevice, "shaders/dlss_motion.comp.spv", dlssMotionPass.layout);
+
   exposurePass.setLayout = LveDescriptorSetLayout::Builder(lveDevice)
                                .addBinding(0, SAMPLED, COMPUTE)
                                .addBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, COMPUTE)
@@ -189,6 +204,7 @@ void DeferredRenderer::createPasses(VkDescriptorSetLayout globalSetLayout, VkDes
   // Sets are allocated once and rewritten when the targets are recreated.
   pool->allocateDescriptor(lightingPass.setLayout->getDescriptorSetLayout(), lightingSet);
   pool->allocateDescriptor(exposurePass.setLayout->getDescriptorSetLayout(), exposureSet);
+  pool->allocateDescriptor(dlssMotionPass.setLayout->getDescriptorSetLayout(), dlssMotionSet);
   for (int i = 0; i < BLOOM_LEVELS; i++) {
     pool->allocateDescriptor(bloomDownPass.setLayout->getDescriptorSetLayout(), bloomDownSets[i]);
     pool->allocateDescriptor(bloomUpPass.setLayout->getDescriptorSetLayout(), bloomUpSets[i]);
@@ -196,31 +212,69 @@ void DeferredRenderer::createPasses(VkDescriptorSetLayout globalSetLayout, VkDes
   pool->allocateDescriptor(compositeSetLayout->getDescriptorSetLayout(), compositeSet);
 }
 
-void DeferredRenderer::resize(VkExtent2D extent) {
-  if (extent.width == size.width && extent.height == size.height)
-    return;
-  vkDeviceWaitIdle(lveDevice.device()); // the old targets may still be in use
-  size = extent;
+bool DeferredRenderer::configure(VkExtent2D displayExtent, DlssQuality quality, bool wantRR) {
+  const bool useRR = wantRR && rtEnabled && dlss && dlss->isRRAvailable();
+  const DlssQuality effQuality = useRR ? (quality == DlssQuality::Off ? DlssQuality::DLAA : quality)
+                                       : ((dlss && dlss->isSRAvailable()) ? quality : DlssQuality::Off);
+  const bool wantDlss = (useRR || effQuality != DlssQuality::Off) && displayExtent.width >= 64 &&
+                        displayExtent.height >= 32;
+  VkExtent2D newRender =
+      wantDlss ? dlss->queryRenderExtent(displayExtent, effQuality, useRR) : displayExtent;
+
+  const bool sizesChanged = displayExtent.width != displaySize.width || displayExtent.height != displaySize.height ||
+                            newRender.width != renderSize.width || newRender.height != renderSize.height;
+  const bool modeChanged =
+      wantDlss != dlssTargetsBound || useRR != configuredRR || effQuality != configuredQuality;
+  if (!sizesChanged && !modeChanged)
+    return false;
+
+  vkDeviceWaitIdle(lveDevice.device()); // the old targets / DLSS handle may still be in use
+  displaySize = displayExtent;
+  renderSize = newRender;
+  dlssTargetsBound = wantDlss;
+  configuredRR = useRR;
+  configuredQuality = effQuality;
+
+  if (dlss)
+    dlss->configure(displaySize, renderSize, effQuality, useRR);
+  if (wantDlss && (!dlss || !dlss->isReady())) {
+    // Graceful fallback if NGX feature creation failed for this resolution/mode.
+    dlssTargetsBound = false;
+    configuredRR = false;
+    configuredQuality = DlssQuality::Off;
+    renderSize = displaySize;
+  }
+
   createTargets();
   writeDescriptors();
+  return true;
 }
 
 void DeferredRenderer::createTargets() {
-  auto colorTarget = [&](VkFormat format, VkImageUsageFlags extra) {
+  auto colorTarget = [&](VkExtent2D extent, VkFormat format, VkImageUsageFlags extra) {
     LveImage::Desc desc;
-    desc.extent = size;
+    desc.extent = extent;
     desc.format = format;
     desc.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | extra;
     return std::make_unique<LveImage>(lveDevice, desc);
   };
-  albedo = colorTarget(ALBEDO_FORMAT, 0);
-  light = colorTarget(LIGHT_FORMAT, 0);
-  normal = colorTarget(NORMAL_FORMAT, 0);
-  motion = colorTarget(MOTION_FORMAT, 0);
-  hdr = colorTarget(HDR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT);
+  albedo = colorTarget(renderSize, ALBEDO_FORMAT, 0);
+  light = colorTarget(renderSize, LIGHT_FORMAT, 0);
+  normal = colorTarget(renderSize, NORMAL_FORMAT, 0);
+  motion = colorTarget(renderSize, MOTION_FORMAT, 0);
+  dlssColor = colorTarget(renderSize, HDR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+  hdr = colorTarget(displaySize, HDR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+
+  {
+    LveImage::Desc desc;
+    desc.extent = renderSize;
+    desc.format = VK_FORMAT_R16G16_SFLOAT;
+    desc.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    rrMotion = std::make_unique<LveImage>(lveDevice, desc);
+  }
 
   LveImage::Desc depthDesc;
-  depthDesc.extent = size;
+  depthDesc.extent = renderSize;
   depthDesc.format = DEPTH_FORMAT;
   depthDesc.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
   depthDesc.aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -229,7 +283,7 @@ void DeferredRenderer::createTargets() {
   if (rtEnabled) {
     auto storageTarget = [&](VkFormat format) {
       LveImage::Desc desc;
-      desc.extent = size;
+      desc.extent = renderSize;
       desc.format = format;
       desc.usage = VK_IMAGE_USAGE_STORAGE_BIT;
       return std::make_unique<LveImage>(lveDevice, desc);
@@ -246,11 +300,22 @@ void DeferredRenderer::createTargets() {
     }
     reservoirLightTemp = storageTarget(VK_FORMAT_R32G32B32A32_SFLOAT);
     reservoirDataTemp = storageTarget(VK_FORMAT_R32G32B32A32_SFLOAT);
+    {
+      LveImage::Desc desc;
+      desc.extent = renderSize;
+      desc.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+      desc.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+      rrNormalRoughness = std::make_unique<LveImage>(lveDevice, desc);
+      desc.format = VK_FORMAT_R8G8B8A8_UNORM;
+      desc.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      rrSpecular = std::make_unique<LveImage>(lveDevice, desc);
+    }
+    rrSpecularCleared = false;
     rtHistoryValid = false;
   }
 
   bloom.clear();
-  VkExtent2D level = size;
+  VkExtent2D level = displaySize;
   for (int i = 0; i < BLOOM_LEVELS; i++) {
     level = {std::max(level.width / 2, 1u), std::max(level.height / 2, 1u)};
     LveImage::Desc desc;
@@ -269,10 +334,11 @@ void DeferredRenderer::writeDescriptors() {
     return VkDescriptorImageInfo{VK_NULL_HANDLE, image.view(), VK_IMAGE_LAYOUT_GENERAL};
   };
   constexpr auto READ = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  const LveImage &renderHdr = dlssTargetsBound ? *dlssColor : *hdr;
   {
     auto a = sampled(nearestSampler, *albedo, READ), l = sampled(nearestSampler, *light, READ),
          n = sampled(nearestSampler, *normal, READ),
-         d = sampled(nearestSampler, *depth, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL), out = storage(*hdr);
+         d = sampled(nearestSampler, *depth, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL), out = storage(renderHdr);
     LveDescriptorWriter(*lightingPass.setLayout, *pool)
         .writeImage(0, &a)
         .writeImage(1, &l)
@@ -280,6 +346,15 @@ void DeferredRenderer::writeDescriptors() {
         .writeImage(3, &d)
         .writeImage(4, &out)
         .overwrite(lightingSet);
+  }
+  {
+    auto d = sampled(nearestSampler, *depth, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL),
+         mv = sampled(nearestSampler, *motion, READ), out = storage(*rrMotion);
+    LveDescriptorWriter(*dlssMotionPass.setLayout, *pool)
+        .writeImage(0, &d)
+        .writeImage(1, &mv)
+        .writeImage(2, &out)
+        .overwrite(dlssMotionSet);
   }
   {
     auto h = sampled(nearestSampler, *hdr, VK_IMAGE_LAYOUT_GENERAL);
@@ -302,7 +377,7 @@ void DeferredRenderer::writeDescriptors() {
     auto a = sampled(nearestSampler, *albedo, READ), l = sampled(nearestSampler, *light, READ),
          n = sampled(nearestSampler, *normal, READ),
          d = sampled(nearestSampler, *depth, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
-    auto out = storage(*hdr), raw = storage(*rawLight), prev = storage(*history[1 - parity]),
+    auto out = storage(renderHdr), raw = storage(*rawLight), prev = storage(*history[1 - parity]),
          cur = storage(*history[parity]), gPrev = storage(*geometry[1 - parity]), gCur = storage(*geometry[parity]),
          fa = storage(*filterA), fb = storage(*filterB);
     auto mv = sampled(nearestSampler, *motion, READ);
@@ -310,6 +385,7 @@ void DeferredRenderer::writeDescriptors() {
     auto rlPrev = storage(*reservoirLight[1 - parity]), rdPrev = storage(*reservoirData[1 - parity]),
          rlCur = storage(*reservoirLight[parity]), rdCur = storage(*reservoirData[parity]),
          rlTemp = storage(*reservoirLightTemp), rdTemp = storage(*reservoirDataTemp);
+    auto rrCol = storage(*dlssColor), rrNorm = storage(*rrNormalRoughness), rrMv = storage(*rrMotion);
     LveDescriptorWriter(*rtTrace.setLayout, *pool)
         .writeImage(0, &a)
         .writeImage(1, &l)
@@ -332,6 +408,9 @@ void DeferredRenderer::writeDescriptors() {
         .writeImage(18, &rdCur)
         .writeImage(19, &rlTemp)
         .writeImage(20, &rdTemp)
+        .writeImage(21, &rrCol)
+        .writeImage(22, &rrNorm)
+        .writeImage(23, &rrMv)
         .overwrite(rtSets[parity]);
   }
   {
@@ -346,9 +425,9 @@ void DeferredRenderer::writeDescriptors() {
   }
 }
 
-void DeferredRenderer::setViewport(VkCommandBuffer cmd) {
-  VkViewport viewport{0.f, 0.f, static_cast<float>(size.width), static_cast<float>(size.height), 0.f, 1.f};
-  VkRect2D scissor{{0, 0}, size};
+void DeferredRenderer::setViewport(VkCommandBuffer cmd, VkExtent2D extent) {
+  VkViewport viewport{0.f, 0.f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.f, 1.f};
+  VkRect2D scissor{{0, 0}, extent};
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
 }
@@ -374,7 +453,10 @@ void DeferredRenderer::beginGBuffer(VkCommandBuffer cmd) {
     colors[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     colors[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     colors[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    colors[i].clearValue.color = {{0.f, 0.f, 0.f, 0.f}};
+    // Clear sky albedo to NVIDIA's recommended (0.5, 0.5, 0.5) for DLSS Ray Reconstruction;
+    // raster/RT resolve shaders never read albedo on sky pixels (depth >= 1).
+    colors[i].clearValue.color = i == 0 ? VkClearColorValue{{0.5f, 0.5f, 0.5f, 0.f}}
+                                        : VkClearColorValue{{0.f, 0.f, 0.f, 0.f}};
   }
   VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
   depthAttachment.imageView = depth->view();
@@ -384,13 +466,13 @@ void DeferredRenderer::beginGBuffer(VkCommandBuffer cmd) {
   depthAttachment.clearValue.depthStencil = {1.f, 0};
 
   VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
-  info.renderArea = {{0, 0}, size};
+  info.renderArea = {{0, 0}, renderSize};
   info.layerCount = 1;
   info.colorAttachmentCount = static_cast<uint32_t>(colors.size());
   info.pColorAttachments = colors.data();
   info.pDepthAttachment = &depthAttachment;
   vkCmdBeginRendering(cmd, &info);
-  setViewport(cmd);
+  setViewport(cmd, renderSize);
 }
 
 void DeferredRenderer::endGBuffer(VkCommandBuffer cmd) {
@@ -401,24 +483,27 @@ void DeferredRenderer::endGBuffer(VkCommandBuffer cmd) {
 }
 
 void DeferredRenderer::lighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, VkDescriptorSet materialSet) {
-  hdr->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+  (dlssTargetsBound ? dlssColor : hdr)->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
   lightingPass.pipeline->bind(cmd);
   VkDescriptorSet sets[] = {globalSet, lightingSet, materialSet};
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lightingPass.layout, 0, 3, sets, 0, nullptr);
-  vkCmdDispatch(cmd, groups(size.width, 8), groups(size.height, 8), 1);
+  vkCmdDispatch(cmd, groups(renderSize.width, 8), groups(renderSize.height, 8), 1);
   fullBarrier(cmd);
 }
 
-
-
 void DeferredRenderer::rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, VkDescriptorSet materialSet,
                                          VkDescriptorSet rtSceneSet, const RtSettings &rt) {
-  hdr->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+  (dlssTargetsBound ? dlssColor : hdr)->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
   if (!rtHistoryValid) { // fresh targets: history images enter GENERAL once and are then kept
     for (LveImage *image : {rawLight.get(), filterA.get(), filterB.get(), history[0].get(), history[1].get(),
                             geometry[0].get(), geometry[1].get(), moments[0].get(), moments[1].get(),
                             reservoirLight[0].get(), reservoirLight[1].get(), reservoirData[0].get(),
-                            reservoirData[1].get(), reservoirLightTemp.get(), reservoirDataTemp.get()})
+                            reservoirData[1].get(), reservoirLightTemp.get(), reservoirDataTemp.get(),
+                            dlssColor.get(), rrNormalRoughness.get(), rrMotion.get()})
+      image->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+  } else if (dlssTargetsBound) {
+    // Previous DLSS frame left these in SHADER_READ_ONLY_OPTIMAL.
+    for (LveImage *image : {rrNormalRoughness.get(), rrMotion.get()})
       image->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
   }
   rtParity = 1 - rtParity;
@@ -432,12 +517,18 @@ void DeferredRenderer::rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet gl
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.layout, 0, 4, sets, 0, nullptr);
     vkCmdPushConstants(cmd, pass.layout, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push),
                        &push);
-    vkCmdDispatch(cmd, groups(size.width, 8), groups(size.height, 8), 1);
+    vkCmdDispatch(cmd, groups(renderSize.width, 8), groups(renderSize.height, 8), 1);
     fullBarrier(cmd);
   };
   run(rtRestirTemporal); // block-light reservoirs: fresh + last frame's
   run(rtRestirSpatial);  // + neighbours'
   run(rtTrace);
+  if (rt.dlssRR) {
+    // Compose noisy HDR colour + normals/roughness + sky motion; translucent draws on top next,
+    // then runDLSS() runs DLSS Ray Reconstruction into display-res `hdr`.
+    run(rrPrep);
+    return;
+  }
   run(rtTemporal);
   constexpr int ATROUS_ITERATIONS = 4; // even: the result ends in filterB
   if (rt.denoise) {
@@ -452,7 +543,7 @@ void DeferredRenderer::rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet gl
 
 void DeferredRenderer::beginForward(VkCommandBuffer cmd) {
   VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-  color.imageView = hdr->view();
+  color.imageView = (dlssTargetsBound ? dlssColor : hdr)->view();
   color.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
   color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
   color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -463,17 +554,79 @@ void DeferredRenderer::beginForward(VkCommandBuffer cmd) {
   depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
 
   VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
-  info.renderArea = {{0, 0}, size};
+  info.renderArea = {{0, 0}, renderSize};
   info.layerCount = 1;
   info.colorAttachmentCount = 1;
   info.pColorAttachments = &color;
   info.pDepthAttachment = &depthAttachment;
   vkCmdBeginRendering(cmd, &info);
-  setViewport(cmd);
+  setViewport(cmd, renderSize);
 }
 
 void DeferredRenderer::endForward(VkCommandBuffer cmd) {
   vkCmdEndRendering(cmd);
+  fullBarrier(cmd);
+}
+
+void DeferredRenderer::runDLSS(VkCommandBuffer cmd, VkDescriptorSet globalSet, glm::vec2 jitterOffset,
+                               float frameTimeMs, bool reset) {
+  const bool useRR = dlssRRActive();
+  if (useRR) {
+    if (!rrSpecularCleared) {
+      rrSpecular->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+      const VkClearColorValue zero{{0.f, 0.f, 0.f, 0.f}};
+      const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      vkCmdClearColorImage(cmd, rrSpecular->image(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+      rrSpecular->transition(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+      rrSpecularCleared = true;
+    }
+    rrNormalRoughness->transition(cmd, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  } else {
+    // DLSS-SR: populate jitter-free surface + sky motion in RG16F (rrPrep already did this for RR).
+    rrMotion->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    dlssMotionPass.pipeline->bind(cmd);
+    VkDescriptorSet sets[] = {globalSet, dlssMotionSet};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, dlssMotionPass.layout, 0, 2, sets, 0, nullptr);
+    vkCmdDispatch(cmd, groups(renderSize.width, 8), groups(renderSize.height, 8), 1);
+    fullBarrier(cmd);
+  }
+
+  dlssColor->transition(cmd, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  rrMotion->transition(cmd, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  depth->transition(cmd, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  hdr->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+
+  DlssRR::EvalInputs inputs{};
+  inputs.color = dlssColor.get();
+  inputs.output = hdr.get();
+  inputs.diffuseAlbedo = useRR ? albedo.get() : nullptr;
+  inputs.specularAlbedo = useRR ? rrSpecular.get() : nullptr;
+  inputs.normalsRoughness = useRR ? rrNormalRoughness.get() : nullptr;
+  inputs.depth = depth.get();
+  inputs.motionVectors = rrMotion.get();
+  inputs.jitterOffset = jitterOffset;
+  // gMotion stores (uv_now - uv_prev); DLSS wants render-pixel delta (pixel_prev - pixel_now) = -motion * renderSize.
+  inputs.mvScale = {-static_cast<float>(renderSize.width), -static_cast<float>(renderSize.height)};
+  inputs.frameTimeMs = frameTimeMs;
+  inputs.reset = reset;
+
+  if (!dlss || !dlss->evaluate(cmd, inputs)) {
+    static bool loggedFailure = false;
+    if (!loggedFailure) {
+      std::cerr << "DLSS: evaluate failed, blitting render input to HDR" << std::endl;
+      loggedFailure = true;
+    }
+    dlssColor->transition(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    hdr->transition(cmd, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageBlit blit{};
+    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit.srcOffsets[1] = {static_cast<int32_t>(renderSize.width), static_cast<int32_t>(renderSize.height), 1};
+    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit.dstOffsets[1] = {static_cast<int32_t>(displaySize.width), static_cast<int32_t>(displaySize.height), 1};
+    vkCmdBlitImage(cmd, dlssColor->image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, hdr->image(),
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+    hdr->transition(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+  }
   fullBarrier(cmd);
 }
 
@@ -498,7 +651,7 @@ void DeferredRenderer::postProcess(VkCommandBuffer cmd, VkDescriptorSet globalSe
     level->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
   bloomDownPass.pipeline->bind(cmd);
   for (int i = 0; i < BLOOM_LEVELS; i++) {
-    const VkExtent2D src = i == 0 ? size : bloom[i - 1]->extent();
+    const VkExtent2D src = i == 0 ? displaySize : bloom[i - 1]->extent();
     const VkExtent2D dst = bloom[i]->extent();
     BloomPush push{{1.f / src.width, 1.f / src.height}, i == 0 ? 1 : 0, 0};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, bloomDownPass.layout, 0, 1, &bloomDownSets[i], 0,

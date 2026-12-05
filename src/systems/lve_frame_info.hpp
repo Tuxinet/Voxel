@@ -60,6 +60,18 @@ struct GlobalUbo {
   // (around sunrise the sun can be brighter while still just below the horizon).
   alignas(16) glm::vec4 lightDirection{0.f};
   alignas(16) glm::vec4 lightRadiance{0.f};
+  // Sub-pixel camera jitter (DLSS): xy = NDC offset added to projection[2].xy,
+  // zw = pixel-space jitter offset. Zero when jitter is off.
+  alignas(16) glm::vec4 jitter{0.f};
+  // DLSS parameters: x = texture mip LOD bias (log2(renderWidth / displayWidth), <= 0).
+  alignas(16) glm::vec4 dlssParams{0.f};
+  // Volumetric clouds (sky.glsl): x enabled (0/1), y coverage (0..1), z wind speed, w shadow strength
+  alignas(16) glm::vec4 cloudParams{0.f};
+  // Morning valley & river mist (sky.glsl / lighting.glsl):
+  // x active density (0 = off), y wind speed, z max mist height above valley floor (blocks), w unused
+  alignas(16) glm::vec4 mistParams{0.f};
+  // ValleyMistMap world bounds: xy world XZ origin of texel (0,0), z 1/worldSpan, w valid (0/1)
+  alignas(16) glm::vec4 mistMapBounds{0.f};
   // Keep in sync with the GlobalUbo block in every shader (std140: append scalars/vec4s at the end).
 };
 

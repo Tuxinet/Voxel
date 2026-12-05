@@ -29,17 +29,18 @@ layout(set = 1, binding = 0) uniform sampler2DArray blockTextures;
 layout(constant_id = 0) const bool ALPHA_TEST = false;
 
 void main() {
-  vec4 base = texture(blockTextures, vec3(fragUv, fragLayer)) * fragColor;
+  vec4 base = texture(blockTextures, vec3(fragUv, fragLayer), ubo.dlssParams.x) * fragColor;
   if (ALPHA_TEST) {
     // Mip averaging shrinks alpha, so cutouts would thin out with distance; boost alpha per
     // mip level to keep coverage (Ben Golus' trick).
-    float lod = textureQueryLod(blockTextures, fragUv).x;
+    float lod = textureQueryLod(blockTextures, fragUv).x + ubo.dlssParams.x;
     if (base.a * (1.0 + max(lod, 0.0) * 0.25) < 0.5)
       discard;
   }
   outAlbedo = vec4(min(base.rgb, vec3(1.0)), fragAo);
   outLight = fragLight;
   outNormal = uvec4(fragNormalIndex, fragBlock, encodeOctahedral(normalize(fragNormalWorld)));
-  vec2 now = fragClip.xy / fragClip.w, before = fragPreviousClip.xy / fragPreviousClip.w;
+  // Subtract the current frame's projection jitter so motion vectors stay jitter-free.
+  vec2 now = fragClip.xy / fragClip.w - ubo.jitter.xy, before = fragPreviousClip.xy / fragPreviousClip.w;
   outMotion = vec4((now - before) * 0.5, fragPreviousClip.w, 0.0);
 }

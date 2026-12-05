@@ -32,6 +32,14 @@ struct Settings {
   int renderDistanceChunks = 15;
   bool distanceFog = true;
   float fogStartFraction = 0.55f; // fog starts at this fraction of the visible distance
+  bool clouds = true;
+  float cloudCoverage = 0.50f; // 0 clear .. 1 overcast
+  float cloudSpeed = 1.0f;     // wind drift multiplier
+  bool cloudShadows = true;    // subtle drifting shadows cast onto terrain
+  bool morningFog = true;         // volumetric mist drifting through valleys and along rivers
+  bool morningFogOnly = true;     // only active around dawn/morning (uncheck for all-day valley mist)
+  float morningFogDensity = 1.0f; // density multiplier (0..2.5)
+  float morningFogSpeed = 1.0f;   // wind speed multiplier
 
   // Day/night (lve_sky.hpp). Time isn't persisted: every run starts at the default.
   float timeOfDay = 10.f; // hours, 0..24 (6 sunrise, 18 sunset)
@@ -52,6 +60,8 @@ struct Settings {
   int pathBounces = 4;
   int pathSamples = 1;
   bool rtDenoise = true;
+  int dlssMode = 0;    // 0 Off, 1 DLAA, 2 Quality, 3 Balanced, 4 Performance, 5 Ultra Performance
+  bool dlssRR = false; // NVIDIA DLSS Ray Reconstruction (replaces built-in denoiser when available)
   bool restir = true; // ReSTIR block light (else plain per-pixel light sampling)
   float sunAngle = 1.2f; // degrees: angular radius used for soft RT sun shadows
   bool shadows = true;

@@ -135,6 +135,19 @@ elseif (UNIX)
       ${FASTNOISELITE_PATH}
     )
     target_link_libraries(${PROJECT_NAME} glfw ${Vulkan_LIBRARIES})
+
+    # Optional NVIDIA DLSS SDK (gitignored in external/dlss). When present, enable DLSS Ray Reconstruction.
+    set(DLSS_SDK_DIR "${PROJECT_SOURCE_DIR}/external/dlss")
+    set(DLSS_NGX_LIB "${DLSS_SDK_DIR}/lib/Linux_x86_64/libnvsdk_ngx.a")
+    if (EXISTS "${DLSS_SDK_DIR}/include/nvsdk_ngx_vk.h" AND EXISTS "${DLSS_NGX_LIB}")
+      message(STATUS "Found NVIDIA DLSS SDK: ${DLSS_SDK_DIR}")
+      target_compile_definitions(${PROJECT_NAME} PRIVATE LVE_HAS_DLSS_RR=1)
+      target_include_directories(${PROJECT_NAME} PRIVATE "${DLSS_SDK_DIR}/include")
+      target_link_libraries(${PROJECT_NAME} "${DLSS_NGX_LIB}" ${CMAKE_DL_LIBS})
+    else()
+      message(STATUS "NVIDIA DLSS SDK not found in ${DLSS_SDK_DIR}; building without DLSS Ray Reconstruction")
+      target_compile_definitions(${PROJECT_NAME} PRIVATE LVE_HAS_DLSS_RR=0)
+    endif()
 endif()
  
  

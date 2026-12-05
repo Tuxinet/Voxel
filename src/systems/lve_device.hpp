@@ -53,6 +53,8 @@ class LveDevice {
   VmaAllocator allocator() { return allocator_; }
   // Acceleration structures + ray queries are enabled (the RT render paths can be used).
   bool rayTracingSupported() const { return rayTracingSupported_; }
+  // NVIDIA NGX initialized on this device (DLSS Ray Reconstruction may be available).
+  bool ngxInitialized() const { return ngxInitialized_; }
   // Acceleration structure entry points (loaded when ray tracing is supported).
   struct RayTracingFunctions {
     PFN_vkGetAccelerationStructureBuildSizesKHR getBuildSizes = nullptr;
@@ -132,6 +134,7 @@ class LveDevice {
   VkQueue presentQueue_;
   VmaAllocator allocator_ = VK_NULL_HANDLE;
   bool rayTracingSupported_ = false;
+  bool ngxInitialized_ = false;
   RayTracingFunctions rtFunctions_{};
   VkDeviceSize scratchAlignment_ = 256;
 

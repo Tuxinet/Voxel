@@ -29,7 +29,7 @@ layout(location = 0, index = 1) out vec4 outTransmittance;
 layout(set = 1, binding = 0) uniform sampler2DArray blockTextures;
 
 void main() {
-  vec4 texel = texture(blockTextures, vec3(fragUv, fragLayer));
+  vec4 texel = texture(blockTextures, vec3(fragUv, fragLayer), ubo.dlssParams.x);
   Material material = materials[fragBlock];
   vec4 base = texel * fragColor;
   if (material.params.w > 0.5) // stained glass: a tinted pane (tint.a) with the texture's frame on top
@@ -92,10 +92,10 @@ void main() {
         reflected = hit.albedo * hitLight + hit.albedo * materials[hit.block].emission.rgb * ubo.lightParams.y;
         reflected = through * applyFog(reflected, hit.position, cameraPos);
       } else {
-        reflected = through * skyRadiance(R, false);
+        reflected = through * skyWithClouds(fragPosWorld, R, false, 12);
       }
 #else
-      vec3 reflected = skyRadiance(R, false) * skyVisible;
+      vec3 reflected = skyWithClouds(fragPosWorld, R, false, 12) * skyVisible;
 #endif
       vec3 glint = ubo.sunRadiance.rgb * 12.0 * pow(max(dot(R, ubo.sunDirection.xyz), 0.0), 900.0) * shadow;
       alpha = mix(opacity, 1.0, fresnel);
@@ -105,7 +105,7 @@ void main() {
       // From below: the sky is only visible inside Snell's window (~48.6 deg from straight
       // up); outside it the surface reflects the dark water (total internal reflection).
       float window = smoothstep(0.62, 0.72, cosTheta);
-      vec3 refracted = skyRadiance(refract(-V, -n, 1.33), false) * skyVisible;
+      vec3 refracted = skyWithClouds(fragPosWorld, refract(-V, -n, 1.33), false, 12) * skyVisible;
       color = mix(ubo.fogColor.rgb, refracted * 0.8 + color * 0.2, window);
       alpha = mix(1.0, 0.55, window);
     }
@@ -121,7 +121,8 @@ void main() {
     float cosTheta = abs(dot(normalize(cameraPos - fragPosWorld), n));
     float fresnel = 0.04 + 0.96 * pow(1.0 - cosTheta, 5.0);
     vec3 R = reflect(normalize(fragPosWorld - cameraPos), n);
-    emitted = color * frame + (1.0 - frame) * fresnel * skyRadiance(R, false) * levelBrightness(shadeLight.x);
+    emitted =
+        color * frame + (1.0 - frame) * fresnel * skyWithClouds(fragPosWorld, R, false, 12) * levelBrightness(shadeLight.x);
     transmittance = fragColor.rgb * (1.0 - frame) * (1.0 - fresnel);
   }
   // Distance fog: fade the surface's own light towards the fog colour where it covers the

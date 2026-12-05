@@ -27,6 +27,11 @@ layout(set = 1, binding = 18, rgba32f) uniform image2D reservoirDataCur;
 layout(set = 1, binding = 19, rgba32f) uniform image2D reservoirLightTemp;
 layout(set = 1, binding = 20, rgba32f) uniform image2D reservoirDataTemp;
 
+// DLSS Ray Reconstruction inputs written by rr_prep.comp (only used when RR is active).
+layout(set = 1, binding = 21, rgba16f) uniform writeonly image2D rrColorOut;
+layout(set = 1, binding = 22, rgba16f) uniform writeonly image2D rrNormalRoughnessOut;
+layout(set = 1, binding = 23, rg16f) uniform writeonly image2D rrMotionOut;
+
 float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 layout(push_constant) uniform Push {

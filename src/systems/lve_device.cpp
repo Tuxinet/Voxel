@@ -3,12 +3,73 @@
 // std headers
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <set>
 #include <stdexcept>
 #include <unordered_set>
 
+#if LVE_HAS_DLSS_RR
+#include <nvsdk_ngx_vk.h>
+#endif
+
 namespace lve {
+
+#if LVE_HAS_DLSS_RR
+namespace {
+constexpr const char *NGX_PROJECT_ID = "8b5c2f4e-7a1d-4e9b-9c3a-2d6f8e1a4b7c";
+constexpr const char *NGX_ENGINE_VERSION = "0.23.0";
+
+struct NgxConfig {
+  std::wstring appDataPath;
+  std::wstring featureSearchPath;
+  const wchar_t *searchPaths[1]{};
+  NVSDK_NGX_FeatureCommonInfo commonInfo{};
+  NVSDK_NGX_FeatureDiscoveryInfo discoverySR{};
+  NVSDK_NGX_FeatureDiscoveryInfo discoveryRR{};
+};
+
+const NgxConfig &ngxConfig() {
+  static NgxConfig c{};
+  static const bool initialized = [&] {
+    std::filesystem::path dataDir = std::filesystem::temp_directory_path() / "voxel_ngx";
+    std::error_code ec;
+    std::filesystem::create_directories(dataDir, ec);
+    c.appDataPath = dataDir.wstring();
+
+    // Optional search path for SDK feature binaries (dev overlay when VOXEL_DLSS_DEV=1,
+    // else rel); NGX also searches the driver's built-in libraries.
+    const bool useDev = std::getenv("VOXEL_DLSS_DEV") != nullptr;
+    std::filesystem::path sdkBin = std::filesystem::absolute(
+        useDev ? "../external/dlss/lib/Linux_x86_64/dev" : "../external/dlss/lib/Linux_x86_64/rel", ec);
+    if (!ec && std::filesystem::is_directory(sdkBin, ec)) {
+      c.featureSearchPath = sdkBin.wstring();
+      c.searchPaths[0] = c.featureSearchPath.c_str();
+      c.commonInfo.PathListInfo.Path = c.searchPaths;
+      c.commonInfo.PathListInfo.Length = 1;
+    }
+
+    auto fillDiscovery = [&](NVSDK_NGX_FeatureDiscoveryInfo &d, NVSDK_NGX_Feature feature) {
+      d.SDKVersion = NVSDK_NGX_Version_API;
+      d.FeatureID = feature;
+      d.Identifier.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id;
+      d.Identifier.v.ProjectDesc.ProjectId = NGX_PROJECT_ID;
+      d.Identifier.v.ProjectDesc.EngineType = NVSDK_NGX_ENGINE_TYPE_CUSTOM;
+      d.Identifier.v.ProjectDesc.EngineVersion = NGX_ENGINE_VERSION;
+      d.ApplicationDataPath = c.appDataPath.c_str();
+      d.FeatureInfo = &c.commonInfo;
+    };
+    fillDiscovery(c.discoverySR, NVSDK_NGX_Feature_SuperSampling);
+    fillDiscovery(c.discoveryRR, NVSDK_NGX_Feature_RayReconstruction);
+    return true;
+  }();
+  (void)initialized;
+  return c;
+}
+
+bool ngxDisabledByEnv() { return std::getenv("VOXEL_DISABLE_DLSS") != nullptr; }
+} // namespace
+#endif
 
 // local callback functions
 static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
@@ -65,9 +126,30 @@ LveDevice::LveDevice(LveWindow &window) : window{window} {
   allocatorInfo.device = device_;
   if (vmaCreateAllocator(&allocatorInfo, &allocator_) != VK_SUCCESS)
     throw std::runtime_error("failed to create the memory allocator");
+
+#if LVE_HAS_DLSS_RR
+  if (!ngxDisabledByEnv()) {
+    const NgxConfig &cfg = ngxConfig();
+    const NVSDK_NGX_Result res = NVSDK_NGX_VULKAN_Init_with_ProjectID(
+        NGX_PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM, NGX_ENGINE_VERSION, cfg.appDataPath.c_str(), instance,
+        physicalDevice, device_, vkGetInstanceProcAddr, vkGetDeviceProcAddr, &cfg.commonInfo, NVSDK_NGX_Version_API);
+    if (NVSDK_NGX_SUCCEED(res)) {
+      ngxInitialized_ = true;
+      std::cout << "NGX: initialized" << std::endl;
+    } else {
+      std::cout << "NGX: init failed (0x" << std::hex << static_cast<uint32_t>(res) << std::dec << ")" << std::endl;
+    }
+  }
+#endif
 }
 
 LveDevice::~LveDevice() {
+#if LVE_HAS_DLSS_RR
+  if (ngxInitialized_) {
+    NVSDK_NGX_VULKAN_Shutdown1(device_);
+    ngxInitialized_ = false;
+  }
+#endif
   vmaDestroyAllocator(allocator_);
   vkDestroyCommandPool(device_, commandPool, nullptr);
   vkDestroyDevice(device_, nullptr);
@@ -98,6 +180,37 @@ void LveDevice::createInstance() {
   createInfo.pApplicationInfo = &appInfo;
 
   auto extensions = getRequiredExtensions();
+#if LVE_HAS_DLSS_RR
+  std::vector<std::string> ngxInstanceExts;
+  if (!ngxDisabledByEnv()) {
+    uint32_t availCount = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &availCount, nullptr);
+    std::vector<VkExtensionProperties> avail(availCount);
+    vkEnumerateInstanceExtensionProperties(nullptr, &availCount, avail.data());
+    std::unordered_set<std::string> availSet;
+    for (const auto &e : avail)
+      availSet.insert(e.extensionName);
+    std::unordered_set<std::string> enabledSet(extensions.begin(), extensions.end());
+
+    const NgxConfig &cfg = ngxConfig();
+    for (const NVSDK_NGX_FeatureDiscoveryInfo *info : {&cfg.discoverySR, &cfg.discoveryRR}) {
+      uint32_t ngxCount = 0;
+      VkExtensionProperties *ngxProps = nullptr;
+      if (NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(info, &ngxCount, &ngxProps)) &&
+          ngxProps != nullptr) {
+        for (uint32_t i = 0; i < ngxCount; i++) {
+          const std::string name = ngxProps[i].extensionName;
+          if (availSet.count(name) && !enabledSet.count(name)) {
+            enabledSet.insert(name);
+            ngxInstanceExts.push_back(name);
+          }
+        }
+      }
+    }
+    for (const std::string &name : ngxInstanceExts)
+      extensions.push_back(name.c_str());
+  }
+#endif
   createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
   createInfo.ppEnabledExtensionNames = extensions.data();
 
@@ -203,6 +316,38 @@ void LveDevice::createLogicalDevice() {
     for (const char *ext : rayTracingExtensions)
       extensions.push_back(ext);
   }
+#if LVE_HAS_DLSS_RR
+  std::vector<std::string> ngxDeviceExts;
+  if (!ngxDisabledByEnv()) {
+    uint32_t availCount = 0;
+    vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &availCount, nullptr);
+    std::vector<VkExtensionProperties> avail(availCount);
+    vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &availCount, avail.data());
+    std::unordered_set<std::string> availSet;
+    for (const auto &e : avail)
+      availSet.insert(e.extensionName);
+    std::unordered_set<std::string> enabledSet(extensions.begin(), extensions.end());
+
+    const NgxConfig &cfg = ngxConfig();
+    for (const NVSDK_NGX_FeatureDiscoveryInfo *info : {&cfg.discoverySR, &cfg.discoveryRR}) {
+      uint32_t ngxCount = 0;
+      VkExtensionProperties *ngxProps = nullptr;
+      if (NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(instance, physicalDevice, info,
+                                                                                   &ngxCount, &ngxProps)) &&
+          ngxProps != nullptr) {
+        for (uint32_t i = 0; i < ngxCount; i++) {
+          const std::string name = ngxProps[i].extensionName;
+          if (availSet.count(name) && !enabledSet.count(name)) {
+            enabledSet.insert(name);
+            ngxDeviceExts.push_back(name);
+          }
+        }
+      }
+    }
+    for (const std::string &name : ngxDeviceExts)
+      extensions.push_back(name.c_str());
+  }
+#endif
 
   VkDeviceCreateInfo createInfo = {};
   createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

@@ -92,7 +92,8 @@ void ChunkRenderSystem::createMaterials() {
     materials[i].emission = glm::vec4{p.emission, p.absorption};
     materials[i].params = glm::vec4{static_cast<float>(p.side.frames), static_cast<float>(p.side.frameMs),
                                     p.shape == BlockShape::Cube ? 0.f : 1.f, p.stained ? 1.f : 0.f};
-    materials[i].light = glm::vec4{glm::vec3(p.lightEmission) / 15.f, 0.f};
+    materials[i].light =
+        glm::vec4{glm::vec3(p.lightEmission) / 15.f, p.shape == BlockShape::Cross ? 1.f : 0.f};
   }
   materialBuffer = std::make_unique<LveBuffer>(lveDevice, sizeof(GpuMaterial), static_cast<uint32_t>(materials.size()),
                                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,

@@ -29,8 +29,10 @@ void main() {
   vec3 dir = normalize(worldPos - cameraPos);
   int debugView = int(ubo.renderParams.w + 0.5);
 
-  if (depth >= 1.0) { // nothing drawn: sky (or the water fog when underwater)
-    vec3 sky = ubo.fogParams.w > 0.0 ? ubo.fogColor.rgb : skyRadiance(dir, true);
+  if (depth >= 1.0) { // nothing drawn: sky + clouds + morning valley mist (or water fog when underwater)
+    vec3 sky = ubo.fogParams.w > 0.0
+                   ? ubo.fogColor.rgb
+                   : applySkyMist(skyWithClouds(cameraPos, dir, true, vec2(pixel)), cameraPos, dir, vec2(pixel));
     imageStore(hdrOut, pixel, vec4(debugView != 0 ? vec3(0.0) : sky, 1.0));
     return;
   }
@@ -45,7 +47,7 @@ void main() {
   vec3 color = shadeDiffuse(albedoAo.rgb, n, light, albedoAo.a, shadow) +
                albedoAo.rgb * pointLightIrradiance(worldPos, n) +
                albedoAo.rgb * material.emission.rgb * ubo.lightParams.y;
-  color = applyFog(color, worldPos, cameraPos);
+  color = applyFog(color, worldPos, cameraPos, vec2(pixel));
 
   if (debugView == 1)
     color = albedoAo.rgb;

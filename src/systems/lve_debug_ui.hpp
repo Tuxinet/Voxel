@@ -27,6 +27,12 @@ namespace lve {
 struct DebugStats {
   float frameTimeMs = 0.f;
   bool rayTracingSupported = false;
+  bool dlssSRAvailable = false;
+  bool dlssRRAvailable = false;
+  bool dlssActive = false;
+  bool dlssRRActive = false;
+  VkExtent2D renderExtent{0, 0};
+  VkExtent2D displayExtent{0, 0};
   uint32_t rtInstances = 0;
   size_t rtPendingBuilds = 0;
   uint32_t rtSamples = 0; // frames accumulated (reference mode)

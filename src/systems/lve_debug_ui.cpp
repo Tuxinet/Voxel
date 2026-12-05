@@ -194,6 +194,9 @@ void LveDebugUi::buildOverlay(const DebugStats &stats) {
     ImGui::Text("Mobs  %zu", stats.mobs);
     if (stats.rtSamples > 0)
       ImGui::Text("RT    %u frames accumulated", stats.rtSamples);
+    if (stats.dlssActive)
+      ImGui::Text("DLSS  %s %ux%u -> %ux%u", stats.dlssRRActive ? "RR" : "SR", stats.renderExtent.width,
+                  stats.renderExtent.height, stats.displayExtent.width, stats.displayExtent.height);
     ImGui::Separator();
     ImGui::Text("Chunks  %zu loaded, %zu drawn (frustum culled)", stats.loadedChunks, stats.visibleChunks);
     ImGui::Text("Uploads %zu pending", stats.pendingUploads);
@@ -309,6 +312,20 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
     ImGui::SliderInt("Render distance", &settings.renderDistanceChunks, 2, 32, "%d chunks");
     ImGui::Checkbox("Distance fog", &settings.distanceFog);
     ImGui::SliderFloat("Fog start", &settings.fogStartFraction, 0.f, 0.95f, "%.2f of view distance");
+    ImGui::Checkbox("Clouds", &settings.clouds);
+    ImGui::SameLine();
+    ImGui::Checkbox("Cloud shadows", &settings.cloudShadows);
+    if (settings.clouds) {
+      ImGui::SliderFloat("Cloud coverage", &settings.cloudCoverage, 0.f, 1.f, "%.2f");
+      ImGui::SliderFloat("Cloud speed", &settings.cloudSpeed, 0.f, 5.f, "%.2fx");
+    }
+    ImGui::Checkbox("Valley mist", &settings.morningFog);
+    ImGui::SameLine();
+    ImGui::Checkbox("Morning only", &settings.morningFogOnly);
+    if (settings.morningFog) {
+      ImGui::SliderFloat("Mist density", &settings.morningFogDensity, 0.f, 2.5f, "%.2f");
+      ImGui::SliderFloat("Mist wind", &settings.morningFogSpeed, 0.f, 4.f, "%.2fx");
+    }
     const int minutes = static_cast<int>(settings.timeOfDay * 60.f) % (24 * 60);
     char timeLabel[32];
     std::snprintf(timeLabel, sizeof(timeLabel), "%02d:%02d", minutes / 60, minutes % 60);
@@ -327,6 +344,14 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
       settings.renderDistanceChunks = defaults.renderDistanceChunks;
       settings.distanceFog = defaults.distanceFog;
       settings.fogStartFraction = defaults.fogStartFraction;
+      settings.clouds = defaults.clouds;
+      settings.cloudCoverage = defaults.cloudCoverage;
+      settings.cloudSpeed = defaults.cloudSpeed;
+      settings.cloudShadows = defaults.cloudShadows;
+      settings.morningFog = defaults.morningFog;
+      settings.morningFogOnly = defaults.morningFogOnly;
+      settings.morningFogDensity = defaults.morningFogDensity;
+      settings.morningFogSpeed = defaults.morningFogSpeed;
       settings.dayLengthMinutes = defaults.dayLengthMinutes;
     }
   }
@@ -337,6 +362,21 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
     ImGui::SliderFloat("Bloom", &settings.bloomStrength, 0.f, 0.5f, "%.3f");
     ImGui::SliderFloat("Block light", &settings.blockLightIntensity, 0.f, 10.f, "%.2f");
     ImGui::SliderFloat("Emissive", &settings.emissiveIntensity, 0.f, 20.f, "%.2f");
+    const char *dlssModes[] = {"Off", "DLAA", "Quality", "Balanced", "Performance", "Ultra Performance"};
+    const bool anyDlssAvailable = stats.dlssSRAvailable || stats.dlssRRAvailable;
+    if (!anyDlssAvailable)
+      ImGui::BeginDisabled();
+    int dlssMode = anyDlssAvailable ? settings.dlssMode : 0;
+    if (ImGui::Combo("DLSS", &dlssMode, dlssModes, IM_ARRAYSIZE(dlssModes)))
+      settings.dlssMode = dlssMode;
+    if (!anyDlssAvailable) {
+      ImGui::EndDisabled();
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("NVIDIA DLSS isn't available on this GPU/driver");
+    } else if (stats.dlssActive) {
+      ImGui::TextDisabled("%s: %ux%u -> %ux%u", stats.dlssRRActive ? "DLSS-RR" : "DLSS-SR", stats.renderExtent.width,
+                          stats.renderExtent.height, stats.displayExtent.width, stats.displayExtent.height);
+    }
     const char *paths[] = {"Raster", "Ray traced (hybrid)", "Path traced"};
     if (!stats.rayTracingSupported) {
       ImGui::BeginDisabled();
@@ -354,6 +394,16 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
       if (settings.renderPath != 0) {
         ImGui::Checkbox("Denoiser", &settings.rtDenoise);
         ImGui::SameLine();
+        if (!stats.dlssRRAvailable)
+          ImGui::BeginDisabled();
+        bool dlssRR = stats.dlssRRAvailable && settings.dlssRR;
+        if (ImGui::Checkbox("DLSS Ray Reconstruction", &dlssRR))
+          settings.dlssRR = dlssRR;
+        if (!stats.dlssRRAvailable) {
+          ImGui::EndDisabled();
+          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("NVIDIA DLSS Ray Reconstruction isn't available on this GPU/driver");
+        }
         ImGui::Checkbox("ReSTIR block light", &settings.restir);
         ImGui::SliderFloat("Sun size", &settings.sunAngle, 0.f, 5.f, "%.2f deg");
         ImGui::Text("RT: %u instances, %zu BLAS builds pending, %u samples", stats.rtInstances, stats.rtPendingBuilds,

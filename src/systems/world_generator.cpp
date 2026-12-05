@@ -34,7 +34,7 @@ constexpr int WORK = CHUNK_SIZE_X + 2 * MARGIN;
 constexpr int CELL_XZ = 4;
 constexpr int CELL_Y = 8;
 constexpr int NODES_Y = CHUNK_SIZE_Y / CELL_Y + 1;
-constexpr float WORLD_CEILING = 250.f;
+constexpr float WORLD_CEILING = 248.f;
 
 float clamp01(float x) { return std::clamp(x, 0.f, 1.f); }
 float smoothstep01(float t) { return t * t * (3.f - 2.f * t); }
@@ -563,10 +563,10 @@ TerrainShape WorldGenerator::shapeAt(const Climate &c, int x, int z) const {
   float base = spline(C, {{-1.f, 40.f}, {-0.6f, 55.f}, {-0.35f, 84.f}, {-0.2f, 97.f}, {-0.1f, 102.f},
                           {0.2f, 110.f}, {0.6f, 120.f}, {1.f, 128.f}});
 
-  // Mountains inland where erosion is low; ridges reach towards the world ceiling.
+  // Mountains inland where erosion is low; ridges climb high without flat-topping at the ceiling.
   const float mountain = smoothstep(-0.1f, 0.2f, C) * smoothstep(0.15f, -0.3f, c.erosion);
   const float flat = smoothstep(0.2f, 0.6f, c.erosion);
-  base += mountain * (35.f + 115.f * c.peaks);
+  base += mountain * (30.f + 95.f * c.peaks);
   base += (1.f - mountain) * (1.f - flat) * 10.f * c.hills * smoothstep(-0.2f, 0.1f, C);
 
   // 3D noise strength: overhangs and cliffs in mountains, arches and pillars in badlands.
@@ -587,12 +587,17 @@ TerrainShape WorldGenerator::shapeAt(const Climate &c, int x, int z) const {
   amplitude *= 1.f - valley * 0.85f;
   s.riverness = channel;
 
-  s.baseHeight = std::min(base, WORLD_CEILING - 8.f);
+  // Smooth asymptotic ceiling so tall peaks taper naturally instead of getting sliced flat.
+  constexpr float SOFT_CEILING = 205.f;
+  constexpr float CEILING_ROOM = 29.f; // asymptote at 234, leaving room for 3D spires below 248
+  if (base > SOFT_CEILING)
+    base = SOFT_CEILING + CEILING_ROOM * std::tanh((base - SOFT_CEILING) / CEILING_ROOM);
+  s.baseHeight = base;
   s.amplitude = amplitude;
 
   // Floating islands in "weird" regions: flat tops, rocky bottoms hanging down.
   const float islandRegion = smoothstep(0.45f, 0.62f, c.weirdness);
-  if (islandRegion > 0.f) {
+  if (islandRegion > 0.f && false) {
     const float footprint = islandRegion * (islandNoise.GetNoise(static_cast<float>(x), static_cast<float>(z)) * 0.5f + 0.5f) - 0.55f;
     if (footprint > 0.f) {
       s.islandMask = footprint;
@@ -665,11 +670,11 @@ float WorldGenerator::density(const TerrainShape &s, int x, int height, int z) c
   const float h = static_cast<float>(height);
   if (h <= 3.f)
     return 1.f; // solid floor
-  if (h >= WORLD_CEILING)
-    return -1.f;
   // Vertically stretched 3D noise: taller cliffs and pillars than round blobs.
+  // Taper noise amplitude towards the ceiling so peaks finish cleanly instead of hitting y = 0.
+  const float ceilingFade = smoothstep(WORLD_CEILING, WORLD_CEILING - 40.f, h);
   const float n = terrain3D.GetNoise(static_cast<float>(x), h * 0.7f, static_cast<float>(z));
-  float d = s.baseHeight - h + s.amplitude * n;
+  float d = s.baseHeight - h + s.amplitude * ceilingFade * n;
   if (s.islandMask > 0.f) {
     const float island = std::min(s.islandTop - h, h - s.islandBottom) + 5.f * n;
     d = std::max(d, island);
