@@ -45,3 +45,6 @@ build/
 
 # Dear ImGui window layout (written to the working directory)
 imgui.ini
+
+# NVIDIA DLSS SDK (NVIDIA license, fetched locally: git clone --depth 1 https://github.com/NVIDIA/DLSS external/dlss)
+external/dlss/
