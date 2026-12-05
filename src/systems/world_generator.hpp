@@ -91,7 +91,8 @@ private:
   int seed;
   FastNoiseLite warpNoise, continentNoise, erosionNoise, peaksNoise, hillsNoise, temperatureNoise, humidityNoise,
       weirdnessNoise, riverNoise, terrain3D, islandNoise, islandHeightNoise, surfaceNoise, cheeseNoise,
-      spaghettiNoiseA, spaghettiNoiseB, caveEntranceNoise;
+      spaghettiNoiseA, spaghettiNoiseB, caveEntranceNoise, bigCaveNoise, ravineNoise, ravineMaskNoise,
+      ravineDepthNoise;
 
   static std::atomic<uint64_t> generateMicros;
   static std::atomic<uint64_t> generateCount;

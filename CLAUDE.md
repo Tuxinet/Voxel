@@ -430,9 +430,19 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
      raw values interpolated, abs/thresholds per block. Kept ≥ 8 blocks under dry ground and
      ≥ 12 under water, except where entrance noise lets them open to the sky. Carved blocks are
      a temporary `CAVE_AIR` marker during surface rules (no grass on cave floors), then air,
+     plus **big caverns** (4th lattice channel: low-frequency noise squashed vertically, heights
+     12–70, fading at both ends),
      or lava at height ≤ 12. Ores: one vein candidate per world-aligned 8×8×8 cell (random walk
      within radius 2, host rock only): diamond ≤ 20, gold ≤ 50, coal ≥ 30, iron ≤ 140, emerald in
      badlands red rock, ruby in high mountains.
+  5c. **Ravines** (2c in code, before surface rules): where `ravineMaskNoise` > 0.3, columns near the
+     zero line of `ravineNoise` (|n| < 0.03, a ~6-block canyon) are carved from the surface down to
+     height ~18 ± 6, narrower near the bottom, wobbly walls; never under water.
+  5d. **Mineshafts** (3c, after ores): ≤ 1 per 160² region (45%), laid out from the region seed only
+     (`mineshaftLayout`): hub room (7×7×4, dirt floor) at height 22–51 and up to 40 corridors, 3 wide ×
+     3 tall, branching at right angles up to 3 deep within 80 blocks of the hub. Log posts + plank
+     beam every 4 blocks, plank floor over gaps, occasional torches; columns within 5 blocks of the
+     surface are skipped. Applied in global region/segment order (border-consistent).
   6. Plants per column (`choosePlant`: grass tufts, flowers in single-colour patches, ferns,
      mushrooms, wheat, dead bushes, pebbles by biome/ground), then features from a
      world-aligned 5×5 cell grid, one jittered candidate per cell (`chooseFeature` /

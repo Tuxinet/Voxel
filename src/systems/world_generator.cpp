@@ -37,6 +37,7 @@ constexpr int NODES_Y = CHUNK_SIZE_Y / CELL_Y + 1;
 constexpr float WORLD_CEILING = 250.f;
 
 float clamp01(float x) { return std::clamp(x, 0.f, 1.f); }
+float smoothstep01(float t) { return t * t * (3.f - 2.f * t); }
 // Hermite step from e0 to e1 (e0 > e1 gives a falling step).
 float smoothstep(float e0, float e1, float x) {
   const float t = clamp01((x - e0) / (e1 - e0));
@@ -78,6 +79,63 @@ void configure(FastNoiseLite &noise, int seed, float frequency, int octaves, flo
 // Deterministic random in [0, 1) for a position and purpose (`salt`).
 float random01(int x, int z, int salt, int seed) {
   return static_cast<float>(hash(x, salt, z, seed) >> 8) / static_cast<float>(1u << 24);
+}
+
+// --- Mineshafts: at most one per MINE_REGION^2 region, laid out from the region's seed alone (so
+// every chunk agrees): a hub room and 3-wide, 3-tall corridors branching at right angles, all
+// within MINE_REACH of the hub.
+constexpr int MINE_REGION = 160;
+constexpr int MINE_REACH = 80;
+
+struct MineSegment {
+  int axis; // 0: along x, 2: along z, -1: the hub room (a0 = x centre, c = z centre)
+  int a0, a1; // along-axis extent (inclusive)
+  int c;      // across-axis centre line
+  int h;      // floor height (lowest air level)
+};
+
+std::vector<MineSegment> mineshaftLayout(int regionX, int regionZ, int seed) {
+  std::vector<MineSegment> segments;
+  uint32_t rng = hash(regionX, 7717, regionZ, seed);
+  auto next = [&rng]() {
+    rng = rng * 1664525u + 1013904223u;
+    return rng >> 8;
+  };
+  if (next() % 100 >= 45)
+    return segments; // no mineshaft here
+  const int cx = regionX * MINE_REGION + 40 + static_cast<int>(next() % 80);
+  const int cz = regionZ * MINE_REGION + 40 + static_cast<int>(next() % 80);
+  const int h = 22 + static_cast<int>(next() % 30);
+  segments.push_back({-1, cx, cx, cz, h});
+
+  struct Branch {
+    int x, z, dx, dz, depth;
+  };
+  std::vector<Branch> open = {{cx + 4, cz, 1, 0, 0}, {cx - 4, cz, -1, 0, 0}, {cx, cz + 4, 0, 1, 0}, {cx, cz - 4, 0, -1, 0}};
+  for (size_t i = 0; i < open.size() && segments.size() < 40; i++) {
+    const Branch b = open[i];
+    int length = 12 + static_cast<int>(next() % 8) * 4;
+    // Stay within reach of the hub.
+    while (length > 4 && (std::abs(b.x + b.dx * length - cx) > MINE_REACH || std::abs(b.z + b.dz * length - cz) > MINE_REACH))
+      length -= 4;
+    if (length <= 4)
+      continue;
+    const int ex = b.x + b.dx * length, ez = b.z + b.dz * length;
+    if (b.dx != 0)
+      segments.push_back({0, std::min(b.x, ex), std::max(b.x, ex), b.z, h});
+    else
+      segments.push_back({2, std::min(b.z, ez), std::max(b.z, ez), b.x, h});
+    if (b.depth >= 3)
+      continue;
+    // At the end: carry on, and/or turn left/right.
+    if (next() % 2)
+      open.push_back({ex + b.dx, ez + b.dz, b.dx, b.dz, b.depth + 1});
+    if (next() % 2)
+      open.push_back({ex - b.dz * 2, ez + b.dx * 2, -b.dz, b.dx, b.depth + 1});
+    if (next() % 2)
+      open.push_back({ex + b.dz * 2, ez - b.dx * 2, b.dz, -b.dx, b.depth + 1});
+  }
+  return segments;
 }
 
 bool isLeaves(BlockState s) { return s == BlockState::LEAVES || s == BlockState::AUTUMN_LEAVES; }
@@ -472,6 +530,10 @@ WorldGenerator::WorldGenerator(int seed) : seed{seed} {
   configure(spaghettiNoiseA, seed + 15, 0.022f, 1);
   configure(spaghettiNoiseB, seed + 16, 0.022f, 1);
   configure(caveEntranceNoise, seed + 17, 0.012f, 1);
+  configure(bigCaveNoise, seed + 18, 0.0075f, 2);
+  configure(ravineNoise, seed + 19, 0.0035f, 1);
+  configure(ravineMaskNoise, seed + 20, 0.0022f, 1);
+  configure(ravineDepthNoise, seed + 21, 0.02f, 1);
 }
 
 Climate WorldGenerator::climateAt(int x, int z) const {
@@ -682,7 +744,7 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
   {
     const int cnx0 = floorDiv(x0, CAVE_CELL) * CAVE_CELL, cnz0 = floorDiv(z0, CAVE_CELL) * CAVE_CELL;
     const int cnx = floorDiv(x0 + WORK - 1 - cnx0, CAVE_CELL) + 2, cnz = floorDiv(z0 + WORK - 1 - cnz0, CAVE_CELL) + 2;
-    std::vector<glm::vec3> caveNodes(static_cast<size_t>(cnx) * cnz * CAVE_NODES_Y);
+    std::vector<glm::vec4> caveNodes(static_cast<size_t>(cnx) * cnz * CAVE_NODES_Y);
     for (int ix = 0; ix < cnx; ix++)
       for (int iz = 0; iz < cnz; iz++)
         for (int k = 0; k < CAVE_NODES_Y; k++) {
@@ -690,10 +752,10 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
           const float fy = static_cast<float>(k * CAVE_CELL);
           caveNodes[(static_cast<size_t>(ix) * cnz + iz) * CAVE_NODES_Y + k] = {
               cheeseNoise.GetNoise(fx, fy * 1.6f, fz), spaghettiNoiseA.GetNoise(fx, fy * 1.3f, fz),
-              spaghettiNoiseB.GetNoise(fx, fy * 1.3f, fz)};
+              spaghettiNoiseB.GetNoise(fx, fy * 1.3f, fz), bigCaveNoise.GetNoise(fx, fy * 2.4f, fz)};
         }
 
-    std::array<glm::vec3, CAVE_NODES_Y> col{};
+    std::array<glm::vec4, CAVE_NODES_Y> col{};
     for (int lx = 0; lx < WORK; lx++) {
       for (int lz = 0; lz < WORK; lz++) {
         const int x = x0 + lx, z = z0 + lz;
@@ -720,14 +782,48 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
             continue;
           const int k = height / CAVE_CELL;
           const float t = static_cast<float>(height - k * CAVE_CELL) / CAVE_CELL;
-          const glm::vec3 v = k + 1 < CAVE_NODES_Y ? glm::mix(col[k], col[k + 1], t) : col[k];
+          const glm::vec4 v = k + 1 < CAVE_NODES_Y ? glm::mix(col[k], col[k + 1], t) : col[k];
           // Caverns get rarer towards the surface; tunnels are everywhere below it.
           const float cheeseThreshold = 0.62f + 0.12f * clamp01(static_cast<float>(height - 40) / 80.f);
           const bool cheese = v.x > cheeseThreshold;
           const bool spaghetti = std::max(std::abs(v.y), std::abs(v.z)) < 0.07f;
-          if (cheese || spaghetti)
+          // Big caverns: wide, flattened (vertically squashed noise), between heights 12 and 70,
+          // fading out towards both ends.
+          const float bigFade = std::min(clamp01(static_cast<float>(height - 12) / 10.f),
+                                         clamp01(static_cast<float>(70 - height) / 18.f));
+          const bool big = v.w > 0.62f - 0.22f * bigFade && bigFade > 0.f;
+          if (cheese || spaghetti || big)
             blocks[y] = CAVE_AIR;
         }
+      }
+    }
+  }
+
+  // --- 2c. Ravines: narrow canyons along the zero line of a 2D noise (where a mask allows them),
+  // cut from the surface down to height ~15-25, V-shaped near the bottom, slightly wobbly walls.
+  for (int lx = 0; lx < WORK; lx++) {
+    for (int lz = 0; lz < WORK; lz++) {
+      const int x = x0 + lx, z = z0 + lz;
+      const float fx = static_cast<float>(x), fz = static_cast<float>(z);
+      const float mask = ravineMaskNoise.GetNoise(fx, fz);
+      if (mask < 0.3f)
+        continue;
+      const int top = topHeight[lx * WORK + lz];
+      if (top <= SEA_LEVEL + 2)
+        continue; // not under water (it would leave walls of water)
+      const float n = std::abs(ravineNoise.GetNoise(fx, fz));
+      const float width = 0.03f * clamp01((mask - 0.3f) / 0.15f); // fades in at the mask edge
+      if (n >= width)
+        continue;
+      const int bottom = 18 + static_cast<int>(ravineDepthNoise.GetNoise(fx, fz) * 6.f);
+      BlockState *blocks = column(lx, lz);
+      for (int height = bottom; height <= top; height++) {
+        const float t = static_cast<float>(height - bottom) / static_cast<float>(std::max(top - bottom, 1));
+        const float wobble = 0.004f * ravineDepthNoise.GetNoise(fx * 3.f, static_cast<float>(height) * 3.f, fz * 3.f);
+        const float halfWidth = width * (0.3f + 0.7f * smoothstep01(clamp01(t / 0.25f))) + wobble;
+        BlockState &b = blocks[CHUNK_SIZE_Y - height];
+        if (n < halfWidth && b != BlockState::WATER && b != BlockState::AIR)
+          b = CAVE_AIR;
       }
     }
   }
@@ -850,6 +946,60 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
             pz = std::clamp(pz + static_cast<int>((h >> 24) % 3) - 1, lz - 2, lz + 2);
           }
         }
+  }
+
+  // --- 3c. Mineshafts (see mineshaftLayout). Corridors replace whatever is there (except
+  // fluids), keep >= 5 blocks of ground above them, bridge gaps with planks, and have log/plank
+  // supports every 4 blocks with the odd torch. Applied in global region/segment order.
+  {
+    const int rx0 = floorDiv(x0 - MINE_REACH - 130, MINE_REGION), rx1 = floorDiv(x0 + WORK + MINE_REACH, MINE_REGION);
+    const int rz0 = floorDiv(z0 - MINE_REACH - 130, MINE_REGION), rz1 = floorDiv(z0 + WORK + MINE_REACH, MINE_REGION);
+    for (int rx = rx0; rx <= rx1; rx++) {
+      for (int rz = rz0; rz <= rz1; rz++) {
+        for (const MineSegment &s : mineshaftLayout(rx, rz, seed)) {
+          // World box of the segment (x, z inclusive) and its height range.
+          int bx0, bx1, bz0, bz1, hTop;
+          if (s.axis == -1) {
+            bx0 = s.a0 - 3, bx1 = s.a0 + 3, bz0 = s.c - 3, bz1 = s.c + 3, hTop = s.h + 3;
+          } else if (s.axis == 0) {
+            bx0 = s.a0, bx1 = s.a1, bz0 = s.c - 1, bz1 = s.c + 1, hTop = s.h + 2;
+          } else {
+            bx0 = s.c - 1, bx1 = s.c + 1, bz0 = s.a0, bz1 = s.a1, hTop = s.h + 2;
+          }
+          for (int x = std::max(bx0, x0); x <= std::min(bx1, x0 + WORK - 1); x++) {
+            for (int z = std::max(bz0, z0); z <= std::min(bz1, z0 + WORK - 1); z++) {
+              const int lx = x - x0, lz = z - z0;
+              if (hTop + 5 > topHeight[lx * WORK + lz])
+                continue; // too close to the surface
+              BlockState *blocks = column(lx, lz);
+              const int along = s.axis == 0 ? x : z;
+              const int across = s.axis == 0 ? z - s.c : x - s.c;
+              const bool support = s.axis != -1 && ((along % 4) + 4) % 4 == 0;
+              for (int height = s.h - 1; height <= hTop; height++) {
+                BlockState &b = blocks[CHUNK_SIZE_Y - height];
+                if (isFluid(b) || b == BlockState::LAVA)
+                  continue;
+                if (height == s.h - 1) { // floor: bridge gaps (dirt in the hub)
+                  if (s.axis == -1)
+                    b = BlockState::DIRT;
+                  else if (!blockProperties(b).solid)
+                    b = BlockState::PLANKS;
+                } else if (support && height == hTop) {
+                  b = BlockState::PLANKS; // beam
+                } else if (support && across != 0) {
+                  b = BlockState::LOG; // posts
+                } else if (s.axis != -1 && height == s.h && across == -1 && ((along % 4) + 4) % 4 == 2 &&
+                           hash(x, height, z, seed) % 6 == 0) {
+                  b = BlockState::TORCH;
+                } else {
+                  b = BlockState::AIR;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   // --- 4. Plants (per column) and features (trees etc., possibly crossing chunk borders).
