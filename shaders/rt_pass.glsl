@@ -12,6 +12,7 @@ layout(set = 1, binding = 8, rgba32f) uniform image2D geometryPrev;  // x view d
 layout(set = 1, binding = 9, rgba32f) uniform image2D geometryCur;
 layout(set = 1, binding = 10, rgba16f) uniform image2D filterA;
 layout(set = 1, binding = 11, rgba16f) uniform image2D filterB;
+layout(set = 1, binding = 12) uniform sampler2D gMotion; // xy: uv now - last frame, z: last frame's view depth
 
 layout(push_constant) uniform Push {
   int mode;       // trace: 0 hybrid, 1 path traced

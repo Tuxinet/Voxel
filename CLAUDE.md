@@ -103,7 +103,9 @@ models/                      .obj files from the tutorial (loaded but unused)
    on any thread), and its `unloaded` flag turns queued jobs into no-ops.
 3. Rendering (`DeferredRenderer`, `deferred_renderer.*`; all targets single-buffered, passes
    separated by conservative full barriers, recreated on resize):
-   G-buffer (dynamic rendering: albedo+AO, voxel light, normal index+block id, D32 depth) ←
+   G-buffer (dynamic rendering: albedo+AO, voxel light, normal index+block id, motion (uv now −
+  last frame, last frame's view depth; from `previousViewProjection` × the push constant's
+  `previousModelMatrix`, so mobs' limbs move correctly), D32 depth) ←
    `ChunkRenderSystem::renderChunks` (Solid, then Cutout) → `lighting.comp` shades it into an
    RGBA16F HDR target (sky where depth = 1, distance fog) → forward pass into HDR with the
    G-buffer depth read-only: `renderTranslucent` → `postProcess`: auto exposure
@@ -227,11 +229,12 @@ mob count. Hitbox 0.6 × 1.8, own copy of the player's axis-separated collision.
   (`gbufferNormal`). Raster light: open sky above the head + emitters within 15 blocks.
 - RT: one rest-pose mesh per mob kind, BLAS cached by `RtScene::meshBlas`, one TLAS instance per
   mob with its transform, instance mask 0x02 (terrain 0x01) and layer bits 3 (`SurfaceHit::entity`).
+  `MobSystem::draws` (once per frame) remembers each mob's part transforms by id for next frame's
+  motion vectors.
   Shadow rays to carried lights from a point *on a mob* (G-buffer normal index 7, or a mob hit)
   use `MASK_TERRAIN`, so a mob doesn't shadow its own lighter (the beard sits in front of the
   face); from everything else they include mobs, so bodies cast lighter shadows on the world.
-  Sun/emitter rays always include mobs (hit normals use the instance's object-to-world). Mob pixels keep a
-  2-frame history in `rt_temporal.comp` (reprojection only follows the camera).
+  Sun/emitter rays always include mobs (hit normals use the instance's object-to-world). 
 - `VOXEL_MOB_TEST=1` (+ `VOXEL_TEST_STRUCTURES=1`) places three on the pavilion floor, standing still
   for 30 s (pose `41,138.6,41,-0.2,0.8`). Approach test: `VOXEL_CAMERA="44,138.6,28,-0.1,0"
   VOXEL_AUTOFLY="0,1.2"` walks the camera up to them, lighters come out ~8 s in.
@@ -356,8 +359,8 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   that would count it twice), Russian roulette after 2 bounces, luminance clamp against fireflies.
   No voxel light at all. **Reference**: same, never forgets history while
   the view, sun, settings and BLASes stay unchanged (`accumulatedFrames` in the UI).
-- RT denoising (`DeferredRenderer::rayTracedLighting`): `rt_temporal.comp` reprojects through
-  `previousViewProjection` (the world is static), rejects on view depth / normal mismatch, blends
+- RT denoising (`DeferredRenderer::rayTracedLighting`): `rt_temporal.comp` reprojects through the
+  G-buffer motion vectors (camera + mobs), rejects on view depth / normal mismatch, blends
   with `max(1/n, alphaMin)` (0.03 hybrid, 0.02 path traced, 0 reference) → `rt_atrous.comp`
   4 iterations (5×5 B3, steps 1–8, depth/normal/luminance stops, weaker as samples accumulate;
   off in reference) → `rt_resolve.comp`: albedo × light + emission, fog, sky, debug views.

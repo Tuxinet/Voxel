@@ -10,6 +10,7 @@
 // std
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -22,6 +23,7 @@ namespace lve {
 struct EntityDraw {
   std::shared_ptr<ChunkMesh> mesh;
   glm::mat4 model{1.f};
+  glm::mat4 previousModel{1.f}; // last frame's (motion vectors)
   glm::vec4 light{1.f, 0.f, 0.f, 0.f};
   glm::vec4 tint{1.f};
 };
@@ -57,7 +59,8 @@ public:
   // Removes all mobs (world reset).
   void clear() { mobs.clear(); }
 
-  std::vector<EntityDraw> draws(LveWorld &world) const;
+  // Call once per frame: also remembers the part transforms for next frame's motion vectors.
+  std::vector<EntityDraw> draws(LveWorld &world);
   std::vector<EntityInstance> instances() const;
   // Point lights carried by mobs (lighter flames): xyz position, w unused; colour * intensity.
   struct Light {
@@ -87,6 +90,7 @@ private:
     bool onGround = false;
     bool blocked = false;
     uint32_t rng = 1;
+    uint32_t id = 0;
   };
 
   void trySpawn(LveWorld &world, glm::vec3 playerFeet, float daylight);
@@ -113,6 +117,10 @@ private:
   glm::vec3 leftLegPivot{0.f}, rightLegPivot{0.f}, leftArmPivot{0.f}, rightArmPivot{0.f}, headPivot{0.f};
 
   std::vector<Mob> mobs;
+  uint32_t nextId = 1;
+  // Last frame's part transforms per mob id (motion vectors), slots as in draws().
+  static constexpr int PART_SLOTS = 9;
+  std::map<uint32_t, std::array<glm::mat4, PART_SLOTS>> previousParts;
   float clock = 0.f;     // seconds (flame flicker)
   float daylight = 1.f;  // last update's
   float spawnTimer = 0.f;

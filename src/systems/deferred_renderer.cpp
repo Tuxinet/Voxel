@@ -58,6 +58,7 @@ DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout glob
       builder.addBinding(b, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT);
     for (uint32_t b = 4; b < 12; b++)
       builder.addBinding(b, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT);
+    builder.addBinding(12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT); // motion
     rtTrace.setLayout = builder.build();
     const VkDescriptorSetLayout passLayout = rtTrace.setLayout->getDescriptorSetLayout();
     for (auto [pass, shader] : {std::pair{&rtTrace, "shaders/rt_trace.comp.spv"},
@@ -200,6 +201,7 @@ void DeferredRenderer::createTargets() {
   albedo = colorTarget(ALBEDO_FORMAT, 0);
   light = colorTarget(LIGHT_FORMAT, 0);
   normal = colorTarget(NORMAL_FORMAT, 0);
+  motion = colorTarget(MOTION_FORMAT, 0);
   hdr = colorTarget(HDR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT);
 
   LveImage::Desc depthDesc;
@@ -283,6 +285,7 @@ void DeferredRenderer::writeDescriptors() {
     auto out = storage(*hdr), raw = storage(*rawLight), prev = storage(*history[1 - parity]),
          cur = storage(*history[parity]), gPrev = storage(*geometry[1 - parity]), gCur = storage(*geometry[parity]),
          fa = storage(*filterA), fb = storage(*filterB);
+    auto mv = sampled(nearestSampler, *motion, READ);
     LveDescriptorWriter(*rtTrace.setLayout, *pool)
         .writeImage(0, &a)
         .writeImage(1, &l)
@@ -296,6 +299,7 @@ void DeferredRenderer::writeDescriptors() {
         .writeImage(9, &gCur)
         .writeImage(10, &fa)
         .writeImage(11, &fb)
+        .writeImage(12, &mv)
         .overwrite(rtSets[parity]);
   }
   {
@@ -326,13 +330,13 @@ void DeferredRenderer::skyIrradiance(VkCommandBuffer cmd, VkDescriptorSet global
 }
 
 void DeferredRenderer::beginGBuffer(VkCommandBuffer cmd) {
-  for (LveImage *target : {albedo.get(), light.get(), normal.get()})
+  for (LveImage *target : {albedo.get(), light.get(), normal.get(), motion.get()})
     target->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
   depth->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
 
-  std::array<VkRenderingAttachmentInfo, 3> colors{};
-  const LveImage *targets[3] = {albedo.get(), light.get(), normal.get()};
-  for (int i = 0; i < 3; i++) {
+  std::array<VkRenderingAttachmentInfo, 4> colors{};
+  const LveImage *targets[4] = {albedo.get(), light.get(), normal.get(), motion.get()};
+  for (int i = 0; i < 4; i++) {
     colors[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     colors[i].imageView = targets[i]->view();
     colors[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -359,7 +363,7 @@ void DeferredRenderer::beginGBuffer(VkCommandBuffer cmd) {
 
 void DeferredRenderer::endGBuffer(VkCommandBuffer cmd) {
   vkCmdEndRendering(cmd);
-  for (LveImage *target : {albedo.get(), light.get(), normal.get()})
+  for (LveImage *target : {albedo.get(), light.get(), normal.get(), motion.get()})
     target->transition(cmd, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   depth->transition(cmd, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
 }

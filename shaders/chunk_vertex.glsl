@@ -20,9 +20,13 @@ layout(location = 7) out float fragAo;
 layout(location = 8) flat out uint fragBlock;
 layout(location = 9) flat out uint fragNormalIndex;
 
+layout(location = 10) out vec4 fragClip;         // this frame's clip position
+layout(location = 11) out vec4 fragPreviousClip; // last frame's (motion vectors)
+
 layout(push_constant) uniform Push {
   mat4 modelMatrix;
   mat4 normalMatrix;
+  mat4 previousModelMatrix;
 }
 push;
 
@@ -31,6 +35,8 @@ void main() {
   // gbufferNormal); light and a colour multiplier come from the spare normalMatrix columns.
   vec4 positionWorld = push.modelMatrix * vec4(positionTile.xyz, 1.0);
   gl_Position = ubo.projection * ubo.view * positionWorld;
+  fragClip = gl_Position;
+  fragPreviousClip = ubo.previousViewProjection * (push.previousModelMatrix * vec4(positionTile.xyz, 1.0));
 
   uint block = packed.y;
   Material material = materials[block];

@@ -449,6 +449,7 @@ void MobSystem::trySpawn(LveWorld &world, glm::vec3 playerFeet, float daylight) 
   mob.feet = {static_cast<float>(best.x), best.y + 0.5f - SKIN, static_cast<float>(best.z)};
   mob.rng = static_cast<uint32_t>(best.x * 73856093) ^ static_cast<uint32_t>(best.z * 19349663) ^ spawnRng;
   mob.yaw = mob.targetYaw = random01(mob.rng) * 6.2831853f;
+  mob.id = nextId++;
   mobs.push_back(mob);
 }
 
@@ -457,6 +458,7 @@ void MobSystem::spawnAt(glm::vec3 feet, float yaw) {
   mob.feet = feet;
   mob.yaw = mob.targetYaw = yaw;
   mob.rng = spawnRng++ * 2654435761u + 1u;
+  mob.id = nextId++;
   mob.stateTimer = 30.f; // stand still (dev aid: waits for the player to come close)
   mobs.push_back(mob);
 }
@@ -533,8 +535,9 @@ void MobSystem::hit(size_t index, glm::vec3 from) {
     mob.deathTimer = 0.f;
 }
 
-std::vector<EntityDraw> MobSystem::draws(LveWorld &world) const {
+std::vector<EntityDraw> MobSystem::draws(LveWorld &world) {
   std::vector<EntityDraw> out;
+  std::map<uint32_t, std::array<glm::mat4, PART_SLOTS>> current;
   for (const Mob &mob : mobs) {
     // Voxel light at the head for the raster path: sky if nothing opaque is above, block light
     // from emitters within 15 blocks (falling off by distance like the voxel light).
@@ -549,21 +552,36 @@ std::vector<EntityDraw> MobSystem::draws(LveWorld &world) const {
       return root * glm::translate(glm::mat4{1.f}, pivot) * glm::rotate(glm::mat4{1.f}, angle, {1.f, 0.f, 0.f});
     };
     const ArmPose arm = rightArmPose(mob, swing);
-    out.push_back({body, root, light, tint});
-    out.push_back({head,
-                   root * glm::translate(glm::mat4{1.f}, headPivot) *
-                       glm::rotate(glm::mat4{1.f}, mob.headYaw, {0.f, 1.f, 0.f}),
-                   light, tint});
-    out.push_back({leftLeg, limb(leftLegPivot, swing), light, tint});
-    out.push_back({rightLeg, limb(rightLegPivot, -swing), light, tint});
-    out.push_back({leftArm, limb(leftArmPivot, -swing), light, tint});
-    out.push_back({rightUpperArm, arm.upper, light, tint});
-    out.push_back({rightForearm, arm.fore, light, tint});
+    // Part slots (also used for last frame's transforms).
+    const std::array<glm::mat4, PART_SLOTS> parts{
+        root,
+        root * glm::translate(glm::mat4{1.f}, headPivot) * glm::rotate(glm::mat4{1.f}, mob.headYaw, {0.f, 1.f, 0.f}),
+        limb(leftLegPivot, swing),
+        limb(rightLegPivot, -swing),
+        limb(leftArmPivot, -swing),
+        arm.upper,
+        arm.fore,
+        arm.lighter,
+        arm.lighter};
+    const auto previous = previousParts.find(mob.id);
+    auto draw = [&](const std::shared_ptr<ChunkMesh> &mesh, int slot, glm::vec4 partTint) {
+      const glm::mat4 before = previous != previousParts.end() ? previous->second[slot] : parts[slot];
+      out.push_back({mesh, parts[slot], before, light, partTint});
+    };
+    draw(body, 0, tint);
+    draw(head, 1, tint);
+    draw(leftLeg, 2, tint);
+    draw(rightLeg, 3, tint);
+    draw(leftArm, 4, tint);
+    draw(rightUpperArm, 5, tint);
+    draw(rightForearm, 6, tint);
     if (lighterRaise(mob) > 0.f) {
-      out.push_back({lighter, arm.lighter, light, tint});
-      out.push_back({flame, arm.lighter, light, glm::vec4{1.f}});
+      draw(lighter, 7, tint);
+      draw(flame, 8, glm::vec4{1.f});
     }
+    current[mob.id] = parts;
   }
+  previousParts = std::move(current);
   return out;
 }
 

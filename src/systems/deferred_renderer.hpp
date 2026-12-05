@@ -24,6 +24,7 @@ public:
   static constexpr VkFormat ALBEDO_FORMAT = VK_FORMAT_R8G8B8A8_UNORM; // rgb albedo, a = AO
   static constexpr VkFormat LIGHT_FORMAT = VK_FORMAT_R8G8B8A8_UNORM;  // sky, block r, g, b
   static constexpr VkFormat NORMAL_FORMAT = VK_FORMAT_R8G8B8A8_UINT;  // normal index, block id
+  static constexpr VkFormat MOTION_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT; // uv motion, previous view depth
   static constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
   static constexpr VkFormat HDR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
   static constexpr int BLOOM_LEVELS = 6;
@@ -37,7 +38,7 @@ public:
   DeferredRenderer(const DeferredRenderer &) = delete;
   DeferredRenderer &operator=(const DeferredRenderer &) = delete;
 
-  static std::vector<VkFormat> gBufferFormats() { return {ALBEDO_FORMAT, LIGHT_FORMAT, NORMAL_FORMAT}; }
+  static std::vector<VkFormat> gBufferFormats() { return {ALBEDO_FORMAT, LIGHT_FORMAT, NORMAL_FORMAT, MOTION_FORMAT}; }
 
   // (Re)creates the targets if the size changed. Call before recording a frame.
   void resize(VkExtent2D extent);
@@ -90,7 +91,7 @@ private:
   VkSampler linearSampler = VK_NULL_HANDLE;
   std::unique_ptr<LveDescriptorPool> pool;
 
-  std::unique_ptr<LveImage> albedo, light, normal, depth, hdr;
+  std::unique_ptr<LveImage> albedo, light, normal, motion, depth, hdr;
   std::vector<std::unique_ptr<LveImage>> bloom; // half size, then halving
   std::unique_ptr<LveBuffer> exposureBuffer;     // adapted luminance, exposure
   bool exposureInitialized = false;

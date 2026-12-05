@@ -1,8 +1,8 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 
-// Temporal accumulation: blends the new noisy light with last frame's (reprojected through the
-// previous camera; the world is static), rejecting history whose depth or normal differs.
+// Temporal accumulation: blends the new noisy light with last frame's, found through the G-buffer
+// motion vectors (camera and mob movement), rejecting history whose depth or normal differs.
 layout(local_size_x = 8, local_size_y = 8) in;
 
 #include "global_ubo.glsl"
@@ -25,20 +25,19 @@ void main() {
   vec3 current = imageLoad(rawLight, pixel).rgb;
 
   vec4 history = vec4(0.0);
-  vec4 prevClip = ubo.previousViewProjection * vec4(world, 1.0);
-  if (push.reset == 0 && prevClip.w > 0.0) {
-    vec2 prevUv = prevClip.xy / prevClip.w * 0.5 + 0.5;
+  vec4 motion = texelFetch(gMotion, pixel, 0);
+  float previousDepth = motion.z;
+  if (push.reset == 0 && previousDepth > 0.0) {
+    vec2 prevUv = (vec2(pixel) + 0.5) * ubo.viewport.zw - motion.xy;
     ivec2 prevPixel = ivec2(floor(prevUv * ubo.viewport.xy));
     if (insideViewport(prevPixel)) {
       vec4 g = imageLoad(geometryPrev, prevPixel);
-      if (g.x > 0.0 && abs(g.x - prevClip.w) < 0.03 * prevClip.w + 0.05 && uint(g.y + 0.5) == normalIndex)
+      if (g.x > 0.0 && abs(g.x - previousDepth) < 0.03 * previousDepth + 0.05 && uint(g.y + 0.5) == normalIndex)
         history = imageLoad(historyPrev, prevPixel);
     }
   }
-  // Mobs move on their own (reprojection only follows the camera): keep a very short history.
-  bool moving = normalIndex == 7u;
-  float count = min(history.a + 1.0, moving ? 2.0 : 60000.0);
-  float alpha = max(1.0 / count, moving ? 0.5 : push.alphaMin);
+  float count = min(history.a + 1.0, 60000.0);
+  float alpha = max(1.0 / count, push.alphaMin);
   vec3 result = mix(history.rgb, current, alpha);
   imageStore(historyCur, pixel, vec4(result, count));
   imageStore(geometryCur, pixel, vec4(viewDepth, float(normalIndex), 0.0, 0.0));

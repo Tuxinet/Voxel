@@ -35,9 +35,12 @@ static void enableTransmittanceBlending(PipelineConfigInfo &config) {
   b.alphaBlendOp = VK_BLEND_OP_ADD;
 }
 
+// Push constants of the chunk/mob pipelines (192 bytes): model matrix, normal matrix (mobs use
+// its spare columns for light/tint) and last frame's model matrix (motion vectors).
 struct SimplePushConstantData {
   glm::mat4 modelMatrix{1.f};
   glm::mat4 normalMatrix{1.f};
+  glm::mat4 previousModelMatrix{1.f};
 };
 
 ChunkRenderSystem::ChunkRenderSystem(LveDevice &device, VkDescriptorSetLayout globalSetLayout,
@@ -221,6 +224,7 @@ void ChunkRenderSystem::renderEntities(FrameInfo &frameInfo, const std::vector<E
   for (const EntityDraw &e : entities) {
     SimplePushConstantData push{};
     push.modelMatrix = e.model;
+    push.previousModelMatrix = e.previousModel;
     push.normalMatrix[2] = e.tint;  // mob.vert: colour multiplier
     push.normalMatrix[3] = e.light; // mob.vert: voxel light
     vkCmdPushConstants(frameInfo.commandBuffer, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -297,6 +301,7 @@ void ChunkRenderSystem::drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderL
   SimplePushConstantData push{};
   push.modelMatrix = chunk.transform.mat4();
   push.normalMatrix = chunk.transform.normalMatrix();
+  push.previousModelMatrix = push.modelMatrix; // chunks don't move
   vkCmdPushConstants(frameInfo.commandBuffer, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                      0, sizeof(SimplePushConstantData), &push);
 
@@ -422,6 +427,7 @@ void ChunkRenderSystem::drawTranslucent(FrameInfo &frameInfo, LveChunk &chunk) {
   SimplePushConstantData push{};
   push.modelMatrix = chunk.transform.mat4();
   push.normalMatrix = chunk.transform.normalMatrix();
+  push.previousModelMatrix = push.modelMatrix; // chunks don't move
   vkCmdPushConstants(frameInfo.commandBuffer, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                      0, sizeof(SimplePushConstantData), &push);
 
