@@ -31,11 +31,11 @@ constexpr float LIGHTER_COOLDOWN = 12.f;
 // in the fist (tilted a little towards the face), so its flame is in front of the mouth (model
 // space; the beard's front is at z = 0.29).
 constexpr float UPPER_ARM = 0.3f;
-constexpr glm::vec3 FIST_IN_FOREARM{0.f, 0.24f, 0.f};
-// Closer than the arm's full reach (0.54), so the elbow bends visibly (~60 degrees).
-constexpr glm::vec3 FIST_TARGET{0.08f, -1.36f, 0.36f};
-constexpr float LIGHTER_TILT = -0.3f;              // radians about x: top leans towards the face
-constexpr glm::vec3 FLAME_IN_LIGHTER{0.f, -0.2f, 0.f};
+constexpr glm::vec3 FIST_IN_FOREARM{0.f, 0.225f, 0.f}; // centre of the hand box (0.15..0.30)
+// Closer than the arm's full reach (0.54), so the elbow bends visibly; at the right side of the
+// mouth, so the arm stays clear of the body.
+constexpr glm::vec3 FIST_TARGET{0.14f, -1.36f, 0.40f};
+constexpr glm::vec3 FLAME_IN_LIGHTER{0.f, -0.25f, 0.f};
 
 int blockIndex(float c) { return static_cast<int>(std::floor(c + 0.5f)); }
 bool isSolid(BlockState s) { return blockProperties(s).solid; }
@@ -171,7 +171,9 @@ MobSystem::ArmPose MobSystem::rightArmPose(const Mob &mob, float swing) const {
     const glm::vec3 dir = glm::normalize(toTarget);
     const float along = (l1 * l1 - l2 * l2 + d * d) / (2.f * d);
     const float out = std::sqrt(std::max(l1 * l1 - along * along, 0.f));
-    const glm::vec3 hint{0.6f, 1.f, -0.4f}; // elbow mostly down, a bit out and back (+x out, +y down)
+    // Elbow out to the side, a little down and forward: it ends up in front of the chest and
+    // outside the body's width (+x out, +y down, +z forward).
+    const glm::vec3 hint{1.f, 1.2f, 0.3f};
     const glm::vec3 bend = glm::normalize(hint - dir * glm::dot(dir, hint));
     const glm::vec3 elbow = rightArmPivot + dir * along + bend * out;
     const glm::vec3 target = rightArmPivot + dir * d;
@@ -182,9 +184,19 @@ MobSystem::ArmPose MobSystem::rightArmPose(const Mob &mob, float swing) const {
   const glm::mat4 root = rootTransform(mob);
   const glm::vec3 elbow = rightArmPivot + upper * glm::vec3{0.f, UPPER_ARM, 0.f};
   const glm::vec3 fist = elbow + fore * FIST_IN_FOREARM;
+  // The lighter lies in the fist's frame: across the forearm, pointing as close to straight up
+  // as the hand allows, its wide side along the fist. Its bottom stays inside the hand and only
+  // the top, cap and flame stick out.
+  const glm::vec3 along = glm::normalize(fore * glm::vec3{0.f, 1.f, 0.f});
+  glm::vec3 up = glm::vec3{0.f, -1.f, 0.f} - along * glm::dot(along, glm::vec3{0.f, -1.f, 0.f});
+  up = glm::dot(up, up) > 1e-6f ? glm::normalize(up) : glm::vec3{0.f, 0.f, 1.f};
+  glm::mat4 grip{1.f};
+  grip[0] = glm::vec4{along, 0.f};                      // lighter x: its wide side, along the forearm
+  grip[1] = glm::vec4{-up, 0.f};                        // lighter +y is down (-y up)
+  grip[2] = glm::vec4{glm::cross(along, -up), 0.f};     // thin side
+  grip[3] = glm::vec4{fist, 1.f};
   return {root * glm::translate(glm::mat4{1.f}, rightArmPivot) * glm::mat4_cast(upper),
-          root * glm::translate(glm::mat4{1.f}, elbow) * glm::mat4_cast(fore),
-          root * glm::translate(glm::mat4{1.f}, fist) * glm::rotate(glm::mat4{1.f}, LIGHTER_TILT, {1.f, 0.f, 0.f})};
+          root * glm::translate(glm::mat4{1.f}, elbow) * glm::mat4_cast(fore), root * grip};
 }
 
 MobSystem::MobSystem(LveDevice &device, LveUploadQueue &uploadQueue) {
@@ -213,12 +225,12 @@ MobSystem::MobSystem(LveDevice &device, LveUploadQueue &uploadQueue) {
   // A red Bic standing upright in the fist (lighter space: origin in the fist, -y up): its top
   // sticks out above the hand, silver cap, two-part flame.
   lighter = make([&](auto &v) {
-    appendBox(v, {-0.05f, -0.1f, -0.03f}, {0.05f, 0.07f, 0.03f}, {0.6f, 0.02f, 0.02f});
-    appendBox(v, {-0.052f, -0.13f, -0.032f}, {0.052f, -0.1f, 0.032f}, {0.45f, 0.45f, 0.48f});
+    appendBox(v, {-0.05f, -0.15f, -0.03f}, {0.05f, 0.06f, 0.03f}, {0.6f, 0.02f, 0.02f});
+    appendBox(v, {-0.052f, -0.18f, -0.032f}, {0.052f, -0.15f, 0.032f}, {0.45f, 0.45f, 0.48f});
   });
   flame = make([&](auto &v) {
-    appendBox(v, {-0.022f, -0.2f, -0.022f}, {0.022f, -0.13f, 0.022f}, {1.f, 0.45f, 0.1f}, BlockState::TORCH, tex::LAVA);
-    appendBox(v, {-0.012f, -0.25f, -0.012f}, {0.012f, -0.18f, 0.012f}, {1.f, 0.9f, 0.5f}, BlockState::TORCH, tex::LAVA);
+    appendBox(v, {-0.022f, -0.25f, -0.022f}, {0.022f, -0.18f, 0.022f}, {1.f, 0.45f, 0.1f}, BlockState::TORCH, tex::LAVA);
+    appendBox(v, {-0.012f, -0.3f, -0.012f}, {0.012f, -0.23f, 0.012f}, {1.f, 0.9f, 0.5f}, BlockState::TORCH, tex::LAVA);
   });
   restPose = make([&](auto &v) {
     headBoxes(v, headPivot);
