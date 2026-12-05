@@ -13,6 +13,11 @@ layout(set = 1, binding = 9, rgba32f) uniform image2D geometryCur;
 layout(set = 1, binding = 10, rgba16f) uniform image2D filterA;
 layout(set = 1, binding = 11, rgba16f) uniform image2D filterB;
 layout(set = 1, binding = 12) uniform sampler2D gMotion; // xy: uv now - last frame, z: last frame's view depth
+// Luminance moments (x: mean, y: mean of squares) and the variance of the accumulated light (z).
+layout(set = 1, binding = 13, rgba16f) uniform image2D momentsPrev;
+layout(set = 1, binding = 14, rgba16f) uniform image2D momentsCur;
+
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 layout(push_constant) uniform Push {
   int mode;       // trace: 0 hybrid, 1 path traced

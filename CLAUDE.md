@@ -361,9 +361,12 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   the view, sun, settings and BLASes stay unchanged (`accumulatedFrames` in the UI).
 - RT denoising (`DeferredRenderer::rayTracedLighting`): `rt_temporal.comp` reprojects through the
   G-buffer motion vectors (camera + mobs), rejects on view depth / normal mismatch, blends
-  with `max(1/n, alphaMin)` (0.03 hybrid, 0.02 path traced, 0 reference) → `rt_atrous.comp`
-  4 iterations (5×5 B3, steps 1–8, depth/normal/luminance stops, weaker as samples accumulate;
-  off in reference) → `rt_resolve.comp`: albedo × light + emission, fog, sky, debug views.
+  with `max(1/n, alphaMin)` (0.03 hybrid, 0.02 path traced, 0 reference) and accumulates
+  luminance moments (ping-pong `moments` images): variance of the accumulated light = per-sample
+  variance / effective sample count, or from the 3×3 neighbourhood while history < 4 frames →
+  `rt_atrous.comp` 4 iterations (5×5 B3, steps 1–8, depth/normal stops, SVGF-style luminance stop
+  σ = 4·√(3×3-blurred variance), variance filtered along in the filter images' alpha; off in
+  reference) → `rt_resolve.comp`: albedo × light + emission, fog, sky, debug views.
   History images live in GENERAL and ping-pong by frame parity (two descriptor sets).
 - Water in RT paths: `chunk_translucent_rt.frag` (same body, `#define RT_REFLECTIONS`) traces a
   mirror reflection ray, a sun shadow ray and 5 fixed short (24-block) sky-occlusion rays instead

@@ -1,17 +1,21 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 
-// Edge-avoiding a-trous wavelet filter (5x5 B3 kernel, step 2^iteration): blurs the accumulated
-// light across pixels with the same normal, similar depth and similar brightness. Filters less
-// as more samples accumulate.
+// Edge-avoiding a-trous wavelet filter (5x5 B3 kernel, step 2^iteration), guided by variance
+// (SVGF): blurs across pixels with the same normal and similar depth, and across brightness
+// differences only as far as the pixel's noise (standard deviation) explains them. The variance
+// is filtered along (rgb + variance in the filter images' alpha) so later iterations see less.
 layout(local_size_x = 8, local_size_y = 8) in;
 
 #include "global_ubo.glsl"
 #include "rt_pass.glsl"
 
+const float SIGMA_LUMINANCE = 4.0;
+
+// Light (rgb) and variance (a) of the source of this iteration.
 vec4 loadSource(ivec2 p) {
   if (push.iteration == 0)
-    return imageLoad(historyCur, p);
+    return vec4(imageLoad(historyCur, p).rgb, imageLoad(momentsCur, p).z);
   return (push.iteration & 1) == 1 ? imageLoad(filterA, p) : imageLoad(filterB, p);
 }
 
@@ -21,8 +25,6 @@ void storeResult(ivec2 p, vec4 value) {
   else
     imageStore(filterB, p, value);
 }
-
-float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 void main() {
   ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -34,12 +36,27 @@ void main() {
     storeResult(pixel, centre);
     return;
   }
+
+  // Variance at the centre, slightly blurred (3x3 Gaussian) so a single noisy estimate doesn't
+  // decide the edge-stopping.
+  float variance = 0.0, varianceWeight = 0.0;
+  for (int y = -1; y <= 1; y++)
+    for (int x = -1; x <= 1; x++) {
+      ivec2 q = pixel + ivec2(x, y);
+      if (!insideViewport(q))
+        continue;
+      float k = (x == 0 ? 0.5 : 0.25) * (y == 0 ? 0.5 : 0.25);
+      variance += loadSource(q).a * k;
+      varianceWeight += k;
+    }
+  variance /= max(varianceWeight, 1e-6);
+  float sigmaL = SIGMA_LUMINANCE * sqrt(max(variance, 0.0)) + 1e-4;
+
   const float KERNEL[3] = float[](3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0);
   int step = 1 << push.iteration;
   float l = luminance(centre.rgb);
-  float sigmaL = max(l, 0.02) * (0.35 + 3.0 / sqrt(max(centre.a, 1.0)));
   vec3 sum = vec3(0.0);
-  float weightSum = 0.0;
+  float weightSum = 0.0, varianceSum = 0.0;
   for (int y = -2; y <= 2; y++) {
     for (int x = -2; x <= 2; x++) {
       ivec2 q = pixel + ivec2(x, y) * step;
@@ -53,8 +70,10 @@ void main() {
       w *= exp(-abs(gq.x - g.x) / (0.015 * g.x * float(step) + 0.02));
       w *= exp(-abs(luminance(s.rgb) - l) / sigmaL);
       sum += s.rgb * w;
+      varianceSum += s.a * w * w;
       weightSum += w;
     }
   }
-  storeResult(pixel, vec4(sum / max(weightSum, 1e-6), centre.a));
+  weightSum = max(weightSum, 1e-6);
+  storeResult(pixel, vec4(sum / weightSum, varianceSum / (weightSum * weightSum)));
 }

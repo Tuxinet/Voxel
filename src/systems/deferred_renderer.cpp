@@ -59,6 +59,8 @@ DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout glob
     for (uint32_t b = 4; b < 12; b++)
       builder.addBinding(b, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT);
     builder.addBinding(12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT); // motion
+    builder.addBinding(13, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT);          // moments prev
+    builder.addBinding(14, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT);          // moments cur
     rtTrace.setLayout = builder.build();
     const VkDescriptorSetLayout passLayout = rtTrace.setLayout->getDescriptorSetLayout();
     for (auto [pass, shader] : {std::pair{&rtTrace, "shaders/rt_trace.comp.spv"},
@@ -224,6 +226,7 @@ void DeferredRenderer::createTargets() {
     filterB = storageTarget(HDR_FORMAT);
     for (int i = 0; i < 2; i++) {
       history[i] = storageTarget(HDR_FORMAT);
+      moments[i] = storageTarget(HDR_FORMAT);
       geometry[i] = storageTarget(VK_FORMAT_R32G32B32A32_SFLOAT);
     }
     rtHistoryValid = false;
@@ -286,6 +289,7 @@ void DeferredRenderer::writeDescriptors() {
          cur = storage(*history[parity]), gPrev = storage(*geometry[1 - parity]), gCur = storage(*geometry[parity]),
          fa = storage(*filterA), fb = storage(*filterB);
     auto mv = sampled(nearestSampler, *motion, READ);
+    auto mPrev = storage(*moments[1 - parity]), mCur = storage(*moments[parity]);
     LveDescriptorWriter(*rtTrace.setLayout, *pool)
         .writeImage(0, &a)
         .writeImage(1, &l)
@@ -300,6 +304,8 @@ void DeferredRenderer::writeDescriptors() {
         .writeImage(10, &fa)
         .writeImage(11, &fb)
         .writeImage(12, &mv)
+        .writeImage(13, &mPrev)
+        .writeImage(14, &mCur)
         .overwrite(rtSets[parity]);
   }
   {
@@ -391,7 +397,7 @@ void DeferredRenderer::rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet gl
   hdr->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
   if (!rtHistoryValid) { // fresh targets: history images enter GENERAL once and are then kept
     for (LveImage *image : {rawLight.get(), filterA.get(), filterB.get(), history[0].get(), history[1].get(),
-                            geometry[0].get(), geometry[1].get()})
+                            geometry[0].get(), geometry[1].get(), moments[0].get(), moments[1].get()})
       image->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
   }
   rtParity = 1 - rtParity;

@@ -103,7 +103,7 @@ private:
   // Ray tracing (only with an RtScene)
   bool rtEnabled = false;
   std::unique_ptr<LveImage> rawLight, filterA, filterB;
-  std::array<std::unique_ptr<LveImage>, 2> history, geometry; // ping-pong by frame parity
+  std::array<std::unique_ptr<LveImage>, 2> history, geometry, moments; // ping-pong by frame parity
   Pass rtTrace, rtTemporal, rtAtrous, rtResolve;               // rtTrace.setLayout is shared
   std::array<VkDescriptorSet, 2> rtSets{};                     // [parity]: history[parity] is "current"
   int rtParity = 0;
