@@ -368,7 +368,7 @@ void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std:
     geometryData[instances * 4 + 0] = entityBlas[i]->vertexAddresses[0];
     geometryData[instances * 4 + 1] = 0;
     geometryData[instances * 4 + 2] = 0;
-    geometryData[instances * 4 + 3] = 0; // solid
+    geometryData[instances * 4 + 3] = 3; // geometry 0 is a mob (rt_common.glsl)
     instances++;
   }
 

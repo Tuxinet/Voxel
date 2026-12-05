@@ -202,8 +202,10 @@ validation report `vkDestroyBuffer ... in use` within seconds under that stress 
 a red flannel shirt, jeans and a cap; passive, likes it dark: wanders towards the darkest of 8
 directions 5 blocks out (`brightness`: open sky × daylight + emitters within 15 blocks), lingers
 when already dark, and spawns in the darkest of up to 4 candidate spots. When the player comes
-within 6 blocks he stops, turns (head too) and holds a lit **lighter** at his mouth for 10–12 s
-(arm aimed from the shoulder at the mouth; 12 s cooldown), then wanders on. The flame is a
+within 6 blocks he stops, turns (head too) and holds a lit **lighter** (red Bic in the fist,
+two-part flame) at his mouth for 10–12 s (12 s cooldown), then wanders on. The right arm is upper
+arm + forearm; `rightArmPose` solves two-bone IK from the shoulder to `LIGHTER_TARGET` (elbow out
+and down) and slerps from the walking swing by the raise amount. The flame is a
 dynamic point light (`MobSystem::lights` → `GlobalUbo::pointLights`): unshadowed in raster
 (`pointLightIrradiance`), shadow-ray sampled in the RT paths (`dynamicLight`, via `localLight`);
 the flame box uses the torch material (emissive). Walks (1.4 b/s for 2–7 s), hops
@@ -220,9 +222,11 @@ mob count. Hitbox 0.6 × 1.8, own copy of the player's axis-separated collision.
   into the raster shadow cascades. G-buffer normal index 7 = custom normal, octahedral in z/w
   (`gbufferNormal`). Raster light: open sky above the head + emitters within 15 blocks.
 - RT: one rest-pose mesh per mob kind, BLAS cached by `RtScene::meshBlas`, one TLAS instance per
-  mob with its transform and instance mask 0x02 (terrain 0x01): shadow rays to carried lights use
-  `MASK_TERRAIN`, so a mob doesn't shadow its own lighter (its beard sits in front of the face);
-  sun/emitter rays use all masks (mobs cast shadows) (hit normals use the instance's object-to-world). Mob pixels keep a
+  mob with its transform, instance mask 0x02 (terrain 0x01) and layer bits 3 (`SurfaceHit::entity`).
+  Shadow rays to carried lights from a point *on a mob* (G-buffer normal index 7, or a mob hit)
+  use `MASK_TERRAIN`, so a mob doesn't shadow its own lighter (the beard sits in front of the
+  face); from everything else they include mobs, so bodies cast lighter shadows on the world.
+  Sun/emitter rays always include mobs (hit normals use the instance's object-to-world). Mob pixels keep a
   2-frame history in `rt_temporal.comp` (reprojection only follows the camera).
 - `VOXEL_MOB_TEST=1` (+ `VOXEL_TEST_STRUCTURES=1`) places three on the pavilion floor, standing still
   for 30 s (pose `41,138.6,41,-0.2,0.8`). Approach test: `VOXEL_CAMERA="44,138.6,28,-0.1,0"

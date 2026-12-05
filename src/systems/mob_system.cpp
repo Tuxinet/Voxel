@@ -6,6 +6,7 @@
 // libs
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/packing.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 // std
 #include <algorithm>
@@ -25,12 +26,12 @@ constexpr float SPAWN_INTERVAL = 0.75f;
 constexpr float DESPAWN_DISTANCE = 96.f;
 constexpr float LIGHTER_DISTANCE = 6.f;   // the player this close: out comes the lighter
 constexpr float LIGHTER_COOLDOWN = 12.f;
-// Raised arm: Rz(inward) * Rx(angle) turns the arm (hanging along +y) to point from the right
-// shoulder at the mouth, so the lighter in the hand ends up just in front of the moustache.
-constexpr float RAISED_ARM_ANGLE = 2.42f;
-constexpr float RAISED_ARM_INWARD = -1.12f;
-// The flame in right-arm space (the lighter sits in the hand).
-constexpr glm::vec3 FLAME_IN_ARM{0.f, 0.56f, 0.f};
+// Right arm: upper arm (shoulder -> elbow, UPPER_ARM long) and forearm (elbow -> hand, lighter).
+// Showing the lighter, the forearm brings the flame to LIGHTER_TARGET, just in front of the mouth
+// (model space; the beard's front is at z = 0.29).
+constexpr float UPPER_ARM = 0.3f;
+constexpr glm::vec3 FLAME_IN_FOREARM{0.f, 0.44f, 0.f};
+constexpr glm::vec3 LIGHTER_TARGET{0.f, -1.52f, 0.40f};
 
 int blockIndex(float c) { return static_cast<int>(std::floor(c + 0.5f)); }
 bool isSolid(BlockState s) { return blockProperties(s).solid; }
@@ -97,6 +98,14 @@ void legBoxes(std::vector<ChunkVertex> &v, glm::vec3 o) {
   appendBox(v, o + glm::vec3{-0.125f, 0.f, -0.125f}, o + glm::vec3{0.125f, 0.58f, 0.125f}, JEANS);
   appendBox(v, o + glm::vec3{-0.13f, 0.58f, -0.13f}, o + glm::vec3{0.13f, 0.7f, 0.16f}, BOOTS);
 }
+// Right arm in two parts (pivots: shoulder, elbow).
+void upperArmBoxes(std::vector<ChunkVertex> &v, glm::vec3 o) {
+  appendBox(v, o + glm::vec3{-0.1f, -0.05f, -0.1f}, o + glm::vec3{0.1f, UPPER_ARM, 0.1f}, SHIRT);
+}
+void forearmBoxes(std::vector<ChunkVertex> &v, glm::vec3 o) {
+  appendBox(v, o + glm::vec3{-0.1f, -0.03f, -0.1f}, o + glm::vec3{0.1f, 0.15f, 0.1f}, SHIRT);
+  appendBox(v, o + glm::vec3{-0.09f, 0.15f, -0.09f}, o + glm::vec3{0.09f, 0.3f, 0.09f}, SKIN_COLOUR);
+}
 void armBoxes(std::vector<ChunkVertex> &v, glm::vec3 o) {
   appendBox(v, o + glm::vec3{-0.1f, -0.05f, -0.1f}, o + glm::vec3{0.1f, 0.45f, 0.1f}, SHIRT);
   appendBox(v, o + glm::vec3{-0.09f, 0.45f, -0.09f}, o + glm::vec3{0.09f, 0.6f, 0.09f}, SKIN_COLOUR);
@@ -146,11 +155,30 @@ glm::mat4 MobSystem::rootTransform(const Mob &mob) const {
   return root;
 }
 
-glm::mat4 MobSystem::rightArmTransform(const Mob &mob, float swing) const {
+MobSystem::ArmPose MobSystem::rightArmPose(const Mob &mob, float swing) const {
   const float raise = lighterRaise(mob);
-  return rootTransform(mob) * glm::translate(glm::mat4{1.f}, rightArmPivot) *
-         glm::rotate(glm::mat4{1.f}, RAISED_ARM_INWARD * raise, {0.f, 0.f, 1.f}) *
-         glm::rotate(glm::mat4{1.f}, glm::mix(swing, RAISED_ARM_ANGLE, raise), {1.f, 0.f, 0.f});
+  const glm::quat walk = glm::angleAxis(swing, glm::vec3{1.f, 0.f, 0.f}); // straight arm swinging
+  glm::quat upper = walk, fore = walk;
+  if (raise > 0.f) {
+    // Two-bone IK: elbow out to the side and down, forearm pointing at the target.
+    const float l1 = UPPER_ARM, l2 = FLAME_IN_FOREARM.y;
+    const glm::vec3 toTarget = LIGHTER_TARGET - rightArmPivot;
+    const float d = std::clamp(glm::length(toTarget), std::abs(l1 - l2) + 1e-3f, l1 + l2 - 1e-3f);
+    const glm::vec3 dir = glm::normalize(toTarget);
+    const float along = (l1 * l1 - l2 * l2 + d * d) / (2.f * d);
+    const float out = std::sqrt(std::max(l1 * l1 - along * along, 0.f));
+    const glm::vec3 hint{1.f, 1.f, -0.3f}; // +x outward, +y down
+    const glm::vec3 bend = glm::normalize(hint - dir * glm::dot(dir, hint));
+    const glm::vec3 elbow = rightArmPivot + dir * along + bend * out;
+    const glm::vec3 target = rightArmPivot + dir * d;
+    const glm::vec3 down{0.f, 1.f, 0.f}; // the parts' own axis
+    upper = glm::slerp(walk, glm::quat(down, glm::normalize(elbow - rightArmPivot)), raise);
+    fore = glm::slerp(walk, glm::quat(down, glm::normalize(target - elbow)), raise);
+  }
+  const glm::mat4 root = rootTransform(mob);
+  const glm::vec3 elbow = rightArmPivot + upper * glm::vec3{0.f, UPPER_ARM, 0.f};
+  return {root * glm::translate(glm::mat4{1.f}, rightArmPivot) * glm::mat4_cast(upper),
+          root * glm::translate(glm::mat4{1.f}, elbow) * glm::mat4_cast(fore)};
 }
 
 MobSystem::MobSystem(LveDevice &device, LveUploadQueue &uploadQueue) {
@@ -173,13 +201,17 @@ MobSystem::MobSystem(LveDevice &device, LveUploadQueue &uploadQueue) {
   leftLeg = make([&](auto &v) { legBoxes(v, zero); });
   rightLeg = make([&](auto &v) { legBoxes(v, zero); });
   leftArm = make([&](auto &v) { armBoxes(v, zero); });
-  rightArm = make([&](auto &v) { armBoxes(v, zero); });
+  rightUpperArm = make([&](auto &v) { upperArmBoxes(v, zero); });
+  rightForearm = make([&](auto &v) { forearmBoxes(v, zero); });
   // Lighter (in the right hand, arm space) and its flame (emissive: the torch's material).
+  // A red Bic in the fist (forearm space): its top sticks out, silver cap, two-part flame.
   lighter = make([&](auto &v) {
-    appendBox(v, {-0.04f, 0.38f, -0.04f}, {0.04f, 0.52f, 0.04f}, {0.6f, 0.02f, 0.02f});
+    appendBox(v, {-0.03f, 0.2f, -0.05f}, {0.03f, 0.36f, 0.05f}, {0.6f, 0.02f, 0.02f});
+    appendBox(v, {-0.032f, 0.36f, -0.052f}, {0.032f, 0.39f, 0.052f}, {0.45f, 0.45f, 0.48f});
   });
   flame = make([&](auto &v) {
-    appendBox(v, {-0.022f, 0.52f, -0.022f}, {0.022f, 0.6f, 0.022f}, {1.f, 0.75f, 0.35f}, BlockState::TORCH, tex::LAVA);
+    appendBox(v, {-0.022f, 0.39f, -0.022f}, {0.022f, 0.46f, 0.022f}, {1.f, 0.45f, 0.1f}, BlockState::TORCH, tex::LAVA);
+    appendBox(v, {-0.012f, 0.44f, -0.012f}, {0.012f, 0.51f, 0.012f}, {1.f, 0.9f, 0.5f}, BlockState::TORCH, tex::LAVA);
   });
   restPose = make([&](auto &v) {
     headBoxes(v, headPivot);
@@ -502,7 +534,7 @@ std::vector<EntityDraw> MobSystem::draws(LveWorld &world) const {
     auto limb = [&](glm::vec3 pivot, float angle) {
       return root * glm::translate(glm::mat4{1.f}, pivot) * glm::rotate(glm::mat4{1.f}, angle, {1.f, 0.f, 0.f});
     };
-    const glm::mat4 rightArmModel = rightArmTransform(mob, swing);
+    const ArmPose arm = rightArmPose(mob, swing);
     out.push_back({body, root, light, tint});
     out.push_back({head,
                    root * glm::translate(glm::mat4{1.f}, headPivot) *
@@ -511,10 +543,11 @@ std::vector<EntityDraw> MobSystem::draws(LveWorld &world) const {
     out.push_back({leftLeg, limb(leftLegPivot, swing), light, tint});
     out.push_back({rightLeg, limb(rightLegPivot, -swing), light, tint});
     out.push_back({leftArm, limb(leftArmPivot, -swing), light, tint});
-    out.push_back({rightArm, rightArmModel, light, tint});
+    out.push_back({rightUpperArm, arm.upper, light, tint});
+    out.push_back({rightForearm, arm.fore, light, tint});
     if (lighterRaise(mob) > 0.f) {
-      out.push_back({lighter, rightArmModel, light, tint});
-      out.push_back({flame, rightArmModel, light, glm::vec4{1.f}});
+      out.push_back({lighter, arm.fore, light, tint});
+      out.push_back({flame, arm.fore, light, glm::vec4{1.f}});
     }
   }
   return out;
@@ -529,7 +562,7 @@ std::vector<MobSystem::Light> MobSystem::lights() const {
       continue;
     const float flicker = 0.85f + 0.1f * std::sin(clock * 31.f + static_cast<float>(i) * 1.7f) +
                           0.05f * std::sin(clock * 57.f + static_cast<float>(i));
-    const glm::vec3 position = glm::vec3(rightArmTransform(mob, 0.f) * glm::vec4(FLAME_IN_ARM, 1.f));
+    const glm::vec3 position = glm::vec3(rightArmPose(mob, 0.f).fore * glm::vec4(FLAME_IN_FOREARM, 1.f));
     out.push_back({position, glm::vec3{1.f, 0.55f, 0.18f} * 1.6f * raise * flicker});
   }
   return out;

@@ -95,7 +95,11 @@ private:
   // Arm raise 0..1 and the model transform of the right arm (lighter hand).
   float lighterRaise(const Mob &mob) const;
   glm::mat4 rootTransform(const Mob &mob) const;
-  glm::mat4 rightArmTransform(const Mob &mob, float swing) const;
+  // Right arm as upper arm + forearm (two-bone IK towards the mouth while showing the lighter).
+  struct ArmPose {
+    glm::mat4 upper, fore;
+  };
+  ArmPose rightArmPose(const Mob &mob, float swing) const;
   void think(Mob &mob, float dt, LveWorld &world, glm::vec3 playerFeet);
   void physics(Mob &mob, float dt, LveWorld &world);
   bool collides(LveWorld &world, glm::vec3 feet) const;
@@ -103,7 +107,8 @@ private:
   static float random01(uint32_t &state);
 
   // Model parts (model space: feet at the origin, -Y up, facing +z); limbs rotate about pivots.
-  std::shared_ptr<ChunkMesh> body, head, leftLeg, rightLeg, leftArm, rightArm, restPose, lighter, flame;
+  std::shared_ptr<ChunkMesh> body, head, leftLeg, rightLeg, leftArm, rightUpperArm, rightForearm, restPose, lighter,
+      flame;
   glm::vec3 leftLegPivot{0.f}, rightLegPivot{0.f}, leftArmPivot{0.f}, rightArmPivot{0.f}, headPivot{0.f};
 
   std::vector<Mob> mobs;

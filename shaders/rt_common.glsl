@@ -22,10 +22,11 @@ struct SurfaceHit {
   vec4 light; // voxel sky, block r, g, b
   uint block;
   float t;
+  bool entity; // a mob
 };
 
 // Per instance: vertex addresses of geometry 0..2, then the layer of each geometry (2 bits each:
-// 0 solid, 1 cutout, 2 translucent). Solid/cutout are triangle lists, translucent are quads
+// 0 solid, 1 cutout, 2 translucent, 3 mob: opaque like solid). Solid/cutout are triangle lists, translucent are quads
 // (4 vertices, triangles 0,1,2 / 0,3,1).
 VertexWords geometryVertices(uint instance, uint geometry) { return VertexWords(instanceGeometry[instance * 4u + geometry]); }
 uint geometryLayer(uint instance, uint geometry) { return (instanceGeometry[instance * 4u + 3u].x >> (2u * geometry)) & 3u; }
@@ -165,6 +166,7 @@ bool traceClosest(vec3 origin, vec3 dir, float maxT, out SurfaceHit hit, out vec
   if (dot(hit.normal, dir) > 0.0)
     hit.normal = -hit.normal;
   hit.block = (packedWord >> 8) & 255u;
+  hit.entity = layer == 3u;
   hit.light = light;
   // A blurry mip is plenty for indirect light (and cheaper).
   hit.albedo = min(textureLod(rtTextures, vec3(uv, tile), 3.0).rgb * tint.rgb * 2.0, vec3(1.0));
@@ -271,7 +273,9 @@ vec3 emitterLight(vec3 position, vec3 n, inout uint rng) {
 
 // Dynamic point lights (ubo.pointLights: mobs' lighter flames): one picked by RIS among all of
 // them (they're few), one shadow ray. Unbiased estimate of their sum.
-vec3 dynamicLight(vec3 position, vec3 n, inout uint rng) {
+// onMob: the shaded point is on a mob, whose own model mustn't shadow the light it carries (the
+// lighter sits right in front of the beard); everything else is shadowed by mobs too.
+vec3 dynamicLight(vec3 position, vec3 n, inout uint rng, bool onMob) {
   float weightSum = 0.0, chosenTarget = 0.0, chosenDistance = 0.0;
   vec3 chosenContribution = vec3(0.0), chosenDir = vec3(0.0);
   for (int i = 0; i < ubo.numLights; i++) {
@@ -295,10 +299,12 @@ vec3 dynamicLight(vec3 position, vec3 n, inout uint rng) {
   }
   if (chosenTarget <= 0.0)
     return vec3(0.0);
-  // Carried lights are held right at a mob's face: mobs don't shadow them (the beard would).
-  vec3 visible = traceTransmittance(position, chosenDir, max(chosenDistance - 0.05, 0.0), MASK_TERRAIN);
+  vec3 visible =
+      traceTransmittance(position, chosenDir, max(chosenDistance - 0.05, 0.0), onMob ? MASK_TERRAIN : MASK_ALL);
   return chosenContribution * visible / chosenTarget * weightSum;
 }
 
 // All ray-traced light from blocks and carried lights.
-vec3 localLight(vec3 position, vec3 n, inout uint rng) { return emitterLight(position, n, rng) + dynamicLight(position, n, rng); }
+vec3 localLight(vec3 position, vec3 n, inout uint rng, bool onMob) {
+  return emitterLight(position, n, rng) + dynamicLight(position, n, rng, onMob);
+}
