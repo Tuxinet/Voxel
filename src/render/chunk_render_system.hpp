@@ -1,15 +1,15 @@
 #pragma once
 
-#include "lve_chunk.hpp"
-#include "mob_system.hpp"
-#include "lve_camera.hpp"
-#include "lve_device.hpp"
+#include "world/lve_chunk.hpp"
+#include "gameplay/mob_system.hpp"
+#include "engine/lve_camera.hpp"
+#include "engine/lve_device.hpp"
 #include "lve_frame_info.hpp"
-#include "lve_game_object.hpp"
-#include "lve_pipeline.hpp"
-#include "lve_descriptors.hpp"
-#include "lve_buffer.hpp"
-#include "lve_thread_pool.h"
+#include "engine/lve_game_object.hpp"
+#include "engine/lve_pipeline.hpp"
+#include "engine/lve_descriptors.hpp"
+#include "engine/lve_buffer.hpp"
+#include "engine/lve_thread_pool.h"
 
 // std
 #include <array>

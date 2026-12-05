@@ -1,6 +1,6 @@
 #include "lve_chunk.hpp"
-#include "lve_model.hpp"
-#include "systems/lve_block.hpp"
+#include "engine/lve_model.hpp"
+#include "lve_block.hpp"
 #include "voxel_light.hpp"
 
 // libs

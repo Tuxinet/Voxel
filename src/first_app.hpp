@@ -1,18 +1,18 @@
 #pragma once
 
-#include "systems/lve_chunk.hpp"
-#include "systems/lve_deletion_queue.hpp"
-#include "systems/lve_upload_queue.hpp"
-#include "systems/lve_debug_ui.hpp"
-#include "systems/lve_descriptors.hpp"
-#include "systems/lve_settings.hpp"
-#include "systems/lve_device.hpp"
-#include "systems/lve_game_object.hpp"
-#include "systems/lve_model.hpp"
-#include "systems/lve_renderer.hpp"
-#include "systems/lve_texture.hpp"
-#include "systems/lve_window.hpp"
-#include "systems/lve_world.hpp"
+#include "world/lve_chunk.hpp"
+#include "engine/lve_deletion_queue.hpp"
+#include "engine/lve_upload_queue.hpp"
+#include "ui/lve_debug_ui.hpp"
+#include "engine/lve_descriptors.hpp"
+#include "ui/lve_settings.hpp"
+#include "engine/lve_device.hpp"
+#include "engine/lve_game_object.hpp"
+#include "engine/lve_model.hpp"
+#include "engine/lve_renderer.hpp"
+#include "engine/lve_texture.hpp"
+#include "engine/lve_window.hpp"
+#include "world/lve_world.hpp"
 
 // std
 #include <memory>

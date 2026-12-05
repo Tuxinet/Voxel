@@ -1,7 +1,7 @@
 #include "mob_system.hpp"
 
-#include "block_textures.hpp"
-#include "lve_block.hpp"
+#include "world/block_textures.hpp"
+#include "world/lve_block.hpp"
 
 // libs
 #include <glm/gtc/matrix_transform.hpp>

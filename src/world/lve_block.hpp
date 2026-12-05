@@ -1,7 +1,7 @@
 #pragma once
 
 #include "block_types.hpp"
-#include "lve_model.hpp"
+#include "engine/lve_model.hpp"
 
 // std
 #include <array>

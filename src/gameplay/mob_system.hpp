@@ -1,8 +1,8 @@
 #pragma once
 
-#include "chunk_mesh.hpp"
-#include "lve_upload_queue.hpp"
-#include "lve_world.hpp"
+#include "world/chunk_mesh.hpp"
+#include "engine/lve_upload_queue.hpp"
+#include "world/lve_world.hpp"
 
 // libs
 #include <glm/glm.hpp>

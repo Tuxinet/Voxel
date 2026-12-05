@@ -6,7 +6,7 @@ Usage:
 
 Writes:
     textures/blocks.png                  grid of TILE_SIZE tiles, row-major
-    src/systems/block_textures.hpp       generated tile-index constants
+    src/world/block_textures.hpp         generated tile-index constants
 
 The tile order below is the single source of truth: the C++ side only uses the generated
 constants. Append new tiles at the end to keep existing indices stable. Animated textures
@@ -148,7 +148,7 @@ def main() -> None:
     ]
     lines += [f"constexpr uint32_t {name} = {i};" for i, (name, _) in enumerate(TILES)]
     lines += ["} // namespace lve::tex", ""]
-    (REPO / "src" / "systems" / "block_textures.hpp").write_text("\n".join(lines))
+    (REPO / "src" / "world" / "block_textures.hpp").write_text("\n".join(lines))
 
     print(f"Wrote {out_png.relative_to(REPO)} ({sheet.size[0]}x{sheet.size[1]}, {len(TILES)} tiles)")
 

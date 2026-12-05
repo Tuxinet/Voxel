@@ -1,6 +1,6 @@
 #include "point_light_system.hpp"
 #include "lve_frame_info.hpp"
-#include "lve_game_object.hpp"
+#include "engine/lve_game_object.hpp"
 #include <cstddef>
 #include <vulkan/vulkan_core.h>
 

@@ -152,14 +152,14 @@ endif()
  
  
 # WorldPreview: renders world generator biome maps for a seed (no Vulkan). See tools/world_preview.cpp.
-add_executable(WorldPreview ${PROJECT_SOURCE_DIR}/tools/world_preview.cpp ${PROJECT_SOURCE_DIR}/src/systems/world_generator.cpp)
+add_executable(WorldPreview ${PROJECT_SOURCE_DIR}/tools/world_preview.cpp ${PROJECT_SOURCE_DIR}/src/world/world_generator.cpp)
 target_compile_features(WorldPreview PUBLIC cxx_std_17)
-target_include_directories(WorldPreview PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/systems ${PROJECT_SOURCE_DIR}/external)
+target_include_directories(WorldPreview PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/external)
 
 # WorldGenTest: determinism + chunk-border consistency check for the world generator.
-add_executable(WorldGenTest ${PROJECT_SOURCE_DIR}/tools/worldgen_test.cpp ${PROJECT_SOURCE_DIR}/src/systems/world_generator.cpp)
+add_executable(WorldGenTest ${PROJECT_SOURCE_DIR}/tools/worldgen_test.cpp ${PROJECT_SOURCE_DIR}/src/world/world_generator.cpp)
 target_compile_features(WorldGenTest PUBLIC cxx_std_17)
-target_include_directories(WorldGenTest PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/systems ${PROJECT_SOURCE_DIR}/external)
+target_include_directories(WorldGenTest PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/external)
 
 ############## Build SHADERS #######################
  

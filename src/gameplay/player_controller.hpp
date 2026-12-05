@@ -1,11 +1,11 @@
 #pragma once
 
 #include "keyboard_movement_controller.hpp"
-#include "lve_game_object.hpp"
-#include "lve_raycast.hpp"
-#include "lve_window.hpp"
-#include "lve_settings.hpp"
-#include "lve_world.hpp"
+#include "engine/lve_game_object.hpp"
+#include "world/lve_raycast.hpp"
+#include "engine/lve_window.hpp"
+#include "ui/lve_settings.hpp"
+#include "world/lve_world.hpp"
 
 // libs
 #include <glm/glm.hpp>

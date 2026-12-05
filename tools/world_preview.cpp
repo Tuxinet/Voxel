@@ -6,7 +6,7 @@
 // highlighted) centred on the origin, and prints each biome's share of the area plus an
 // example coordinate near the origin for each (handy for VOXEL_CAMERA / teleporting).
 
-#include "systems/world_generator.hpp"
+#include "world/world_generator.hpp"
 
 #include <algorithm>
 #include <cmath>

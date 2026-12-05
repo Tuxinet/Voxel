@@ -1,6 +1,6 @@
 #include "chunk_mesh.hpp"
 
-#include "lve_model.hpp"
+#include "engine/lve_model.hpp"
 
 // std
 #include <cstddef>

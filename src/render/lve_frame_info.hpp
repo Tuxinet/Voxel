@@ -1,8 +1,8 @@
 #pragma once
 
-#include "lve_camera.hpp"
-#include "lve_game_object.hpp"
-#include "lve_chunk.hpp"
+#include "engine/lve_camera.hpp"
+#include "engine/lve_game_object.hpp"
+#include "world/lve_chunk.hpp"
 // lib
 #include <vulkan/vulkan.h>
 

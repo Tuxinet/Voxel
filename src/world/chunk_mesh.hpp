@@ -1,8 +1,8 @@
 #pragma once
 
-#include "lve_buffer.hpp"
-#include "lve_device.hpp"
-#include "lve_upload_queue.hpp"
+#include "engine/lve_buffer.hpp"
+#include "engine/lve_device.hpp"
+#include "engine/lve_upload_queue.hpp"
 
 // libs
 #include <glm/glm.hpp>

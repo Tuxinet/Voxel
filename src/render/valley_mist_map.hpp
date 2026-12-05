@@ -1,10 +1,10 @@
 #pragma once
 
-#include "lve_buffer.hpp"
-#include "lve_device.hpp"
-#include "lve_image.hpp"
-#include "lve_swap_chain.hpp"
-#include "world_generator.hpp"
+#include "engine/lve_buffer.hpp"
+#include "engine/lve_device.hpp"
+#include "engine/lve_image.hpp"
+#include "engine/lve_swap_chain.hpp"
+#include "world/world_generator.hpp"
 
 // libs
 #include <glm/glm.hpp>

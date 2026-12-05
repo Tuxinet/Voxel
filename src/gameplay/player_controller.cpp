@@ -1,6 +1,6 @@
 #include "player_controller.hpp"
 
-#include "lve_block.hpp"
+#include "world/lve_block.hpp"
 
 // libs
 #include <glm/gtc/constants.hpp>

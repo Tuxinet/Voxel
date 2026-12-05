@@ -1,11 +1,11 @@
 #pragma once
 
-#include "block_types.hpp"
-#include "lve_device.hpp"
-#include "lve_texture.hpp"
+#include "world/block_types.hpp"
+#include "engine/lve_device.hpp"
+#include "engine/lve_texture.hpp"
 #include "lve_settings.hpp"
-#include "lve_window.hpp"
-#include "world_generator.hpp"
+#include "engine/lve_window.hpp"
+#include "world/world_generator.hpp"
 
 // libs
 #include <glm/glm.hpp>

@@ -6,7 +6,7 @@
 // neighbouring chunks both contain (the one-block border) must be identical in both, so
 // terrain and features line up across chunk edges. Exits non-zero on failure.
 
-#include "systems/world_generator.hpp"
+#include "world/world_generator.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>

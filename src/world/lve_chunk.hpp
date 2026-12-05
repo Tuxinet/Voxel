@@ -4,13 +4,13 @@
 #include "lve_chunk_size.hpp"
 #include "lve_world_edits.hpp"
 #include "world_generator.hpp"
-#include "lve_deletion_queue.hpp"
-#include "lve_upload_queue.hpp"
-#include "lve_game_object.hpp"
-#include "lve_model.hpp"
+#include "engine/lve_deletion_queue.hpp"
+#include "engine/lve_upload_queue.hpp"
+#include "engine/lve_game_object.hpp"
+#include "engine/lve_model.hpp"
 #include "chunk_mesh.hpp"
-#include "systems/lve_descriptors.hpp"
-#include "systems/lve_device.hpp"
+#include "engine/lve_descriptors.hpp"
+#include "engine/lve_device.hpp"
 
 // std
 #include <memory>

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "lve_device.hpp"
-#include "lve_image.hpp"
+#include "engine/lve_device.hpp"
+#include "engine/lve_image.hpp"
 
 // libs
 #include <glm/glm.hpp>

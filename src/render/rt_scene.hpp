@@ -1,13 +1,13 @@
 #pragma once
 
-#include "chunk_mesh.hpp"
-#include "lve_buffer.hpp"
-#include "lve_chunk.hpp"
-#include "lve_deletion_queue.hpp"
-#include "lve_descriptors.hpp"
-#include "lve_device.hpp"
-#include "lve_swap_chain.hpp"
-#include "mob_system.hpp"
+#include "world/chunk_mesh.hpp"
+#include "engine/lve_buffer.hpp"
+#include "world/lve_chunk.hpp"
+#include "engine/lve_deletion_queue.hpp"
+#include "engine/lve_descriptors.hpp"
+#include "engine/lve_device.hpp"
+#include "engine/lve_swap_chain.hpp"
+#include "gameplay/mob_system.hpp"
 
 // std
 #include <map>
