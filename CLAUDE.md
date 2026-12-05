@@ -204,8 +204,10 @@ directions 5 blocks out (`brightness`: open sky × daylight + emitters within 15
 when already dark, and spawns in the darkest of up to 4 candidate spots. When the player comes
 within 6 blocks he stops, turns (head too) and holds a lit **lighter** (red Bic in the fist,
 two-part flame) at his mouth for 10–12 s (12 s cooldown), then wanders on. The right arm is upper
-arm + forearm; `rightArmPose` solves two-bone IK from the shoulder to `LIGHTER_TARGET` (elbow out
-and down) and slerps from the walking swing by the raise amount. The flame is a
+arm + forearm; `rightArmPose` solves two-bone IK from the shoulder to `FIST_TARGET` in front of the
+chin (elbow out and down), slerped from the walking swing by the raise amount. The lighter is posed
+in model space, standing upright in the fist and tilted a little towards the face, so the flame
+is in front of the mouth. The flame is a
 dynamic point light (`MobSystem::lights` → `GlobalUbo::pointLights`): unshadowed in raster
 (`pointLightIrradiance`), shadow-ray sampled in the RT paths (`dynamicLight`, via `localLight`);
 the flame box uses the torch material (emissive). Walks (1.4 b/s for 2–7 s), hops

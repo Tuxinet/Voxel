@@ -26,12 +26,15 @@ constexpr float SPAWN_INTERVAL = 0.75f;
 constexpr float DESPAWN_DISTANCE = 96.f;
 constexpr float LIGHTER_DISTANCE = 6.f;   // the player this close: out comes the lighter
 constexpr float LIGHTER_COOLDOWN = 12.f;
-// Right arm: upper arm (shoulder -> elbow, UPPER_ARM long) and forearm (elbow -> hand, lighter).
-// Showing the lighter, the forearm brings the flame to LIGHTER_TARGET, just in front of the mouth
-// (model space; the beard's front is at z = 0.29).
+// Right arm: upper arm (shoulder -> elbow, UPPER_ARM long) and forearm (elbow -> fist). Showing
+// the lighter, IK brings the fist to FIST_TARGET in front of the chin; the lighter stands upright
+// in the fist (tilted a little towards the face), so its flame is in front of the mouth (model
+// space; the beard's front is at z = 0.29).
 constexpr float UPPER_ARM = 0.3f;
-constexpr glm::vec3 FLAME_IN_FOREARM{0.f, 0.44f, 0.f};
-constexpr glm::vec3 LIGHTER_TARGET{0.f, -1.52f, 0.40f};
+constexpr glm::vec3 FIST_IN_FOREARM{0.f, 0.24f, 0.f};
+constexpr glm::vec3 FIST_TARGET{0.f, -1.36f, 0.42f};
+constexpr float LIGHTER_TILT = -0.3f;              // radians about x: top leans towards the face
+constexpr glm::vec3 FLAME_IN_LIGHTER{0.f, -0.2f, 0.f};
 
 int blockIndex(float c) { return static_cast<int>(std::floor(c + 0.5f)); }
 bool isSolid(BlockState s) { return blockProperties(s).solid; }
@@ -161,8 +164,8 @@ MobSystem::ArmPose MobSystem::rightArmPose(const Mob &mob, float swing) const {
   glm::quat upper = walk, fore = walk;
   if (raise > 0.f) {
     // Two-bone IK: elbow out to the side and down, forearm pointing at the target.
-    const float l1 = UPPER_ARM, l2 = FLAME_IN_FOREARM.y;
-    const glm::vec3 toTarget = LIGHTER_TARGET - rightArmPivot;
+    const float l1 = UPPER_ARM, l2 = FIST_IN_FOREARM.y;
+    const glm::vec3 toTarget = FIST_TARGET - rightArmPivot;
     const float d = std::clamp(glm::length(toTarget), std::abs(l1 - l2) + 1e-3f, l1 + l2 - 1e-3f);
     const glm::vec3 dir = glm::normalize(toTarget);
     const float along = (l1 * l1 - l2 * l2 + d * d) / (2.f * d);
@@ -177,8 +180,10 @@ MobSystem::ArmPose MobSystem::rightArmPose(const Mob &mob, float swing) const {
   }
   const glm::mat4 root = rootTransform(mob);
   const glm::vec3 elbow = rightArmPivot + upper * glm::vec3{0.f, UPPER_ARM, 0.f};
+  const glm::vec3 fist = elbow + fore * FIST_IN_FOREARM;
   return {root * glm::translate(glm::mat4{1.f}, rightArmPivot) * glm::mat4_cast(upper),
-          root * glm::translate(glm::mat4{1.f}, elbow) * glm::mat4_cast(fore)};
+          root * glm::translate(glm::mat4{1.f}, elbow) * glm::mat4_cast(fore),
+          root * glm::translate(glm::mat4{1.f}, fist) * glm::rotate(glm::mat4{1.f}, LIGHTER_TILT, {1.f, 0.f, 0.f})};
 }
 
 MobSystem::MobSystem(LveDevice &device, LveUploadQueue &uploadQueue) {
@@ -204,14 +209,15 @@ MobSystem::MobSystem(LveDevice &device, LveUploadQueue &uploadQueue) {
   rightUpperArm = make([&](auto &v) { upperArmBoxes(v, zero); });
   rightForearm = make([&](auto &v) { forearmBoxes(v, zero); });
   // Lighter (in the right hand, arm space) and its flame (emissive: the torch's material).
-  // A red Bic in the fist (forearm space): its top sticks out, silver cap, two-part flame.
+  // A red Bic standing upright in the fist (lighter space: origin in the fist, -y up): its top
+  // sticks out above the hand, silver cap, two-part flame.
   lighter = make([&](auto &v) {
-    appendBox(v, {-0.03f, 0.2f, -0.05f}, {0.03f, 0.36f, 0.05f}, {0.6f, 0.02f, 0.02f});
-    appendBox(v, {-0.032f, 0.36f, -0.052f}, {0.032f, 0.39f, 0.052f}, {0.45f, 0.45f, 0.48f});
+    appendBox(v, {-0.05f, -0.1f, -0.03f}, {0.05f, 0.07f, 0.03f}, {0.6f, 0.02f, 0.02f});
+    appendBox(v, {-0.052f, -0.13f, -0.032f}, {0.052f, -0.1f, 0.032f}, {0.45f, 0.45f, 0.48f});
   });
   flame = make([&](auto &v) {
-    appendBox(v, {-0.022f, 0.39f, -0.022f}, {0.022f, 0.46f, 0.022f}, {1.f, 0.45f, 0.1f}, BlockState::TORCH, tex::LAVA);
-    appendBox(v, {-0.012f, 0.44f, -0.012f}, {0.012f, 0.51f, 0.012f}, {1.f, 0.9f, 0.5f}, BlockState::TORCH, tex::LAVA);
+    appendBox(v, {-0.022f, -0.2f, -0.022f}, {0.022f, -0.13f, 0.022f}, {1.f, 0.45f, 0.1f}, BlockState::TORCH, tex::LAVA);
+    appendBox(v, {-0.012f, -0.25f, -0.012f}, {0.012f, -0.18f, 0.012f}, {1.f, 0.9f, 0.5f}, BlockState::TORCH, tex::LAVA);
   });
   restPose = make([&](auto &v) {
     headBoxes(v, headPivot);
@@ -546,8 +552,8 @@ std::vector<EntityDraw> MobSystem::draws(LveWorld &world) const {
     out.push_back({rightUpperArm, arm.upper, light, tint});
     out.push_back({rightForearm, arm.fore, light, tint});
     if (lighterRaise(mob) > 0.f) {
-      out.push_back({lighter, arm.fore, light, tint});
-      out.push_back({flame, arm.fore, light, glm::vec4{1.f}});
+      out.push_back({lighter, arm.lighter, light, tint});
+      out.push_back({flame, arm.lighter, light, glm::vec4{1.f}});
     }
   }
   return out;
@@ -562,7 +568,7 @@ std::vector<MobSystem::Light> MobSystem::lights() const {
       continue;
     const float flicker = 0.85f + 0.1f * std::sin(clock * 31.f + static_cast<float>(i) * 1.7f) +
                           0.05f * std::sin(clock * 57.f + static_cast<float>(i));
-    const glm::vec3 position = glm::vec3(rightArmPose(mob, 0.f).fore * glm::vec4(FLAME_IN_FOREARM, 1.f));
+    const glm::vec3 position = glm::vec3(rightArmPose(mob, 0.f).lighter * glm::vec4(FLAME_IN_LIGHTER, 1.f));
     out.push_back({position, glm::vec3{1.f, 0.55f, 0.18f} * 1.6f * raise * flicker});
   }
   return out;

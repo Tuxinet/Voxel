@@ -98,6 +98,7 @@ private:
   // Right arm as upper arm + forearm (two-bone IK towards the mouth while showing the lighter).
   struct ArmPose {
     glm::mat4 upper, fore;
+    glm::mat4 lighter; // lighter space: origin in the fist, standing upright (-y), tilted to the face
   };
   ArmPose rightArmPose(const Mob &mob, float swing) const;
   void think(Mob &mob, float dt, LveWorld &world, glm::vec3 playerFeet);
