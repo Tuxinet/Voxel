@@ -427,6 +427,8 @@ bool testStructureBlock(int32_t x, int32_t y, int32_t z, BlockState &out) {
       out = BlockState::LOG;
     else if (y == 140 && x == 47 && z == 47)
       out = BlockState::TORCH;
+    else if (y == 134 && x == 41 && z == 44)
+      out = BlockState::TORCH; // on the red glass: red light inside at night
     else
       out = BlockState::AIR;
     return true;

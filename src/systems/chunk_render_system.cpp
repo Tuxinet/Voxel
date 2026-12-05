@@ -20,6 +20,21 @@
 
 namespace lve {
 
+// Translucent layer: final = colour + background * transmittance, with the transmittance from
+// the fragment shader's second output (dual-source blending), so glass filters by colour.
+static void enableTransmittanceBlending(PipelineConfigInfo &config) {
+  auto &b = config.colorBlendAttachment;
+  b.blendEnable = VK_TRUE;
+  b.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                     VK_COLOR_COMPONENT_A_BIT;
+  b.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+  b.dstColorBlendFactor = VK_BLEND_FACTOR_SRC1_COLOR;
+  b.colorBlendOp = VK_BLEND_OP_ADD;
+  b.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+  b.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+  b.alphaBlendOp = VK_BLEND_OP_ADD;
+}
+
 struct SimplePushConstantData {
   glm::mat4 modelMatrix{1.f};
   glm::mat4 normalMatrix{1.f};
@@ -46,7 +61,7 @@ ChunkRenderSystem::ChunkRenderSystem(LveDevice &device, VkDescriptorSetLayout gl
       throw std::runtime_error("failed to create pipeline layout!");
     PipelineConfigInfo config{};
     LvePipeline::defaultPipelineConfigInfo(config);
-    LvePipeline::enableAlphaBlending(config);
+    enableTransmittanceBlending(config);
     config.depthStencilInfo.depthWriteEnable = VK_FALSE;
     config.colorFormats = {DeferredRenderer::HDR_FORMAT};
     config.depthFormat = DeferredRenderer::DEPTH_FORMAT;
@@ -159,7 +174,7 @@ void ChunkRenderSystem::createPipelines() {
   // don't write depth, so translucent surfaces never hide each other or what's behind them.
   PipelineConfigInfo translucentConfig{};
   LvePipeline::defaultPipelineConfigInfo(translucentConfig);
-  LvePipeline::enableAlphaBlending(translucentConfig);
+  enableTransmittanceBlending(translucentConfig);
   translucentConfig.depthStencilInfo.depthWriteEnable = VK_FALSE;
   translucentConfig.colorFormats = {DeferredRenderer::HDR_FORMAT};
   translucentConfig.depthFormat = DeferredRenderer::DEPTH_FORMAT;

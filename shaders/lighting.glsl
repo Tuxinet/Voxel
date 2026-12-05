@@ -73,15 +73,19 @@ vec3 shadeDiffuse(vec3 albedo, vec3 n, vec4 light, float ao, vec3 shadow) {
 
 // Distance fog towards the sky in that direction (hides the render-distance edge), or
 // exponential water fog when the camera is underwater.
-vec3 applyFog(vec3 color, vec3 worldPos, vec3 cameraPos) {
+// rgb: fog colour, a: how much of it (0..1) at worldPos.
+vec4 fogColorAmount(vec3 worldPos, vec3 cameraPos) {
   vec3 toPoint = worldPos - cameraPos;
   float distance = length(toPoint);
-  if (ubo.fogParams.w > 0.0) {
-    float fog = 1.0 - exp(-ubo.fogParams.w * max(distance - ubo.fogParams.x, 0.0));
-    return mix(color, ubo.fogColor.rgb, fog);
-  }
+  if (ubo.fogParams.w > 0.0)
+    return vec4(ubo.fogColor.rgb, 1.0 - exp(-ubo.fogParams.w * max(distance - ubo.fogParams.x, 0.0)));
   float fog = clamp((distance - ubo.fogParams.x) / max(ubo.fogParams.y - ubo.fogParams.x, 0.001), 0.0, 1.0);
-  return mix(color, skyRadiance(toPoint / max(distance, 1e-4), false), fog);
+  return vec4(skyRadiance(toPoint / max(distance, 1e-4), false), fog);
+}
+
+vec3 applyFog(vec3 color, vec3 worldPos, vec3 cameraPos) {
+  vec4 fog = fogColorAmount(worldPos, cameraPos);
+  return mix(color, fog.rgb, fog.a);
 }
 
 vec3 shadeDiffuse(vec3 albedo, vec3 n, vec4 light, float ao, float shadow) {

@@ -21,7 +21,10 @@ layout(location = 7) in float fragAo;
 layout(location = 8) flat in uint fragBlock;
 layout(location = 9) flat in uint fragNormalIndex;
 
-layout(location = 0) out vec4 outColor;
+// Dual-source blending: final = outColor + background * outTransmittance (per channel), so glass
+// can filter what's behind it by colour instead of just covering it.
+layout(location = 0, index = 0) out vec4 outColor;
+layout(location = 0, index = 1) out vec4 outTransmittance;
 
 layout(set = 1, binding = 0) uniform sampler2DArray blockTextures;
 
@@ -108,5 +111,23 @@ void main() {
     }
   }
 
-  outColor = vec4(applyFog(color, fragPosWorld, cameraPos), alpha);
+  // Light leaving the surface towards the camera, and what fraction of the background shows.
+  vec3 emitted = color * alpha;
+  vec3 transmittance = vec3(1.0 - alpha);
+  if (material.params.w > 0.5) {
+    // Stained glass is a colour filter: the pane passes its tint (and nothing untinted), the
+    // frame (texture alpha) is opaque and lit like any surface, plus a faint Fresnel reflection.
+    float frame = texel.a;
+    float cosTheta = abs(dot(normalize(cameraPos - fragPosWorld), n));
+    float fresnel = 0.04 + 0.96 * pow(1.0 - cosTheta, 5.0);
+    vec3 R = reflect(normalize(fragPosWorld - cameraPos), n);
+    emitted = color * frame + (1.0 - frame) * fresnel * skyRadiance(R, false) * levelBrightness(shadeLight.x);
+    transmittance = fragColor.rgb * (1.0 - frame) * (1.0 - fresnel);
+  }
+  // Distance fog: fade the surface's own light towards the fog colour where it covers the
+  // (already fogged) background.
+  vec4 fog = fogColorAmount(fragPosWorld, cameraPos);
+  emitted = emitted * (1.0 - fog.a) + fog.rgb * fog.a * (vec3(1.0) - transmittance);
+  outColor = vec4(emitted, 1.0);
+  outTransmittance = vec4(transmittance, 1.0);
 }

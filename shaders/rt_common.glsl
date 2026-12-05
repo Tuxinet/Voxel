@@ -70,11 +70,11 @@ int classifyCandidate(rayQueryEXT q, out vec3 pass) {
   vec4 tint = unpackUnorm4x8(v.words[firstVertex + 4u]) * 2.0;
   vec3 colour = texel.rgb * tint.rgb;
   float alpha = texel.a * tint.a;
-  if (material.params.w > 0.5) { // stained glass: tinted pane + frame
-    colour = tint.rgb * mix(vec3(1.0), texel.rgb, texel.a);
-    alpha = mix(tint.a, 1.0, texel.a);
+  if (material.params.w > 0.5) { // stained glass: a colour filter; the frame is opaque
+    pass = tint.rgb * (1.0 - texel.a);
+    return 2;
   }
-  pass = mix(vec3(1.0), colour, alpha); // a coloured pane passes its colour
+  pass = mix(vec3(1.0), colour, alpha); // ice: partly covered by its colour
   return 2;
 }
 

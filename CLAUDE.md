@@ -324,12 +324,18 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   of the voxel sky light (which only looks straight up: the sea under a floating island went dark).
 - **Glass in RT**: the Translucent layer is BLAS geometry 2 (quads, with a static unsorted index
   buffer `TranslucentGeometry::blasIndices` built when RT is supported). `classifyCandidate`:
-  fluids are ignored, glass/ice filter the ray (`mix(1, colour, alpha)` per face), so shadows and
-  bounce light through stained glass are coloured (`traceTransmittance`, and `traceClosest`'s
+  fluids are ignored, stained glass filters the ray by its tint (frame opaque), ice by
+  `mix(1, colour, alpha)` per face, so shadows and bounce light through stained glass are coloured (`traceTransmittance`, and `traceClosest`'s
   `transmittance` out-param keeps only panes in front of the hit). Raster has no glass shadows.
 - Shapes: `BlockShape::Torch` is a 2×10/16 stick (mesher), a Cutout-layer emitter; non-cube shapes
   never hide neighbour faces and RT origin snapping skips them (material `params.z`). Stained glass:
-  `BlockProperties::stained`, translucent layer, `tint.a` = pane opacity (material `params.w`).
+  `BlockProperties::stained` (material `params.w`), translucent layer: a colour filter (the pane
+  passes its tint, nothing untinted) with an opaque frame (texture alpha).
+- **Translucent blending is dual-source** (`dualSrcBlend` feature): `chunk_translucent.glsl`
+  writes the surface's own light (`outColor`) and a per-channel transmittance (index 1);
+  final = colour + background × transmittance. Water/ice: colour × alpha and 1 − alpha (same as
+  alpha blending); stained glass: frame + Fresnel reflection, and tint × (1 − frame) × (1 − F).
+  Fog is folded in via `fogColorAmount`.
 - Debug views (F1, or `VOXEL_DEBUG_VIEW=<n>`): 1 albedo, 2 normals, 3 AO, 4 sky light, 5 block
   light, 6 shadows (raster), 7 light only, 8 accumulated samples (RT).
 - **One main light**: `GlobalUbo::lightDirection/lightRadiance` = the brighter of sun and moon
