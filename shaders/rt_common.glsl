@@ -284,9 +284,9 @@ vec3 dynamicLight(vec3 position, vec3 n, inout uint rng, bool onMob) {
     float d = sqrt(d2);
     vec3 dir = toLight / max(d, 1e-4);
     float cosine = dot(n, dir);
-    if (cosine <= 0.0 || d >= LIGHT_RANGE)
+    if (cosine <= 0.0 || d >= DYNAMIC_LIGHT_RANGE)
       continue;
-    float window = 1.0 - pow(d / LIGHT_RANGE, 4.0);
+    float window = 1.0 - pow(d / DYNAMIC_LIGHT_RANGE, 4.0);
     vec3 contribution = ubo.pointLights[i].color.rgb * cosine * window * window / max(d2, 0.25);
     float target = dot(contribution, vec3(0.2126, 0.7152, 0.0722));
     weightSum += target;

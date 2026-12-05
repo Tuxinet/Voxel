@@ -92,16 +92,19 @@ vec3 shadeDiffuse(vec3 albedo, vec3 n, vec4 light, float ao, float shadow) {
   return shadeDiffuse(albedo, n, light, ao, vec3(shadow));
 }
 
-// Dynamic point lights (ubo.pointLights: mobs' lighter flames), unshadowed, for the raster path.
+// Dynamic point lights (ubo.pointLights: mobs' lighter flames) reach DYNAMIC_LIGHT_RANGE blocks.
+const float DYNAMIC_LIGHT_RANGE = 6.0;
+
+// Dynamic point lights, unshadowed, for the raster path.
 vec3 pointLightIrradiance(vec3 position, vec3 n) {
   vec3 sum = vec3(0.0);
   for (int i = 0; i < ubo.numLights; i++) {
     vec3 toLight = ubo.pointLights[i].position.xyz - position;
     float d2 = dot(toLight, toLight);
     float d = sqrt(d2);
-    if (d >= 16.0)
+    if (d >= DYNAMIC_LIGHT_RANGE)
       continue;
-    float window = 1.0 - pow(d / 16.0, 4.0);
+    float window = 1.0 - pow(d / DYNAMIC_LIGHT_RANGE, 4.0);
     sum += ubo.pointLights[i].color.rgb * max(dot(n, toLight / max(d, 1e-4)), 0.0) * window * window / max(d2, 0.25);
   }
   return sum;

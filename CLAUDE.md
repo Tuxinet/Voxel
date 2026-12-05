@@ -209,7 +209,8 @@ chin (nearly centred; the arm's reach is 0.525), elbow out and in front of the c
 forearm comes across roughly horizontally and clears the body; slerped from the walking swing by
 the raise amount. The lighter stands straight up in the fist (model axes), its flame in front of
 the mouth. The flame is a
-dynamic point light (`MobSystem::lights` → `GlobalUbo::pointLights`): unshadowed in raster
+dynamic point light (`MobSystem::lights` → `GlobalUbo::pointLights`; weak, 0.35, reaching
+`DYNAMIC_LIGHT_RANGE` = 6 blocks: mostly lights his head): unshadowed in raster
 (`pointLightIrradiance`), shadow-ray sampled in the RT paths (`dynamicLight`, via `localLight`);
 the flame box uses the torch material (emissive). Walks (1.4 b/s for 2–7 s), hops
 single blocks, won't walk off drops > 3 blocks, flees (4.2 b/s, 6 s) with knockback when hit,

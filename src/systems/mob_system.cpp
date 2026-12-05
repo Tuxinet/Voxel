@@ -575,7 +575,7 @@ std::vector<MobSystem::Light> MobSystem::lights() const {
     const float flicker = 0.85f + 0.1f * std::sin(clock * 31.f + static_cast<float>(i) * 1.7f) +
                           0.05f * std::sin(clock * 57.f + static_cast<float>(i));
     const glm::vec3 position = glm::vec3(rightArmPose(mob, 0.f).lighter * glm::vec4(FLAME_IN_LIGHTER, 1.f));
-    out.push_back({position, glm::vec3{1.f, 0.55f, 0.18f} * 1.6f * raise * flicker});
+    out.push_back({position, glm::vec3{1.f, 0.55f, 0.18f} * 0.35f * raise * flicker});
   }
   return out;
 }
