@@ -527,7 +527,8 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   2. `shapeAt`: continuous shape from climate: base height (continent spline + mountains on
      low erosion with a smooth `tanh` soft ceiling above 205 asymptoting at 234 + hills),
      3D-noise amplitude (cliffs/overhangs in mountains, pillars/arches in badlands), river valleys
-     carving a channel below sea level, floating islands (flat top ~190, hanging stone bottom) in
+     carving a channel below sea level (~20-40 blocks of water in a 50-110 block valley; width
+     varies along the river by `riverWidthNoise`, x0.7..1.3), floating islands (flat top ~190, hanging stone bottom) in
      high-weirdness spots. Shape is continuous, so biome borders blend.
   3. `density = baseHeight − h + amplitude·ceilingFade·noise3D` (+ islands) sampled on a
      world-aligned lattice (4×8×4) and trilinearly interpolated (`ceilingFade` tapers 3D noise to 0
@@ -550,8 +551,10 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
      within radius 2, host rock only): diamond ≤ 20, gold ≤ 50, coal ≥ 30, iron ≤ 140, emerald in
      badlands red rock, ruby in high mountains.
   5c. **Ravines** (2c in code, before surface rules): where `ravineMaskNoise` > 0.3, columns near the
-     zero line of `ravineNoise` (|n| < 0.03, a ~6-block canyon) are carved from the surface down to
-     height ~18 ± 6, narrower near the bottom, wobbly walls; never under water.
+     zero line of `ravineNoise` (|n| < 0.08: ~15-18 blocks wide at the top) are carved 35-55 blocks
+     below the local surface (not below height 14), narrower near the bottom, wobbly walls; never
+     under water, and they narrow away between surface heights 135 and 155, so they end at
+     mountain slopes instead of slicing through peaks.
   5d. **Mineshafts** (3c, after ores): ≤ 1 per 160² region (45%), laid out from the region seed only
      (`mineshaftLayout`): hub room (7×7×4, dirt floor) at height 22–51 and up to 40 corridors, 3 wide ×
      3 tall, branching at right angles up to 3 deep within 80 blocks of the hub. Log posts + plank

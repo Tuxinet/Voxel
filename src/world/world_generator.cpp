@@ -534,6 +534,7 @@ WorldGenerator::WorldGenerator(int seed) : seed{seed} {
   configure(ravineNoise, seed + 19, 0.0035f, 1);
   configure(ravineMaskNoise, seed + 20, 0.0022f, 1);
   configure(ravineDepthNoise, seed + 21, 0.02f, 1);
+  configure(riverWidthNoise, seed + 22, 0.003f, 1);
 }
 
 Climate WorldGenerator::climateAt(int x, int z) const {
@@ -576,12 +577,14 @@ TerrainShape WorldGenerator::shapeAt(const Climate &c, int x, int z) const {
   amplitude += badlands * 26.f;
   base += badlands * 12.f;
 
-  // Rivers: a wide valley around a narrow channel carved below sea level (so it fills with
-  // water and runs into the sea). In mountains this cuts canyons.
+  // Rivers: a wide valley around a channel carved below sea level (so it fills with water and
+  // runs into the sea). In mountains this cuts canyons. The width varies slowly along the river
+  // (x0.7..1.3): roughly 20-40 blocks of water in a 50-110 block valley.
   const float land = smoothstep(-0.25f, -0.12f, C);
-  const float valley = (1.f - smoothstep(0.f, 0.1f, c.river)) * land;
-  const float channel = (1.f - smoothstep(0.f, 0.03f, c.river)) * land;
-  const float riverBed = static_cast<float>(SEA_LEVEL) - 5.f;
+  const float widthScale = 1.f + 0.3f * riverWidthNoise.GetNoise(static_cast<float>(x), static_cast<float>(z));
+  const float valley = (1.f - smoothstep(0.f, 0.24f * widthScale, c.river)) * land;
+  const float channel = (1.f - smoothstep(0.f, 0.095f * widthScale, c.river)) * land;
+  const float riverBed = static_cast<float>(SEA_LEVEL) - 7.f;
   base = mix(base, std::min(base, riverBed + 6.f), valley);
   base = mix(base, riverBed, channel);
   amplitude *= 1.f - valley * 0.85f;
@@ -804,8 +807,10 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
     }
   }
 
-  // --- 2c. Ravines: narrow canyons along the zero line of a 2D noise (where a mask allows them),
-  // cut from the surface down to height ~15-25, V-shaped near the bottom, slightly wobbly walls.
+  // --- 2c. Ravines: canyons along the zero line of a 2D noise (where a mask allows them), ~15-18
+  // blocks wide at the top, 35-55 deep below the surface, V-shaped near the bottom, slightly
+  // wobbly walls. Only in lowlands and hills: they narrow away between surface heights 135 and
+  // 155, so they end at mountain slopes instead of slicing through peaks.
   for (int lx = 0; lx < WORK; lx++) {
     for (int lz = 0; lz < WORK; lz++) {
       const int x = x0 + lx, z = z0 + lz;
@@ -817,10 +822,12 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
       if (top <= SEA_LEVEL + 2)
         continue; // not under water (it would leave walls of water)
       const float n = std::abs(ravineNoise.GetNoise(fx, fz));
-      const float width = 0.03f * clamp01((mask - 0.3f) / 0.15f); // fades in at the mask edge
+      const float width = 0.08f * clamp01((mask - 0.3f) / 0.15f) // fades in at the mask edge
+                          * (1.f - smoothstep(135.f, 155.f, static_cast<float>(top))); // not in mountains
       if (n >= width)
         continue;
-      const int bottom = 18 + static_cast<int>(ravineDepthNoise.GetNoise(fx, fz) * 6.f);
+      const int depth = 45 + static_cast<int>(ravineDepthNoise.GetNoise(fx, fz) * 10.f);
+      const int bottom = std::max(top - depth, LAVA_LEVEL + 2);
       BlockState *blocks = column(lx, lz);
       for (int height = bottom; height <= top; height++) {
         const float t = static_cast<float>(height - bottom) / static_cast<float>(std::max(top - bottom, 1));
