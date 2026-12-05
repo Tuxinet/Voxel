@@ -23,6 +23,14 @@ constexpr float STEP = 1.f / 120.f;
 constexpr size_t MAX_MOBS = 12;
 constexpr float SPAWN_INTERVAL = 0.75f;
 constexpr float DESPAWN_DISTANCE = 96.f;
+constexpr float LIGHTER_DISTANCE = 6.f;   // the player this close: out comes the lighter
+constexpr float LIGHTER_COOLDOWN = 12.f;
+// Raised arm: Rz(inward) * Rx(angle) turns the arm (hanging along +y) to point from the right
+// shoulder at the mouth, so the lighter in the hand ends up just in front of the moustache.
+constexpr float RAISED_ARM_ANGLE = 2.42f;
+constexpr float RAISED_ARM_INWARD = -1.12f;
+// The flame in right-arm space (the lighter sits in the hand).
+constexpr glm::vec3 FLAME_IN_ARM{0.f, 0.56f, 0.f};
 
 int blockIndex(float c) { return static_cast<int>(std::floor(c + 0.5f)); }
 bool isSolid(BlockState s) { return blockProperties(s).solid; }
@@ -31,14 +39,15 @@ bool isOpaque(BlockState s) { return blockProperties(s).lightOpacity >= 15; }
 // Faces in ChunkVertex::NORMALS order.
 constexpr Face FACE_ORDER[6] = {Face::Top, Face::Bottom, Face::Left, Face::Right, Face::Nose, Face::Tail};
 
-ChunkVertex packVertex(glm::vec3 p, uint32_t normal, glm::vec2 uv, glm::vec3 tint) {
+ChunkVertex packVertex(glm::vec3 p, uint32_t normal, glm::vec2 uv, glm::vec3 tint,
+                       BlockState material = BlockState::ENTITY, uint32_t tile = tex::SNOW) {
   ChunkVertex v{};
   v.position[0] = glm::packHalf1x16(p.x);
   v.position[1] = glm::packHalf1x16(p.y);
   v.position[2] = glm::packHalf1x16(p.z);
-  v.position[3] = glm::packHalf1x16(static_cast<float>(tex::SNOW)); // plain white tile, tinted
+  v.position[3] = glm::packHalf1x16(static_cast<float>(tile)); // plain white tile, tinted
   v.normalUv = static_cast<uint8_t>(normal | (uv.x > 0.5f ? 8u : 0u) | (uv.y > 0.5f ? 16u : 0u));
-  v.blockId = static_cast<uint8_t>(BlockState::ENTITY);
+  v.blockId = static_cast<uint8_t>(material);
   v.ao = 3;
   v.light[0] = 255;
   for (int i = 0; i < 3; i++)
@@ -48,11 +57,12 @@ ChunkVertex packVertex(glm::vec3 p, uint32_t normal, glm::vec2 uv, glm::vec3 tin
 }
 
 // An axis-aligned box [lo, hi] (model space) as 12 triangles.
-void appendBox(std::vector<ChunkVertex> &out, glm::vec3 lo, glm::vec3 hi, glm::vec3 tint) {
+void appendBox(std::vector<ChunkVertex> &out, glm::vec3 lo, glm::vec3 hi, glm::vec3 tint,
+               BlockState material = BlockState::ENTITY, uint32_t tile = tex::SNOW) {
   for (uint32_t i = 0; i < 6; i++) {
     for (const auto &vert : Block::faceVertices(FACE_ORDER[i])) {
       const glm::vec3 p = lo + (vert.position + 0.5f) * (hi - lo);
-      out.push_back(packVertex(p, i, vert.uv, tint));
+      out.push_back(packVertex(p, i, vert.uv, tint, material, tile));
     }
   }
 }
@@ -91,7 +101,57 @@ void armBoxes(std::vector<ChunkVertex> &v, glm::vec3 o) {
   appendBox(v, o + glm::vec3{-0.1f, -0.05f, -0.1f}, o + glm::vec3{0.1f, 0.45f, 0.1f}, SHIRT);
   appendBox(v, o + glm::vec3{-0.09f, 0.45f, -0.09f}, o + glm::vec3{0.09f, 0.6f, 0.09f}, SKIN_COLOUR);
 }
+// Voxel-style block light at a cell from emitters within 15 blocks (Manhattan falloff), 0..1 rgb.
+glm::vec3 blockLightAt(LveWorld &world, glm::ivec3 cell) {
+  glm::vec3 block{0.f};
+  for (auto &chunk : world.getChunksAroundPosition(LveChunk::getChunkPositionX(static_cast<float>(cell.x)),
+                                                   LveChunk::getChunkPositionZ(static_cast<float>(cell.z)), 1)) {
+    const auto emitters = chunk->getEmitters();
+    if (!emitters)
+      continue;
+    for (const glm::i16vec4 &e : *emitters) {
+      const glm::ivec3 p{chunk->m_pos_x * CHUNK_SIZE_X + e.x, e.y, chunk->m_pos_z * CHUNK_SIZE_Z + e.z};
+      const int d = std::abs(p.x - cell.x) + std::abs(p.y - cell.y) + std::abs(p.z - cell.z);
+      if (d < 15)
+        block = glm::max(block, glm::vec3(blockProperties(static_cast<BlockState>(e.w)).lightEmission) *
+                                    static_cast<float>(15 - d) / 225.f);
+    }
+  }
+  return block;
+}
+
+bool skyCovered(LveWorld &world, glm::ivec3 cell) {
+  for (int up = 1; up < 64 && cell.y - up >= 0; up++)
+    if (isOpaque(world.getBlock(cell.x, cell.y - up, cell.z)))
+      return true;
+  return false;
+}
 } // namespace
+
+float MobSystem::brightness(LveWorld &world, glm::ivec3 cell, float daylightNow) const {
+  const glm::vec3 block = blockLightAt(world, cell);
+  return (skyCovered(world, cell) ? 0.f : daylightNow) + std::max(block.r, std::max(block.g, block.b));
+}
+
+float MobSystem::lighterRaise(const Mob &mob) const {
+  if (mob.lighterTime < 0.f)
+    return 0.f;
+  return std::min(1.f, mob.lighterTime * 4.f) * std::clamp((mob.lighterDuration - mob.lighterTime) * 4.f, 0.f, 1.f);
+}
+
+glm::mat4 MobSystem::rootTransform(const Mob &mob) const {
+  glm::mat4 root = glm::translate(glm::mat4{1.f}, mob.feet) * glm::rotate(glm::mat4{1.f}, mob.yaw, {0.f, 1.f, 0.f});
+  if (mob.deathTimer >= 0.f) // topple over sideways
+    root = root * glm::rotate(glm::mat4{1.f}, std::min(mob.deathTimer * 4.f, 1.5708f), {0.f, 0.f, 1.f});
+  return root;
+}
+
+glm::mat4 MobSystem::rightArmTransform(const Mob &mob, float swing) const {
+  const float raise = lighterRaise(mob);
+  return rootTransform(mob) * glm::translate(glm::mat4{1.f}, rightArmPivot) *
+         glm::rotate(glm::mat4{1.f}, RAISED_ARM_INWARD * raise, {0.f, 0.f, 1.f}) *
+         glm::rotate(glm::mat4{1.f}, glm::mix(swing, RAISED_ARM_ANGLE, raise), {1.f, 0.f, 0.f});
+}
 
 MobSystem::MobSystem(LveDevice &device, LveUploadQueue &uploadQueue) {
   // Pivots in model space (feet at the origin, -Y up).
@@ -114,6 +174,13 @@ MobSystem::MobSystem(LveDevice &device, LveUploadQueue &uploadQueue) {
   rightLeg = make([&](auto &v) { legBoxes(v, zero); });
   leftArm = make([&](auto &v) { armBoxes(v, zero); });
   rightArm = make([&](auto &v) { armBoxes(v, zero); });
+  // Lighter (in the right hand, arm space) and its flame (emissive: the torch's material).
+  lighter = make([&](auto &v) {
+    appendBox(v, {-0.04f, 0.38f, -0.04f}, {0.04f, 0.52f, 0.04f}, {0.6f, 0.02f, 0.02f});
+  });
+  flame = make([&](auto &v) {
+    appendBox(v, {-0.022f, 0.52f, -0.022f}, {0.022f, 0.6f, 0.022f}, {1.f, 0.75f, 0.35f}, BlockState::TORCH, tex::LAVA);
+  });
   restPose = make([&](auto &v) {
     headBoxes(v, headPivot);
     bodyBoxes(v, {0.f, -0.7f, 0.f});
@@ -200,9 +267,38 @@ void MobSystem::physics(Mob &mob, float dt, LveWorld &world) {
 void MobSystem::think(Mob &mob, float dt, LveWorld &world, glm::vec3 playerFeet) {
   mob.stateTimer -= dt;
   mob.fleeTimer = std::max(mob.fleeTimer - dt, 0.f);
+  mob.lighterCooldown = std::max(mob.lighterCooldown - dt, 0.f);
   float speed = 0.f;
   glm::vec2 dir{0.f};
-  if (mob.fleeTimer > 0.f) {
+
+  // The player came close: stop, turn to them and hold the lighter up for a few seconds.
+  const glm::vec2 toPlayer{playerFeet.x - mob.feet.x, playerFeet.z - mob.feet.z};
+  const float playerDistance = glm::length(toPlayer);
+  if (mob.lighterTime < 0.f && mob.lighterCooldown <= 0.f && mob.fleeTimer <= 0.f &&
+      playerDistance < LIGHTER_DISTANCE && std::abs(playerFeet.y - mob.feet.y) < 4.f) {
+    mob.lighterTime = 0.f;
+    mob.lighterDuration = 10.f + 2.f * random01(mob.rng);
+  }
+  float headTarget = 0.f;
+  if (mob.lighterTime >= 0.f) {
+    mob.lighterTime += dt;
+    if (mob.lighterTime >= mob.lighterDuration || mob.fleeTimer > 0.f) {
+      mob.lighterTime = -1.f;
+      mob.lighterCooldown = LIGHTER_COOLDOWN;
+      mob.stateTimer = 0.f; // back to wandering
+    } else {
+      mob.wish = {0.f, 0.f};
+      if (playerDistance > 1e-3f) {
+        const float toward = std::atan2(toPlayer.x, toPlayer.y);
+        mob.targetYaw = toward;
+        headTarget = std::clamp(std::remainder(toward - mob.yaw, 6.2831853f), -1.f, 1.f);
+      }
+    }
+  }
+
+  if (mob.lighterTime >= 0.f) {
+    // standing still, looking at the player (handled below)
+  } else if (mob.fleeTimer > 0.f) {
     dir = glm::vec2(mob.feet.x - playerFeet.x, mob.feet.z - playerFeet.z);
     if (glm::dot(dir, dir) < 1e-4f)
       dir = {1.f, 0.f};
@@ -212,11 +308,28 @@ void MobSystem::think(Mob &mob, float dt, LveWorld &world, glm::vec3 playerFeet)
     if (mob.stateTimer <= 0.f) {
       // New idea: stand around or stroll somewhere.
       mob.stateTimer = 2.f + 5.f * random01(mob.rng);
-      if (random01(mob.rng) < 0.35f) {
+      // He likes it dark: already in the dark he mostly lingers; otherwise he heads for the
+      // darkest of 8 directions (a bit of randomness so he doesn't get stuck).
+      const glm::ivec3 here{blockIndex(mob.feet.x), blockIndex(mob.feet.y - 1.5f), blockIndex(mob.feet.z)};
+      const bool dark = brightness(world, here, daylight) < 0.05f;
+      if (random01(mob.rng) < (dark ? 0.55f : 0.15f)) {
         mob.wish = {0.f, 0.f};
       } else {
-        const float a = random01(mob.rng) * 6.2831853f;
-        mob.wish = glm::vec2(std::sin(a), std::cos(a)) * WALK_SPEED;
+        const float a0 = random01(mob.rng) * 6.2831853f;
+        float best = 1e9f;
+        glm::vec2 bestDir{0.f, 1.f};
+        for (int k = 0; k < 8; k++) {
+          const float a = a0 + k * 0.7853982f;
+          const glm::vec2 d{std::sin(a), std::cos(a)};
+          const glm::ivec3 cell{blockIndex(mob.feet.x + d.x * 5.f), here.y, blockIndex(mob.feet.z + d.y * 5.f)};
+          const float score = brightness(world, cell, daylight) + 0.1f * random01(mob.rng) +
+                              (isSolid(world.getBlock(cell.x, cell.y, cell.z)) ? 0.5f : 0.f);
+          if (score < best) {
+            best = score;
+            bestDir = d;
+          }
+        }
+        mob.wish = bestDir * WALK_SPEED;
       }
     }
     speed = glm::length(mob.wish);
@@ -241,9 +354,10 @@ void MobSystem::think(Mob &mob, float dt, LveWorld &world, glm::vec3 playerFeet)
   if (speed > 0.f)
     mob.targetYaw = std::atan2(dir.x, dir.y);
 
-  // Turn towards where it's going, and swing limbs while moving.
+  // Turn towards where it's going (or the player), and swing limbs while moving.
   float diff = std::remainder(mob.targetYaw - mob.yaw, 6.2831853f);
   mob.yaw += diff * std::min(1.f, dt * 8.f);
+  mob.headYaw += (headTarget - mob.headYaw) * std::min(1.f, dt * 6.f);
   const float moving = glm::length(glm::vec2(mob.velocity.x, mob.velocity.z));
   mob.walkPhase += moving * dt * 3.2f;
 }
@@ -256,6 +370,10 @@ void MobSystem::trySpawn(LveWorld &world, glm::vec3 playerFeet, float daylight) 
   const int x = blockIndex(playerFeet.x + std::sin(angle) * distance);
   const int z = blockIndex(playerFeet.z + std::cos(angle) * distance);
   const int baseY = blockIndex(playerFeet.y);
+  // Up to 4 valid spots in this column range; the darkest wins (he likes it dark).
+  int found = 0;
+  float bestBrightness = 1e9f;
+  glm::ivec3 best{0};
   for (int attempt = 0; attempt < 48; attempt++) {
     const int y = baseY + static_cast<int>(random01(spawnRng) * 48.f) - 24;
     if (y < 3 || y >= CHUNK_SIZE_Y - 1)
@@ -271,13 +389,21 @@ void MobSystem::trySpawn(LveWorld &world, glm::vec3 playerFeet, float daylight) 
       covered = isOpaque(world.getBlock(x, y - up, z));
     if (!covered && daylight > 0.25f)
       continue;
-    Mob mob;
-    mob.feet = {static_cast<float>(x), y + 0.5f - SKIN, static_cast<float>(z)};
-    mob.rng = static_cast<uint32_t>(x * 73856093) ^ static_cast<uint32_t>(z * 19349663) ^ spawnRng;
-    mob.yaw = mob.targetYaw = random01(mob.rng) * 6.2831853f;
-    mobs.push_back(mob);
-    return;
+    const float b = brightness(world, {x, y - 1, z}, daylight);
+    if (b < bestBrightness) {
+      bestBrightness = b;
+      best = glm::ivec3{x, y, z};
+    }
+    if (++found >= 4)
+      break;
   }
+  if (found == 0)
+    return;
+  Mob mob;
+  mob.feet = {static_cast<float>(best.x), best.y + 0.5f - SKIN, static_cast<float>(best.z)};
+  mob.rng = static_cast<uint32_t>(best.x * 73856093) ^ static_cast<uint32_t>(best.z * 19349663) ^ spawnRng;
+  mob.yaw = mob.targetYaw = random01(mob.rng) * 6.2831853f;
+  mobs.push_back(mob);
 }
 
 void MobSystem::spawnAt(glm::vec3 feet, float yaw) {
@@ -285,12 +411,14 @@ void MobSystem::spawnAt(glm::vec3 feet, float yaw) {
   mob.feet = feet;
   mob.yaw = mob.targetYaw = yaw;
   mob.rng = spawnRng++ * 2654435761u + 1u;
-  mob.stateTimer = 3.f; // stand still for a moment
+  mob.stateTimer = 30.f; // stand still (dev aid: waits for the player to come close)
   mobs.push_back(mob);
 }
 
-void MobSystem::update(float dt, LveWorld &world, glm::vec3 playerFeet, float daylight) {
+void MobSystem::update(float dt, LveWorld &world, glm::vec3 playerFeet, float daylightNow) {
   dt = std::min(dt, 0.1f);
+  daylight = daylightNow;
+  clock += dt;
   spawnTimer -= dt;
   if (spawnTimer <= 0.f) {
     spawnTimer = SPAWN_INTERVAL;
@@ -364,41 +492,45 @@ std::vector<EntityDraw> MobSystem::draws(LveWorld &world) const {
   for (const Mob &mob : mobs) {
     // Voxel light at the head for the raster path: sky if nothing opaque is above, block light
     // from emitters within 15 blocks (falling off by distance like the voxel light).
-    const int hx = blockIndex(mob.feet.x), hy = blockIndex(mob.feet.y - 1.5f), hz = blockIndex(mob.feet.z);
-    bool covered = false;
-    for (int up = 1; up < 64 && hy - up >= 0 && !covered; up++)
-      covered = isOpaque(world.getBlock(hx, hy - up, hz));
-    glm::vec3 block{0.f};
-    for (auto &chunk : world.getChunksAroundPosition(LveChunk::getChunkPositionX(mob.feet.x),
-                                                     LveChunk::getChunkPositionZ(mob.feet.z), 1)) {
-      const auto emitters = chunk->getEmitters();
-      if (!emitters)
-        continue;
-      for (const glm::i16vec4 &e : *emitters) {
-        const glm::ivec3 p = glm::ivec3(chunk->m_pos_x * CHUNK_SIZE_X + e.x, e.y, chunk->m_pos_z * CHUNK_SIZE_Z + e.z);
-        const int d = std::abs(p.x - hx) + std::abs(p.y - hy) + std::abs(p.z - hz);
-        if (d < 15)
-          block = glm::max(block, glm::vec3(blockProperties(static_cast<BlockState>(e.w)).lightEmission) *
-                                      static_cast<float>(15 - d) / 225.f);
-      }
-    }
-    const glm::vec4 light{covered ? 0.f : 1.f, block};
-    glm::vec4 tint = mob.hurtTimer > 0.f ? glm::vec4{1.8f, 0.45f, 0.45f, 1.f} : glm::vec4{1.f};
+    const glm::ivec3 headCell{blockIndex(mob.feet.x), blockIndex(mob.feet.y - 1.5f), blockIndex(mob.feet.z)};
+    const glm::vec4 light{skyCovered(world, headCell) ? 0.f : 1.f, blockLightAt(world, headCell)};
+    const glm::vec4 tint = mob.hurtTimer > 0.f ? glm::vec4{1.8f, 0.45f, 0.45f, 1.f} : glm::vec4{1.f};
 
-    glm::mat4 root = glm::translate(glm::mat4{1.f}, mob.feet) * glm::rotate(glm::mat4{1.f}, mob.yaw, {0.f, 1.f, 0.f});
-    if (mob.deathTimer >= 0.f) // topple over sideways
-      root = root * glm::rotate(glm::mat4{1.f}, std::min(mob.deathTimer * 4.f, 1.5708f), {0.f, 0.f, 1.f});
+    const glm::mat4 root = rootTransform(mob);
     const float swing = std::sin(mob.walkPhase) * 0.7f *
                         std::min(1.f, glm::length(glm::vec2(mob.velocity.x, mob.velocity.z)) / WALK_SPEED);
     auto limb = [&](glm::vec3 pivot, float angle) {
       return root * glm::translate(glm::mat4{1.f}, pivot) * glm::rotate(glm::mat4{1.f}, angle, {1.f, 0.f, 0.f});
     };
+    const glm::mat4 rightArmModel = rightArmTransform(mob, swing);
     out.push_back({body, root, light, tint});
-    out.push_back({head, limb(headPivot, 0.f), light, tint});
+    out.push_back({head,
+                   root * glm::translate(glm::mat4{1.f}, headPivot) *
+                       glm::rotate(glm::mat4{1.f}, mob.headYaw, {0.f, 1.f, 0.f}),
+                   light, tint});
     out.push_back({leftLeg, limb(leftLegPivot, swing), light, tint});
     out.push_back({rightLeg, limb(rightLegPivot, -swing), light, tint});
     out.push_back({leftArm, limb(leftArmPivot, -swing), light, tint});
-    out.push_back({rightArm, limb(rightArmPivot, swing), light, tint});
+    out.push_back({rightArm, rightArmModel, light, tint});
+    if (lighterRaise(mob) > 0.f) {
+      out.push_back({lighter, rightArmModel, light, tint});
+      out.push_back({flame, rightArmModel, light, glm::vec4{1.f}});
+    }
+  }
+  return out;
+}
+
+std::vector<MobSystem::Light> MobSystem::lights() const {
+  std::vector<Light> out;
+  for (size_t i = 0; i < mobs.size(); i++) {
+    const Mob &mob = mobs[i];
+    const float raise = lighterRaise(mob);
+    if (raise <= 0.f)
+      continue;
+    const float flicker = 0.85f + 0.1f * std::sin(clock * 31.f + static_cast<float>(i) * 1.7f) +
+                          0.05f * std::sin(clock * 57.f + static_cast<float>(i));
+    const glm::vec3 position = glm::vec3(rightArmTransform(mob, 0.f) * glm::vec4(FLAME_IN_ARM, 1.f));
+    out.push_back({position, glm::vec3{1.f, 0.55f, 0.18f} * 1.6f * raise * flicker});
   }
   return out;
 }

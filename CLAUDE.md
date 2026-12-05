@@ -199,7 +199,14 @@ validation report `vkDestroyBuffer ... in use` within seconds under that stress 
 ## Mobs
 
 `MobSystem` (`mob_system.*`, owned by `FirstApp::run`, main thread). **BALLEFAR**: a bearded dad in
-a red flannel shirt, jeans and a cap; passive, wanders (idle or walk 1.4 b/s for 2–7 s), hops
+a red flannel shirt, jeans and a cap; passive, likes it dark: wanders towards the darkest of 8
+directions 5 blocks out (`brightness`: open sky × daylight + emitters within 15 blocks), lingers
+when already dark, and spawns in the darkest of up to 4 candidate spots. When the player comes
+within 6 blocks he stops, turns (head too) and holds a lit **lighter** at his mouth for 10–12 s
+(arm aimed from the shoulder at the mouth; 12 s cooldown), then wanders on. The flame is a
+dynamic point light (`MobSystem::lights` → `GlobalUbo::pointLights`): unshadowed in raster
+(`pointLightIrradiance`), shadow-ray sampled in the RT paths (`dynamicLight`, via `localLight`);
+the flame box uses the torch material (emissive). Walks (1.4 b/s for 2–7 s), hops
 single blocks, won't walk off drops > 3 blocks, flees (4.2 b/s, 6 s) with knockback when hit,
 dies after 3 hits (topples over). Left click hits the nearest mob under the crosshair if it's
 closer than the targeted block (`PlayerController::takeAttack`, press edge). Spawns every 0.75 s
@@ -215,8 +222,9 @@ blocks. Hitbox 0.6 × 1.8, own copy of the player's axis-separated collision.
 - RT: one rest-pose mesh per mob kind, BLAS cached by `RtScene::meshBlas`, one TLAS instance per
   mob with its transform (hit normals use the instance's object-to-world). Mob pixels keep a
   2-frame history in `rt_temporal.comp` (reprojection only follows the camera).
-- `VOXEL_MOB_TEST=1` (+ `VOXEL_TEST_STRUCTURES=1`) places three on the pavilion floor (pose
-  `41,138.6,41,-0.2,0.8`).
+- `VOXEL_MOB_TEST=1` (+ `VOXEL_TEST_STRUCTURES=1`) places three on the pavilion floor, standing still
+  for 30 s (pose `41,138.6,41,-0.2,0.8`). Approach test: `VOXEL_CAMERA="44,138.6,28,-0.1,0"
+  VOXEL_AUTOFLY="0,1.2"` walks the camera up to them, lighters come out ~8 s in.
 
 ## Player
 

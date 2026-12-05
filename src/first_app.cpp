@@ -472,6 +472,15 @@ void FirstApp::run() {
       ubo.viewport = glm::vec4(extent.width, extent.height, 1.f / extent.width, 1.f / extent.height);
       ubo.renderParams = glm::vec4(settings.exposureCompensation, settings.bloomStrength,
                                    settings.autoExposure ? 1.f : 0.f, static_cast<float>(settings.debugView));
+      // Mobs' lighter flames as dynamic point lights.
+      ubo.numLights = 0;
+      for (const MobSystem::Light &l : mobs.lights()) {
+        if (ubo.numLights >= MAX_LIGHTS)
+          break;
+        ubo.pointLights[ubo.numLights].position = glm::vec4(l.position, 1.f);
+        ubo.pointLights[ubo.numLights].color = glm::vec4(l.radiance, 1.f);
+        ubo.numLights++;
+      }
       ubo.lightParams = glm::vec4(settings.blockLightIntensity, settings.emissiveIntensity,
                                   static_cast<float>(frameCounter), settings.distanceFog ? 1.f : 0.f);
       // One main light for shading and shadows: the brighter of sun and moon.

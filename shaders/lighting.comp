@@ -43,6 +43,7 @@ void main() {
 
   float shadow = sunShadow(worldPos, n, viewPos.z, light.x, vec2(pixel));
   vec3 color = shadeDiffuse(albedoAo.rgb, n, light, albedoAo.a, shadow) +
+               albedoAo.rgb * pointLightIrradiance(worldPos, n) +
                albedoAo.rgb * material.emission.rgb * ubo.lightParams.y;
   color = applyFog(color, worldPos, cameraPos);
 

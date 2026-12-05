@@ -262,3 +262,36 @@ vec3 emitterLight(vec3 position, vec3 n, inout uint rng) {
   float normalisation = all ? weightSum : weightSum / float(candidates);
   return chosenContribution * visible / chosenTarget * normalisation;
 }
+
+// Dynamic point lights (ubo.pointLights: mobs' lighter flames): one picked by RIS among all of
+// them (they're few), one shadow ray. Unbiased estimate of their sum.
+vec3 dynamicLight(vec3 position, vec3 n, inout uint rng) {
+  float weightSum = 0.0, chosenTarget = 0.0, chosenDistance = 0.0;
+  vec3 chosenContribution = vec3(0.0), chosenDir = vec3(0.0);
+  for (int i = 0; i < ubo.numLights; i++) {
+    vec3 toLight = ubo.pointLights[i].position.xyz - position;
+    float d2 = dot(toLight, toLight);
+    float d = sqrt(d2);
+    vec3 dir = toLight / max(d, 1e-4);
+    float cosine = dot(n, dir);
+    if (cosine <= 0.0 || d >= LIGHT_RANGE)
+      continue;
+    float window = 1.0 - pow(d / LIGHT_RANGE, 4.0);
+    vec3 contribution = ubo.pointLights[i].color.rgb * cosine * window * window / max(d2, 0.25);
+    float target = dot(contribution, vec3(0.2126, 0.7152, 0.0722));
+    weightSum += target;
+    if (target > 0.0 && random01(rng) * weightSum < target) {
+      chosenTarget = target;
+      chosenContribution = contribution;
+      chosenDir = dir;
+      chosenDistance = d;
+    }
+  }
+  if (chosenTarget <= 0.0)
+    return vec3(0.0);
+  vec3 visible = traceTransmittance(position, chosenDir, max(chosenDistance - 0.05, 0.0));
+  return chosenContribution * visible / chosenTarget * weightSum;
+}
+
+// All ray-traced light from blocks and carried lights.
+vec3 localLight(vec3 position, vec3 n, inout uint rng) { return emitterLight(position, n, rng) + dynamicLight(position, n, rng); }

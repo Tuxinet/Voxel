@@ -57,20 +57,20 @@ void main() {
       // the further bounces. Emitter surfaces don't add: their light comes from the light rays.
       vec3 hitPosition = hit.position + hit.normal * 0.002;
       vec3 hitLight = directLight(hitPosition, hit.normal, push.sunCone, rng) +
-                      emitterLight(hitPosition, hit.normal, rng) +
+                      localLight(hitPosition, hit.normal, rng) +
                       ambientIrradiance(hit.normal) * levelBrightness(hit.light.x);
       result += transmittance * hit.albedo * hitLight;
     } else {
       result += transmittance * skyRadiance(dir, false);
     }
-    result += emitterLight(position, n, rng); // ray-traced block light (no light around corners)
+    result += localLight(position, n, rng); // ray-traced block light (no light around corners)
   } else {
     int samples = max(push.samples, 1);
     for (int s = 0; s < samples; s++) {
       vec3 throughput = vec3(1.0);
       vec3 p = position, pn = n;
       for (int bounce = 0; bounce < push.bounces; bounce++) {
-        result += throughput * (directLight(p, pn, push.sunCone, rng) + emitterLight(p, pn, rng));
+        result += throughput * (directLight(p, pn, push.sunCone, rng) + localLight(p, pn, rng));
         vec3 dir = cosineSample(pn, rng);
         SurfaceHit hit;
         vec3 transmittance;

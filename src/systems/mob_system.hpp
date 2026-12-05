@@ -34,9 +34,11 @@ struct EntityInstance {
 
 // Mobs: spawning, AI, physics and their draw lists. Main thread only.
 //
-// BALLEFAR: a bearded dad in a red flannel shirt, jeans and a cap. Passive: wanders around,
-// steps up single blocks, avoids drops, flees for a while when hit, dies after 3 hits. Spawns in
-// the dark: underground (no sky above) or on the surface at night; despawns far from the player.
+// BALLEFAR: a bearded dad in a red flannel shirt, jeans and a cap. Passive: wanders around
+// (preferring the darkest way), steps up single blocks, avoids drops, flees for a while when
+// hit, dies after 3 hits. When the player comes close he stops, looks at them and holds a lit
+// lighter at his mouth for ~10 seconds (a real light source), then wanders on. Spawns in the
+// dark (the darkest of a few candidate spots): underground or on the surface at night.
 class MobSystem {
 public:
   static constexpr float WIDTH = 0.6f;
@@ -45,7 +47,7 @@ public:
   MobSystem(LveDevice &device, LveUploadQueue &uploadQueue);
 
   // daylight: 0 night .. 1 day (SkyState::daylight).
-  void update(float dt, LveWorld &world, glm::vec3 playerFeet, float daylight);
+  void update(float dt, LveWorld &world, glm::vec3 playerFeet, float daylightNow);
   // The nearest mob hit by a ray within maxDistance: its index and the distance.
   std::optional<std::pair<size_t, float>> raycast(glm::vec3 origin, glm::vec3 direction, float maxDistance) const;
   // Damages a mob (knockback away from `from`, flees).
@@ -57,6 +59,12 @@ public:
 
   std::vector<EntityDraw> draws(LveWorld &world) const;
   std::vector<EntityInstance> instances() const;
+  // Point lights carried by mobs (lighter flames): xyz position, w unused; colour * intensity.
+  struct Light {
+    glm::vec3 position;
+    glm::vec3 radiance;
+  };
+  std::vector<Light> lights() const;
   size_t count() const { return mobs.size(); }
 
 private:
@@ -71,6 +79,10 @@ private:
     float hurtTimer = 0.f;
     float walkPhase = 0.f;
     float deathTimer = -1.f; // >= 0 while dying
+    float lighterTime = -1.f;     // >= 0 while showing the lighter (seconds since it came out)
+    float lighterDuration = 0.f;
+    float lighterCooldown = 0.f;
+    float headYaw = 0.f; // relative to the body (looking at the player)
     int health = 3;
     bool onGround = false;
     bool blocked = false;
@@ -78,6 +90,12 @@ private:
   };
 
   void trySpawn(LveWorld &world, glm::vec3 playerFeet, float daylight);
+  // How lit a spot is (0 = pitch dark): open sky by daylight plus nearby emitters.
+  float brightness(LveWorld &world, glm::ivec3 cell, float daylight) const;
+  // Arm raise 0..1 and the model transform of the right arm (lighter hand).
+  float lighterRaise(const Mob &mob) const;
+  glm::mat4 rootTransform(const Mob &mob) const;
+  glm::mat4 rightArmTransform(const Mob &mob, float swing) const;
   void think(Mob &mob, float dt, LveWorld &world, glm::vec3 playerFeet);
   void physics(Mob &mob, float dt, LveWorld &world);
   bool collides(LveWorld &world, glm::vec3 feet) const;
@@ -85,10 +103,12 @@ private:
   static float random01(uint32_t &state);
 
   // Model parts (model space: feet at the origin, -Y up, facing +z); limbs rotate about pivots.
-  std::shared_ptr<ChunkMesh> body, head, leftLeg, rightLeg, leftArm, rightArm, restPose;
+  std::shared_ptr<ChunkMesh> body, head, leftLeg, rightLeg, leftArm, rightArm, restPose, lighter, flame;
   glm::vec3 leftLegPivot{0.f}, rightLegPivot{0.f}, leftArmPivot{0.f}, rightArmPivot{0.f}, headPivot{0.f};
 
   std::vector<Mob> mobs;
+  float clock = 0.f;     // seconds (flame flicker)
+  float daylight = 1.f;  // last update's
   float spawnTimer = 0.f;
   uint32_t spawnRng = 12345u;
 };
