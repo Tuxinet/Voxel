@@ -32,9 +32,10 @@ constexpr float LIGHTER_COOLDOWN = 12.f;
 // space; the beard's front is at z = 0.29).
 constexpr float UPPER_ARM = 0.3f;
 constexpr glm::vec3 FIST_IN_FOREARM{0.f, 0.225f, 0.f}; // centre of the hand box (0.15..0.30)
-// Closer than the arm's full reach (0.54), so the elbow bends visibly; at the right side of the
-// mouth, so the arm stays clear of the body.
-constexpr glm::vec3 FIST_TARGET{0.14f, -1.36f, 0.40f};
+// In front of the chin, nearly centred (the arm's reach of 0.525 doesn't allow more), so the
+// upright lighter's flame is right in front of the mouth; the forearm comes across in front of
+// the chest, roughly horizontal, and the elbow bends visibly.
+constexpr glm::vec3 FIST_TARGET{0.06f, -1.33f, 0.38f};
 constexpr glm::vec3 FLAME_IN_LIGHTER{0.f, -0.25f, 0.f};
 
 int blockIndex(float c) { return static_cast<int>(std::floor(c + 0.5f)); }
@@ -184,19 +185,11 @@ MobSystem::ArmPose MobSystem::rightArmPose(const Mob &mob, float swing) const {
   const glm::mat4 root = rootTransform(mob);
   const glm::vec3 elbow = rightArmPivot + upper * glm::vec3{0.f, UPPER_ARM, 0.f};
   const glm::vec3 fist = elbow + fore * FIST_IN_FOREARM;
-  // The lighter lies in the fist's frame: across the forearm, pointing as close to straight up
-  // as the hand allows, its wide side along the fist. Its bottom stays inside the hand and only
-  // the top, cap and flame stick out.
-  const glm::vec3 along = glm::normalize(fore * glm::vec3{0.f, 1.f, 0.f});
-  glm::vec3 up = glm::vec3{0.f, -1.f, 0.f} - along * glm::dot(along, glm::vec3{0.f, -1.f, 0.f});
-  up = glm::dot(up, up) > 1e-6f ? glm::normalize(up) : glm::vec3{0.f, 0.f, 1.f};
-  glm::mat4 grip{1.f};
-  grip[0] = glm::vec4{along, 0.f};                      // lighter x: its wide side, along the forearm
-  grip[1] = glm::vec4{-up, 0.f};                        // lighter +y is down (-y up)
-  grip[2] = glm::vec4{glm::cross(along, -up), 0.f};     // thin side
-  grip[3] = glm::vec4{fist, 1.f};
+  // The lighter stands straight up in the fist (model axes: wide side along x, i.e. along the
+  // forearm coming across the chest; its bottom inside the hand, top, cap and flame above it).
   return {root * glm::translate(glm::mat4{1.f}, rightArmPivot) * glm::mat4_cast(upper),
-          root * glm::translate(glm::mat4{1.f}, elbow) * glm::mat4_cast(fore), root * grip};
+          root * glm::translate(glm::mat4{1.f}, elbow) * glm::mat4_cast(fore),
+          root * glm::translate(glm::mat4{1.f}, fist)};
 }
 
 MobSystem::MobSystem(LveDevice &device, LveUploadQueue &uploadQueue) {
