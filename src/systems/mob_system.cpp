@@ -32,7 +32,8 @@ constexpr float LIGHTER_COOLDOWN = 12.f;
 // space; the beard's front is at z = 0.29).
 constexpr float UPPER_ARM = 0.3f;
 constexpr glm::vec3 FIST_IN_FOREARM{0.f, 0.24f, 0.f};
-constexpr glm::vec3 FIST_TARGET{0.f, -1.36f, 0.42f};
+// Closer than the arm's full reach (0.54), so the elbow bends visibly (~60 degrees).
+constexpr glm::vec3 FIST_TARGET{0.08f, -1.36f, 0.36f};
 constexpr float LIGHTER_TILT = -0.3f;              // radians about x: top leans towards the face
 constexpr glm::vec3 FLAME_IN_LIGHTER{0.f, -0.2f, 0.f};
 
@@ -170,7 +171,7 @@ MobSystem::ArmPose MobSystem::rightArmPose(const Mob &mob, float swing) const {
     const glm::vec3 dir = glm::normalize(toTarget);
     const float along = (l1 * l1 - l2 * l2 + d * d) / (2.f * d);
     const float out = std::sqrt(std::max(l1 * l1 - along * along, 0.f));
-    const glm::vec3 hint{1.f, 1.f, -0.3f}; // +x outward, +y down
+    const glm::vec3 hint{0.6f, 1.f, -0.4f}; // elbow mostly down, a bit out and back (+x out, +y down)
     const glm::vec3 bend = glm::normalize(hint - dir * glm::dot(dir, hint));
     const glm::vec3 elbow = rightArmPivot + dir * along + bend * out;
     const glm::vec3 target = rightArmPivot + dir * d;
