@@ -20,8 +20,15 @@ public:
   BlockState getBlock(int32_t x, int32_t y, int32_t z);
   BlockState blockAtPosition(glm::vec3 position);
   // Cached circular chunk list around (x, z) within `radius` chunks (rebuilt only when centre,
-  // radius, or world seed changes).
+  // radius, or world seed changes). The result is a reference to ONE shared cache that the frame
+  // keeps using (FrameInfo::chunks): calling this with another centre/radius mid-frame replaces
+  // the frame's chunk list. For small lookups use findChunk.
   const std::vector<std::shared_ptr<LveChunk>> &getChunksAroundPosition(int32_t x, int32_t z, int32_t radius);
+  // The loaded chunk (cx, cz), or nullptr. Doesn't create chunks or touch the cached list.
+  std::shared_ptr<LveChunk> findChunk(int32_t cx, int32_t cz) const {
+    auto it = m_world.find(std::make_pair(cx, cz));
+    return it == m_world.end() ? nullptr : it->second;
+  }
 
   // Drops chunks farther than `radius` chunks (Chebyshev) from chunk (x, z). Their GPU
   // resources go through the deletion queue; jobs still holding them finish as no-ops.

@@ -478,8 +478,9 @@ void FirstApp::run() {
       if (settings.stressRemesh && frameCounter % 10 == 0) {
         const auto cx = LveChunk::getChunkPositionX(camera.getPosition().x);
         const auto cz = LveChunk::getChunkPositionZ(camera.getPosition().z);
-        for (auto &chunk : world.getChunksAroundPosition(cx, cz, 1))
-          chunk->dirtyMesh = true;
+        for (int i = 0; i < 9; i++) // findChunk: don't replace the frame's cached chunk list
+          if (auto chunk = world.findChunk(cx + i / 3 - 1, cz + i % 3 - 1))
+            chunk->dirtyMesh = true;
         if (frameCounter % 600 == 0)
           std::cout << "stress remesh: " << deletionQueue.retiredCount() << " models retired, "
                     << deletionQueue.pendingCount() << " awaiting deletion" << std::endl;

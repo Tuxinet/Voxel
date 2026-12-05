@@ -118,8 +118,14 @@ void armBoxes(std::vector<ChunkVertex> &v, glm::vec3 o) {
 // Voxel-style block light at a cell from emitters within 15 blocks (Manhattan falloff), 0..1 rgb.
 glm::vec3 blockLightAt(LveWorld &world, glm::ivec3 cell) {
   glm::vec3 block{0.f};
-  for (auto &chunk : world.getChunksAroundPosition(LveChunk::getChunkPositionX(static_cast<float>(cell.x)),
-                                                   LveChunk::getChunkPositionZ(static_cast<float>(cell.z)), 1)) {
+  // The 3x3 loaded chunks around the cell (findChunk: getChunksAroundPosition would replace the
+  // frame's cached chunk list).
+  const int ccx = LveChunk::getChunkPositionX(static_cast<float>(cell.x));
+  const int ccz = LveChunk::getChunkPositionZ(static_cast<float>(cell.z));
+  for (int i = 0; i < 9; i++) {
+    const auto chunk = world.findChunk(ccx + i / 3 - 1, ccz + i % 3 - 1);
+    if (!chunk)
+      continue;
     const auto emitters = chunk->getEmitters();
     if (!emitters)
       continue;
