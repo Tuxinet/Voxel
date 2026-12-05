@@ -17,6 +17,16 @@ layout(set = 1, binding = 12) uniform sampler2D gMotion; // xy: uv now - last fr
 layout(set = 1, binding = 13, rgba16f) uniform image2D momentsPrev;
 layout(set = 1, binding = 14, rgba16f) uniform image2D momentsCur;
 
+// ReSTIR reservoirs for block light (restir.glsl): light (xyz world position of the emitter block,
+// w block id) and data (x weight sum, y sample count M, z unbiased contribution weight W).
+// "Prev"/"Cur" swap every frame; "Temp" is between the temporal and spatial passes.
+layout(set = 1, binding = 15, rgba32f) uniform image2D reservoirLightPrev;
+layout(set = 1, binding = 16, rgba32f) uniform image2D reservoirDataPrev;
+layout(set = 1, binding = 17, rgba32f) uniform image2D reservoirLightCur;
+layout(set = 1, binding = 18, rgba32f) uniform image2D reservoirDataCur;
+layout(set = 1, binding = 19, rgba32f) uniform image2D reservoirLightTemp;
+layout(set = 1, binding = 20, rgba32f) uniform image2D reservoirDataTemp;
+
 float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 layout(push_constant) uniform Push {
@@ -28,6 +38,7 @@ layout(push_constant) uniform Push {
   int reset;      // temporal: drop history
   int source;     // resolve: 0 history, 1 filterB
   float sunCone;  // radians, soft sun shadows
+  int restir;     // trace: 1 = block light from the ReSTIR reservoirs, 0 = plain per-pixel sampling
 }
 push;
 

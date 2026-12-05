@@ -36,6 +36,7 @@ template <typename S, typename F> void visitSettings(S &s, F &&f) {
   f("render.path_bounces", s.pathBounces);
   f("render.path_samples", s.pathSamples);
   f("render.rt_denoise", s.rtDenoise);
+  f("render.restir", s.restir);
   f("render.sun_angle", s.sunAngle);
   f("render.shadows", s.shadows);
   f("render.shadow_distance", s.shadowDistance);
@@ -197,6 +198,10 @@ void applyEnvironmentOverrides(Settings &settings) {
     settings.translucentSorting = false;
   if (std::getenv("VOXEL_STRESS_REMESH"))
     settings.stressRemesh = true;
+  if (std::getenv("VOXEL_NO_RESTIR"))
+    settings.restir = false;
+  if (std::getenv("VOXEL_NO_DENOISE"))
+    settings.rtDenoise = false;
   // VOXEL_DEBUG_VIEW=<n>: start in that debug view (see Settings::debugView)
   if (const char *view = std::getenv("VOXEL_DEBUG_VIEW"))
     settings.debugView = std::atoi(view);

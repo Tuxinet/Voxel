@@ -60,6 +60,7 @@ public:
     bool reset = false;    // drop the history (camera cut, reference restart)
     bool denoise = true;
     float sunCone = 0.02f; // radians
+    bool restir = true;    // block light at primary surfaces from ReSTIR reservoirs
   };
   void rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, VkDescriptorSet materialSet,
                          VkDescriptorSet rtSceneSet, const RtSettings &rt);
@@ -104,7 +105,9 @@ private:
   bool rtEnabled = false;
   std::unique_ptr<LveImage> rawLight, filterA, filterB;
   std::array<std::unique_ptr<LveImage>, 2> history, geometry, moments; // ping-pong by frame parity
-  Pass rtTrace, rtTemporal, rtAtrous, rtResolve;               // rtTrace.setLayout is shared
+  std::array<std::unique_ptr<LveImage>, 2> reservoirLight, reservoirData; // ReSTIR, ping-pong
+  std::unique_ptr<LveImage> reservoirLightTemp, reservoirDataTemp;
+  Pass rtTrace, rtTemporal, rtAtrous, rtResolve, rtRestirTemporal, rtRestirSpatial; // rtTrace.setLayout is shared
   std::array<VkDescriptorSet, 2> rtSets{};                     // [parity]: history[parity] is "current"
   int rtParity = 0;
   bool rtHistoryValid = false;

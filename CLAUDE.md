@@ -350,6 +350,15 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   blocks (rebuilt only when those chunks' models or the camera chunk change; binding 3). A pixel
   picks one of ≤ 8 candidates from its cell by RIS (weight = unshadowed contribution, smooth window
   to 0 at 16 blocks) and casts one shadow ray. Unlike voxel light, it doesn't go around corners.
+- **ReSTIR block light** (`restir.glsl`, `rt_restir_temporal.comp` → `rt_restir_spatial.comp`,
+  before the trace): at primary surfaces each pixel's reservoir (light = emitter position + block
+  id, weight sum, M, W; RGBA32F ping-pong + temp images) gets ≤ 8 fresh candidates from its grid
+  cell, merges last frame's (motion vectors, depth/normal check, M capped at 20× fresh, dropped if
+  the light is no longer in the cell list) and then 4 similar neighbours within 24 px. The trace
+  shades the final reservoir with one shadow ray. Target = unshadowed luminance (visibility only
+  at shading). Bounces still use `emitterLight`. Toggle: F1 "ReSTIR block light" /
+  `VOXEL_NO_RESTIR=1`; `VOXEL_NO_DENOISE=1` turns the denoiser off (A/B tests). Measured in a
+  glow-lit cave it only cut raw noise ~2%: the remaining grain is the indirect bounce.
 - **Hybrid** (`rt_trace.comp` mode 0): per pixel one cone-sampled sun/moon shadow ray (`sunAngle`)
   + one block-light ray + one cosine diffuse ray (miss → sky; hit → albedo × (its own sun and
   block-light rays + voxel sky ambient standing in for further bounces)). Output is demodulated

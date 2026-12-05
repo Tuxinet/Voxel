@@ -1,0 +1,55 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// ReSTIR, step 1: fresh block-light candidates per pixel, merged with the pixel's reservoir from
+// last frame (found through the motion vectors; dropped on depth/normal mismatch or if its light
+// is gone). Output: the "Temp" reservoirs for the spatial pass.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "global_ubo.glsl"
+#include "chunk_common.glsl"
+#include "sky.glsl"
+#include "lighting.glsl"
+#include "rt_common.glsl"
+#include "rt_pass.glsl"
+#include "rt_surface.glsl"
+#include "restir.glsl"
+
+void main() {
+  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+  if (!insideViewport(pixel))
+    return;
+  vec3 position, n;
+  uvec4 normalBlock;
+  if (!primarySurface(pixel, position, n, normalBlock)) {
+    imageStore(reservoirLightTemp, pixel, vec4(0.0));
+    imageStore(reservoirDataTemp, pixel, vec4(0.0));
+    return;
+  }
+  uint rng = uint(pixel.x) * 7919u + uint(pixel.y) * 104729u + uint(ubo.lightParams.z) * 31337u + 17u;
+  rng = pcg(rng);
+  Reservoir r = initialReservoir(position, n, rng);
+  float freshCount = max(r.count, 1.0);
+
+  vec4 motion = texelFetch(gMotion, pixel, 0);
+  float previousDepth = motion.z;
+  if (push.reset == 0 && previousDepth > 0.0) {
+    vec2 prevUv = (vec2(pixel) + 0.5) * ubo.viewport.zw - motion.xy;
+    ivec2 prevPixel = ivec2(floor(prevUv * ubo.viewport.xy));
+    if (insideViewport(prevPixel)) {
+      vec4 g = imageLoad(geometryPrev, prevPixel);
+      if (g.x > 0.0 && abs(g.x - previousDepth) < 0.05 * previousDepth + 0.05 &&
+          uint(g.y + 0.5) == (normalBlock.x & 7u)) {
+        Reservoir previous =
+            packedReservoir(imageLoad(reservoirLightPrev, prevPixel), imageLoad(reservoirDataPrev, prevPixel));
+        if (previous.count > 0.0 && lightStillThere(previous.light, position)) {
+          previous.count = min(previous.count, 20.0 * freshCount); // bounded history
+          mergeReservoir(r, previous, position, n, rng);
+        }
+      }
+    }
+  }
+  finalizeReservoir(r, position, n);
+  imageStore(reservoirLightTemp, pixel, r.light);
+  imageStore(reservoirDataTemp, pixel, vec4(r.weightSum, r.count, r.W, 0.0));
+}

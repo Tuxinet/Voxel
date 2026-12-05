@@ -31,6 +31,15 @@ struct BloomPush {
   int pad;
 };
 
+struct RtPush {
+  int mode, bounces, samples, iteration;
+  float alphaMin;
+  int reset, source;
+  float sunCone;
+  int restir;
+  int pad[3];
+};
+
 struct CompositePush {
   float bloomStrength;
   float bloomLevels;
@@ -61,13 +70,17 @@ DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout glob
     builder.addBinding(12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT); // motion
     builder.addBinding(13, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT);          // moments prev
     builder.addBinding(14, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT);          // moments cur
+    for (uint32_t b = 15; b <= 20; b++) // ReSTIR reservoirs (prev, cur, temp)
+      builder.addBinding(b, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT);
     rtTrace.setLayout = builder.build();
     const VkDescriptorSetLayout passLayout = rtTrace.setLayout->getDescriptorSetLayout();
     for (auto [pass, shader] : {std::pair{&rtTrace, "shaders/rt_trace.comp.spv"},
                                 {&rtTemporal, "shaders/rt_temporal.comp.spv"},
                                 {&rtAtrous, "shaders/rt_atrous.comp.spv"},
-                                {&rtResolve, "shaders/rt_resolve.comp.spv"}}) {
-      pass->layout = makeLayout({globalSetLayout, passLayout, materialSetLayout, rtSceneSetLayout}, 32);
+                                {&rtResolve, "shaders/rt_resolve.comp.spv"},
+                                {&rtRestirTemporal, "shaders/rt_restir_temporal.comp.spv"},
+                                {&rtRestirSpatial, "shaders/rt_restir_spatial.comp.spv"}}) {
+      pass->layout = makeLayout({globalSetLayout, passLayout, materialSetLayout, rtSceneSetLayout}, sizeof(RtPush));
       pass->pipeline = std::make_unique<LveComputePipeline>(lveDevice, shader, pass->layout);
     }
     for (auto &set : rtSets)
@@ -82,7 +95,7 @@ DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout glob
 DeferredRenderer::~DeferredRenderer() {
   VkDevice dev = lveDevice.device();
   for (Pass *pass : {&lightingPass, &exposurePass, &bloomDownPass, &bloomUpPass, &skyShPass, &rtTrace, &rtTemporal,
-                     &rtAtrous, &rtResolve}) {
+                     &rtAtrous, &rtResolve, &rtRestirTemporal, &rtRestirSpatial}) {
     pass->pipeline.reset();
     vkDestroyPipelineLayout(dev, pass->layout, nullptr);
   }
@@ -227,8 +240,12 @@ void DeferredRenderer::createTargets() {
     for (int i = 0; i < 2; i++) {
       history[i] = storageTarget(HDR_FORMAT);
       moments[i] = storageTarget(HDR_FORMAT);
+      reservoirLight[i] = storageTarget(VK_FORMAT_R32G32B32A32_SFLOAT);
+      reservoirData[i] = storageTarget(VK_FORMAT_R32G32B32A32_SFLOAT);
       geometry[i] = storageTarget(VK_FORMAT_R32G32B32A32_SFLOAT);
     }
+    reservoirLightTemp = storageTarget(VK_FORMAT_R32G32B32A32_SFLOAT);
+    reservoirDataTemp = storageTarget(VK_FORMAT_R32G32B32A32_SFLOAT);
     rtHistoryValid = false;
   }
 
@@ -290,6 +307,9 @@ void DeferredRenderer::writeDescriptors() {
          fa = storage(*filterA), fb = storage(*filterB);
     auto mv = sampled(nearestSampler, *motion, READ);
     auto mPrev = storage(*moments[1 - parity]), mCur = storage(*moments[parity]);
+    auto rlPrev = storage(*reservoirLight[1 - parity]), rdPrev = storage(*reservoirData[1 - parity]),
+         rlCur = storage(*reservoirLight[parity]), rdCur = storage(*reservoirData[parity]),
+         rlTemp = storage(*reservoirLightTemp), rdTemp = storage(*reservoirDataTemp);
     LveDescriptorWriter(*rtTrace.setLayout, *pool)
         .writeImage(0, &a)
         .writeImage(1, &l)
@@ -306,6 +326,12 @@ void DeferredRenderer::writeDescriptors() {
         .writeImage(12, &mv)
         .writeImage(13, &mPrev)
         .writeImage(14, &mCur)
+        .writeImage(15, &rlPrev)
+        .writeImage(16, &rdPrev)
+        .writeImage(17, &rlCur)
+        .writeImage(18, &rdCur)
+        .writeImage(19, &rlTemp)
+        .writeImage(20, &rdTemp)
         .overwrite(rtSets[parity]);
   }
   {
@@ -383,25 +409,21 @@ void DeferredRenderer::lighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, 
   fullBarrier(cmd);
 }
 
-namespace {
-struct RtPush {
-  int mode, bounces, samples, iteration;
-  float alphaMin;
-  int reset, source;
-  float sunCone;
-};
-} // namespace
+
 
 void DeferredRenderer::rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, VkDescriptorSet materialSet,
                                          VkDescriptorSet rtSceneSet, const RtSettings &rt) {
   hdr->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
   if (!rtHistoryValid) { // fresh targets: history images enter GENERAL once and are then kept
     for (LveImage *image : {rawLight.get(), filterA.get(), filterB.get(), history[0].get(), history[1].get(),
-                            geometry[0].get(), geometry[1].get(), moments[0].get(), moments[1].get()})
+                            geometry[0].get(), geometry[1].get(), moments[0].get(), moments[1].get(),
+                            reservoirLight[0].get(), reservoirLight[1].get(), reservoirData[0].get(),
+                            reservoirData[1].get(), reservoirLightTemp.get(), reservoirDataTemp.get()})
       image->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
   }
   rtParity = 1 - rtParity;
-  RtPush push{rt.mode, rt.bounces, rt.samples, 0, rt.alphaMin, (rt.reset || !rtHistoryValid) ? 1 : 0, 0, rt.sunCone};
+  RtPush push{rt.mode, rt.bounces, rt.samples, 0, rt.alphaMin, (rt.reset || !rtHistoryValid) ? 1 : 0, 0, rt.sunCone,
+              rt.restir ? 1 : 0, {0, 0, 0}};
   rtHistoryValid = true;
 
   VkDescriptorSet sets[] = {globalSet, rtSets[rtParity], materialSet, rtSceneSet};
@@ -413,6 +435,8 @@ void DeferredRenderer::rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet gl
     vkCmdDispatch(cmd, groups(size.width, 8), groups(size.height, 8), 1);
     fullBarrier(cmd);
   };
+  run(rtRestirTemporal); // block-light reservoirs: fresh + last frame's
+  run(rtRestirSpatial);  // + neighbours'
   run(rtTrace);
   run(rtTemporal);
   constexpr int ATROUS_ITERATIONS = 4; // even: the result ends in filterB

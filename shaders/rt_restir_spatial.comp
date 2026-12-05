@@ -1,0 +1,60 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// ReSTIR, step 2: merges the reservoirs of 4 random similar neighbours (same normal, similar
+// depth) within 24 pixels. Output: the final reservoirs ("Cur"), shaded by rt_trace.comp and
+// reused next frame.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "global_ubo.glsl"
+#include "chunk_common.glsl"
+#include "sky.glsl"
+#include "lighting.glsl"
+#include "rt_common.glsl"
+#include "rt_pass.glsl"
+#include "rt_surface.glsl"
+#include "restir.glsl"
+
+float viewDepthAt(ivec2 p) {
+  float depth = texelFetch(gDepth, p, 0).r;
+  if (depth >= 1.0)
+    return -1.0;
+  float viewDepth;
+  reconstruct(p, depth, viewDepth);
+  return viewDepth;
+}
+
+void main() {
+  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+  if (!insideViewport(pixel))
+    return;
+  vec3 position, n;
+  uvec4 normalBlock;
+  if (!primarySurface(pixel, position, n, normalBlock)) {
+    imageStore(reservoirLightCur, pixel, vec4(0.0));
+    imageStore(reservoirDataCur, pixel, vec4(0.0));
+    return;
+  }
+  uint rng = uint(pixel.x) * 15485863u + uint(pixel.y) * 32452843u + uint(ubo.lightParams.z) * 49979687u + 3u;
+  rng = pcg(rng);
+
+  Reservoir own = packedReservoir(imageLoad(reservoirLightTemp, pixel), imageLoad(reservoirDataTemp, pixel));
+  Reservoir r = emptyReservoir();
+  mergeReservoir(r, own, position, n, rng);
+  float depth = viewDepthAt(pixel);
+  uint normalIndex = normalBlock.x & 7u;
+  for (int k = 0; k < 4; k++) {
+    float angle = random01(rng) * 6.2831853, radius = 24.0 * sqrt(random01(rng));
+    ivec2 q = pixel + ivec2(round(vec2(cos(angle), sin(angle)) * radius));
+    if (!insideViewport(q) || q == pixel)
+      continue;
+    float qDepth = viewDepthAt(q);
+    if (qDepth < 0.0 || abs(qDepth - depth) > 0.1 * depth || (texelFetch(gNormal, q, 0).x & 7u) != normalIndex)
+      continue;
+    mergeReservoir(r, packedReservoir(imageLoad(reservoirLightTemp, q), imageLoad(reservoirDataTemp, q)), position,
+                   n, rng);
+  }
+  finalizeReservoir(r, position, n);
+  imageStore(reservoirLightCur, pixel, r.light);
+  imageStore(reservoirDataCur, pixel, vec4(r.weightSum, r.count, r.W, 0.0));
+}

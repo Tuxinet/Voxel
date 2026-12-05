@@ -52,6 +52,7 @@ struct Settings {
   int pathBounces = 4;
   int pathSamples = 1;
   bool rtDenoise = true;
+  bool restir = true; // ReSTIR block light (else plain per-pixel light sampling)
   float sunAngle = 1.2f; // degrees: angular radius used for soft RT sun shadows
   bool shadows = true;
   float shadowDistance = 256.f; // blocks covered by the shadow cascades

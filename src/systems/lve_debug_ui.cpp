@@ -353,6 +353,8 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
       }
       if (settings.renderPath != 0) {
         ImGui::Checkbox("Denoiser", &settings.rtDenoise);
+        ImGui::SameLine();
+        ImGui::Checkbox("ReSTIR block light", &settings.restir);
         ImGui::SliderFloat("Sun size", &settings.sunAngle, 0.f, 5.f, "%.2f deg");
         ImGui::Text("RT: %u instances, %zu BLAS builds pending, %u samples", stats.rtInstances, stats.rtPendingBuilds,
                     stats.rtSamples);

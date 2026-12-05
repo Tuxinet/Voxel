@@ -550,6 +550,7 @@ void FirstApp::run() {
         rt.reset = reset;
         rt.denoise = settings.rtDenoise && !reference;
         rt.sunCone = glm::radians(settings.sunAngle);
+        rt.restir = settings.restir;
         deferred.rayTracedLighting(commandBuffer, frameInfo.globaleDescriptorSet, chunkRenderSystem.getMaterialSet(),
                                    rtSet, rt);
       }
