@@ -210,9 +210,9 @@ the flame box uses the torch material (emissive). Walks (1.4 b/s for 2–7 s), h
 single blocks, won't walk off drops > 3 blocks, flees (4.2 b/s, 6 s) with knockback when hit,
 dies after 3 hits (topples over). Left click hits the nearest mob under the crosshair if it's
 closer than the targeted block (`PlayerController::takeAttack`, press edge). Spawns every 0.75 s
-(max 12) 12–40 blocks away on a solid floor with 2 free blocks, only in the dark: nothing opaque
-above within 64 blocks counts as open sky, allowed only when `daylight` < 0.25. Despawns beyond 96
-blocks. Hitbox 0.6 × 1.8, own copy of the player's axis-separated collision.
+(max 12) 12–40 blocks away on a solid floor with 2 free blocks, **only underground** (something
+opaque above within 64 blocks), day or night. Despawns beyond 96 blocks. The overlay shows the
+mob count. Hitbox 0.6 × 1.8, own copy of the player's axis-separated collision.
 - Model: boxes in `ChunkVertex` format (material `BlockState::ENTITY`, white SNOW tile tinted),
   one mesh per part, limbs rotated about hip/shoulder pivots (walk swing). Drawn by
   `ChunkRenderSystem::renderEntities` (`mob.vert` = `chunk_vertex.glsl` with `ENTITY`: rotated
@@ -220,7 +220,9 @@ blocks. Hitbox 0.6 × 1.8, own copy of the player's axis-separated collision.
   into the raster shadow cascades. G-buffer normal index 7 = custom normal, octahedral in z/w
   (`gbufferNormal`). Raster light: open sky above the head + emitters within 15 blocks.
 - RT: one rest-pose mesh per mob kind, BLAS cached by `RtScene::meshBlas`, one TLAS instance per
-  mob with its transform (hit normals use the instance's object-to-world). Mob pixels keep a
+  mob with its transform and instance mask 0x02 (terrain 0x01): shadow rays to carried lights use
+  `MASK_TERRAIN`, so a mob doesn't shadow its own lighter (its beard sits in front of the face);
+  sun/emitter rays use all masks (mobs cast shadows) (hit normals use the instance's object-to-world). Mob pixels keep a
   2-frame history in `rt_temporal.comp` (reprojection only follows the camera).
 - `VOXEL_MOB_TEST=1` (+ `VOXEL_TEST_STRUCTURES=1`) places three on the pavilion floor, standing still
   for 30 s (pose `41,138.6,41,-0.2,0.8`). Approach test: `VOXEL_CAMERA="44,138.6,28,-0.1,0"

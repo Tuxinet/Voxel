@@ -37,8 +37,8 @@ struct EntityInstance {
 // BALLEFAR: a bearded dad in a red flannel shirt, jeans and a cap. Passive: wanders around
 // (preferring the darkest way), steps up single blocks, avoids drops, flees for a while when
 // hit, dies after 3 hits. When the player comes close he stops, looks at them and holds a lit
-// lighter at his mouth for ~10 seconds (a real light source), then wanders on. Spawns in the
-// dark (the darkest of a few candidate spots): underground or on the surface at night.
+// lighter at his mouth for ~10 seconds (a real light source), then wanders on. Spawns only
+// underground (caves, mineshafts...), in the darkest of a few candidate spots, day or night.
 class MobSystem {
 public:
   static constexpr float WIDTH = 0.6f;

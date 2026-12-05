@@ -80,9 +80,13 @@ int classifyCandidate(rayQueryEXT q, out vec3 pass) {
 
 // Light transmitted from origin to origin + dir * maxT: 0 if something opaque is in the way,
 // tinted by any glass on the way.
-vec3 traceTransmittance(vec3 origin, vec3 dir, float maxT) {
+// Instance masks (RtScene): terrain 0x01, mobs 0x02.
+const uint MASK_ALL = 0xFFu;
+const uint MASK_TERRAIN = 0x01u;
+
+vec3 traceTransmittance(vec3 origin, vec3 dir, float maxT, uint mask) {
   rayQueryEXT q;
-  rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, origin, 0.0, dir, maxT);
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, mask, origin, 0.0, dir, maxT);
   vec3 transmittance = vec3(1.0);
   while (rayQueryProceedEXT(q)) {
     if (rayQueryGetIntersectionTypeEXT(q, false) != gl_RayQueryCandidateIntersectionTriangleEXT)
@@ -96,6 +100,8 @@ vec3 traceTransmittance(vec3 origin, vec3 dir, float maxT) {
   }
   return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? transmittance : vec3(0.0);
 }
+
+vec3 traceTransmittance(vec3 origin, vec3 dir, float maxT) { return traceTransmittance(origin, dir, maxT, MASK_ALL); }
 
 float traceVisibility(vec3 origin, vec3 dir, float maxT) {
   vec3 t = traceTransmittance(origin, dir, maxT);
@@ -289,7 +295,8 @@ vec3 dynamicLight(vec3 position, vec3 n, inout uint rng) {
   }
   if (chosenTarget <= 0.0)
     return vec3(0.0);
-  vec3 visible = traceTransmittance(position, chosenDir, max(chosenDistance - 0.05, 0.0));
+  // Carried lights are held right at a mob's face: mobs don't shadow them (the beard would).
+  vec3 visible = traceTransmittance(position, chosenDir, max(chosenDistance - 0.05, 0.0), MASK_TERRAIN);
   return chosenContribution * visible / chosenTarget * weightSum;
 }
 

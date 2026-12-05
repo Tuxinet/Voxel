@@ -338,6 +338,7 @@ void FirstApp::run() {
     stats.rtInstances = rtScene ? rtScene->instanceCount() : 0;
     stats.rtPendingBuilds = rtScene ? rtScene->pendingBuilds() : 0;
     stats.rtSamples = accumulatedFrames;
+    stats.mobs = mobs.count();
     stats.eye = camera.getPosition();
     stats.velocity = player.getVelocity();
     stats.chunk = {LveChunk::getChunkPositionX(stats.eye.x), LveChunk::getChunkPositionZ(stats.eye.z)};

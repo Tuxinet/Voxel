@@ -364,7 +364,7 @@ void MobSystem::think(Mob &mob, float dt, LveWorld &world, glm::vec3 playerFeet)
 
 void MobSystem::trySpawn(LveWorld &world, glm::vec3 playerFeet, float daylight) {
   // A random column 12..40 blocks away; a 2-block air gap with a solid floor near the player's
-  // height, in the dark: no sky above (underground) or at night.
+  // height, underground (something opaque above within 64 blocks).
   const float angle = random01(spawnRng) * 6.2831853f;
   const float distance = 12.f + 28.f * random01(spawnRng);
   const int x = blockIndex(playerFeet.x + std::sin(angle) * distance);
@@ -387,8 +387,8 @@ void MobSystem::trySpawn(LveWorld &world, glm::vec3 playerFeet, float daylight) 
     bool covered = false;
     for (int up = 2; up < 64 && y - up >= 0 && !covered; up++)
       covered = isOpaque(world.getBlock(x, y - up, z));
-    if (!covered && daylight > 0.25f)
-      continue;
+    if (!covered)
+      continue; // underground only (caves, mineshafts...), day or night
     const float b = brightness(world, {x, y - 1, z}, daylight);
     if (b < bestBrightness) {
       bestBrightness = b;

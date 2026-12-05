@@ -344,7 +344,7 @@ void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std:
     const float transform[3][4] = {{1.f, 0.f, 0.f, t.x}, {0.f, 1.f, 0.f, t.y}, {0.f, 0.f, 1.f, t.z}};
     std::memcpy(&instance.transform, transform, sizeof(transform));
     instance.instanceCustomIndex = instances;
-    instance.mask = 0xFF;
+    instance.mask = 0x01; // terrain
     instance.instanceShaderBindingTableRecordOffset = 0;
     instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
     instance.accelerationStructureReference = blas.address;
@@ -361,7 +361,7 @@ void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std:
       for (int col = 0; col < 4; col++)
         instance.transform.matrix[row][col] = m[col][row];
     instance.instanceCustomIndex = instances;
-    instance.mask = 0xFF;
+    instance.mask = 0x02; // mobs (rt_common.glsl masks)
     instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
     instance.accelerationStructureReference = entityBlas[i]->address;
     instanceData[instances] = instance;
