@@ -281,6 +281,8 @@ void MobSystem::physics(Mob &mob, float dt, LveWorld &world) {
                                                 blockIndex(mob.feet.z)));
     if (inWater)
       mob.velocity.y = std::max(mob.velocity.y - 10.f * h, -2.f); // paddle up
+    else if (mob.onGround && mob.velocity.y >= 0.f)
+      mob.velocity.y = 0.f; // resting (see PlayerController::step)
     else
       mob.velocity.y = std::min(mob.velocity.y + GRAVITY * h, 60.f);
 

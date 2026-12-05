@@ -238,6 +238,11 @@ void PlayerController::step(float h, glm::vec2 wishVelocity, bool jumpHeld) {
   if (inWater) {
     velocity.y += WATER_GRAVITY * h;
     velocity.y *= std::exp(-WATER_DRAG * h);
+  } else if (onGround && velocity.y >= 0.f) {
+    // Resting: no gravity step (it would sink a fraction of a millimetre into the floor and
+    // snap back every frame: a camera jitter that also kept resetting RT accumulation). The
+    // ground probe below notices when the floor goes away.
+    velocity.y = 0.f;
   } else {
     velocity.y = std::min(velocity.y + tuning.gravity * h, TERMINAL_VELOCITY);
   }

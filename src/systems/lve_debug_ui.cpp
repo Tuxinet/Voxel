@@ -192,6 +192,8 @@ void LveDebugUi::buildOverlay(const DebugStats &stats) {
       ImGui::Text("Target %d, %d, %d", stats.target.x, stats.target.y, stats.target.z);
     ImGui::Text("Edits %zu blocks changed", stats.blockEdits);
     ImGui::Text("Mobs  %zu", stats.mobs);
+    if (stats.rtSamples > 0)
+      ImGui::Text("RT    %u frames accumulated", stats.rtSamples);
     ImGui::Separator();
     ImGui::Text("Chunks  %zu loaded, %zu drawn (frustum culled)", stats.loadedChunks, stats.visibleChunks);
     ImGui::Text("Uploads %zu pending", stats.pendingUploads);

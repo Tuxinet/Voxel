@@ -243,7 +243,9 @@ sprint 5.6 blocks/s, gravity 32, jump ~1.25 blocks). Hitbox 0.6 × 1.8 × 0.6, e
 `feet` is the hitbox's bottom centre (−Y up, so the box spans `[feet.y − 1.8, feet.y]`).
 - Physics runs in fixed 1/240 s steps (frame time capped at 0.1 s), resolving x, z, then y
   separately and snapping against the blocking face with a 0.001 `SKIN`; `onGround` comes
-  from a probe just below the feet (a resting player never actually touches the floor).
+  from a probe just below the feet (a resting player never actually touches the floor). While
+  resting there's no gravity step: it used to sink ~1 mm and snap back every frame, a camera
+  jitter that also reset RT reference accumulation every frame (mobs do the same).
 - Solid for collision: any block with a render layer that isn't a fluid (`absorption > 0`).
 - Water: body centre in water → weak gravity + drag; feet in water + Space → swim up, or a
   full jump when pushing against a ledge (otherwise you bob at the surface forever).
@@ -356,7 +358,7 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   the view, sun, settings and BLASes stay unchanged (`accumulatedFrames` in the UI).
 - RT denoising (`DeferredRenderer::rayTracedLighting`): `rt_temporal.comp` reprojects through
   `previousViewProjection` (the world is static), rejects on view depth / normal mismatch, blends
-  with `max(1/n, alphaMin)` (0.1 hybrid, 0.08 path traced, 0 reference) → `rt_atrous.comp`
+  with `max(1/n, alphaMin)` (0.03 hybrid, 0.02 path traced, 0 reference) → `rt_atrous.comp`
   4 iterations (5×5 B3, steps 1–8, depth/normal/luminance stops, weaker as samples accumulate;
   off in reference) → `rt_resolve.comp`: albedo × light + emission, fog, sky, debug views.
   History images live in GENERAL and ping-pong by frame parity (two descriptor sets).

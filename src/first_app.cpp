@@ -545,7 +545,8 @@ void FirstApp::run() {
         rt.mode = renderPath == 2 ? 1 : 0;
         rt.bounces = settings.pathBounces;
         rt.samples = settings.pathSamples;
-        rt.alphaMin = reference ? 0.f : (renderPath == 2 ? 0.08f : 0.1f);
+        // History length while nothing moves: ~33 frames hybrid, ~50 path traced (reference: all).
+        rt.alphaMin = reference ? 0.f : (renderPath == 2 ? 0.02f : 0.03f);
         rt.reset = reset;
         rt.denoise = settings.rtDenoise && !reference;
         rt.sunCone = glm::radians(settings.sunAngle);
