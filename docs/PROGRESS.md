@@ -26,10 +26,10 @@ See [GAMEPLAY_MULTIPLAYER_PLAN.md](GAMEPLAY_MULTIPLAYER_PLAN.md) for the full de
 - [x] `WorldGenerator` updates (bedrock, copper ore, clay, sandstone, spruce trees) + `WorldGenTest` pass
 
 ## Milestone 3: Item Registry, Inventory, Crafting, Smelting & Block Entities
-- [ ] `ItemRegistry` (~125+ items + block drop tables) (`src/game/item_types.*`)
-- [ ] `Inventory` (hotbar, backpack, armor, click/split/merge/shift-transfer, durability) (`src/game/inventory.*`)
-- [ ] `RecipeRegistry` (2×2 & 3×3 shaped w/ trim & mirror, tags, shapeless, smelting, fuels) (`src/game/recipe_registry.*`)
-- [ ] `BlockEntityMap` (Furnace ticking + Chest 27-slot) (`src/game/block_entity.*`)
+- [x] `ItemRegistry` (~141 items + block drop tables) (`src/game/item_types.*`)
+- [x] `Inventory` (hotbar, backpack, armor, click/split/merge/shift-transfer, durability) (`src/game/inventory.*`)
+- [x] `RecipeRegistry` (2×2 & 3×3 shaped w/ trim & mirror, tags, shapeless, smelting, fuels) (`src/game/recipe_registry.*`)
+- [x] `BlockEntityMap` (Furnace ticking + Chest 27-slot) (`src/game/block_entity.*`)
 
 ## Milestone 4: Survival Vitals, Mining, Combat, 3D Dropped Items & Headless Mobs
 - [ ] `PlayerVitals` (Health, Hunger, Saturation, Exhaustion, Breath, Fall/Lava/Drown, Armor) (`src/game/player_vitals.*`)
