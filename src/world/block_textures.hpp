@@ -7,7 +7,7 @@ namespace lve::tex {
 constexpr uint32_t TILE_SIZE = 16;
 constexpr uint32_t SHEET_COLUMNS = 8;
 constexpr uint32_t SHEET_ROWS = 13;
-constexpr uint32_t TILE_COUNT = 98;
+constexpr uint32_t TILE_COUNT = 102;
 
 constexpr uint32_t STONE = 0;
 constexpr uint32_t DIRT = 1;
@@ -107,4 +107,8 @@ constexpr uint32_t WASHING_MACHINE_FRONT = 94;
 constexpr uint32_t OIL_DRUM_TOP = 95;
 constexpr uint32_t OIL_DRUM_SIDE = 96;
 constexpr uint32_t GARAGE_PORTAL = 97;
+constexpr uint32_t FIRE_0 = 98;
+constexpr uint32_t FIRE_1 = 99;
+constexpr uint32_t FIRE_2 = 100;
+constexpr uint32_t FIRE_3 = 101;
 } // namespace lve::tex

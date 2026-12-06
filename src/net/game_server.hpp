@@ -7,6 +7,7 @@
 #include "game/inventory.hpp"
 #include "game/mob_sim.hpp"
 #include "game/player_vitals.hpp"
+#include "game/weather.hpp"
 #include "game/world_persistence.hpp"
 #include "local_transport.hpp"
 #include "nat_mapper.hpp"
@@ -38,6 +39,7 @@ struct ServerConfig {
   bool timePaused = false;
   float initialTimeOfDay = 10.f;
   bool initialTimeOverridesSave = false; // VOXEL_TIME: ignore the time stored in the world save
+  WeatherMode initialWeatherMode = WeatherMode::Auto;
 };
 
 // Authoritative 20 TPS voxel survival server.
@@ -150,6 +152,12 @@ private:
   void syncContainerViewers(Dimension d, glm::ivec3 pos);
   void broadcastSnapshots();
   std::vector<uint8_t> worldTimePacket() const;
+  std::vector<uint8_t> weatherPacket() const;
+
+  // Weather (overworld): the cycle, lightning strikes near players, and the fires they start.
+  void updateWeather(float dt);
+  void strikeLightning(glm::vec3 nearFeet, bool close);
+  void ignite(glm::ivec3 pos);
 
   void loadWorldIfPresent();
   bool saveWorldLocked();
@@ -172,6 +180,16 @@ private:
   uint64_t tickCount = 0;
   float autosaveTimer = 0.f;
   float timeSyncTimer = 0.f;
+
+  struct ActiveFire {
+    glm::ivec3 pos{0};
+    float timeLeft = 0.f;
+    float spreadTimer = 0.f;
+  };
+  static constexpr size_t MAX_FIRES = 48;
+  WeatherCycle weather;
+  float lightningTimer = 4.f;
+  std::vector<ActiveFire> fires;
 
   std::atomic<bool> running{false};
   std::atomic<bool> networkOpen{false};

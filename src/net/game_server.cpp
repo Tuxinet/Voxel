@@ -32,6 +32,7 @@ glm::vec3 spawnFeetFor(ServerWorld &world, glm::ivec2 col) {
 } // namespace
 
 GameServer::GameServer(ServerConfig config) : cfg{std::move(config)}, timeOfDay{cfg.initialTimeOfDay} {
+  weather.setMode(cfg.initialWeatherMode);
   dimensions[static_cast<size_t>(Dimension::Overworld)] =
       std::make_unique<DimensionState>(cfg.seed, Dimension::Overworld);
   dimensions[static_cast<size_t>(Dimension::BallefarGarage)] =
@@ -59,6 +60,129 @@ std::vector<uint8_t> GameServer::worldTimePacket() const {
   return w.buf;
 }
 
+std::vector<uint8_t> GameServer::weatherPacket() const {
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::S2C_Weather));
+  w.writeU8(static_cast<uint8_t>(weather.kind()));
+  w.writeU8(static_cast<uint8_t>(weather.mode()));
+  return w.buf;
+}
+
+void GameServer::ignite(glm::ivec3 pos) {
+  if (fires.size() >= MAX_FIRES)
+    return;
+  ServerWorld &world = overworld().world;
+  world.setBlock(pos, BlockState::FIRE);
+  broadcastBlockUpdate(Dimension::Overworld, pos, BlockState::FIRE);
+  // Rain shortens fires (they're mostly started during thunderstorms).
+  const float rain = weatherLevels(weather.kind()).rain;
+  fires.push_back({pos, randRange(rngState, 3.f, 8.f) * (1.f - 0.45f * rain), randRange(rngState, 0.4f, 0.9f)});
+}
+
+void GameServer::strikeLightning(glm::vec3 nearFeet, bool close) {
+  ServerWorld &world = overworld().world;
+  const float angle = randRange(rngState, 0.f, 6.2831853f);
+  const float u = randRange(rngState, 0.f, 1.f);
+  const float distance = close ? 6.f + 22.f * u : 24.f + 170.f * std::pow(u, 1.4f);
+  const int32_t x = static_cast<int32_t>(std::floor(nearFeet.x + std::cos(angle) * distance));
+  const int32_t z = static_cast<int32_t>(std::floor(nearFeet.z + std::sin(angle) * distance));
+  int32_t y = 0;
+  BlockState hit = BlockState::AIR;
+  for (; y < CHUNK_SIZE_Y; y++) {
+    hit = world.getBlock(x, y, z);
+    if (hit != BlockState::AIR)
+      break;
+  }
+  if (y >= CHUNK_SIZE_Y)
+    return;
+
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::S2C_Lightning));
+  w.writeVec3({static_cast<float>(x), y - 0.5f, static_cast<float>(z)});
+  w.writeU32(static_cast<uint32_t>(randRange(rngState, 0.f, 16777215.f)));
+  broadcastToDimension(Dimension::Overworld, Channel::Reliable, w.buf);
+
+  // Effects: plants and leaves catch fire, otherwise a fire starts on top; grass is scorched to
+  // dirt and sand sometimes fuses into glass. Water just takes it.
+  if (isWater(hit) || isLava(hit))
+    return;
+  const glm::ivec3 pos{x, y, z};
+  if (isFlammable(hit)) {
+    ignite(pos);
+    return;
+  }
+  if (hit == BlockState::GRASS || hit == BlockState::SNOWY_GRASS) {
+    world.setBlock(pos, BlockState::DIRT);
+    broadcastBlockUpdate(Dimension::Overworld, pos, BlockState::DIRT);
+  } else if ((hit == BlockState::SAND || hit == BlockState::RED_SAND) && randRange(rngState, 0.f, 1.f) < 0.5f) {
+    world.setBlock(pos, BlockState::GLASS);
+    broadcastBlockUpdate(Dimension::Overworld, pos, BlockState::GLASS);
+  }
+  if (y > 0 && blockProperties(hit).solid && world.getBlock(x, y - 1, z) == BlockState::AIR)
+    ignite({x, y - 1, z});
+}
+
+void GameServer::updateWeather(float dt) {
+  if (weather.update(dt, [&] { return randRange(rngState, 0.f, 1.f); }))
+    broadcast(Channel::Reliable, weatherPacket());
+
+  // Lightning every few seconds during thunderstorms, near a random overworld player.
+  if (weather.kind() == WeatherKind::Thunder) {
+    lightningTimer -= dt;
+    if (lightningTimer <= 0.f) {
+      lightningTimer = randRange(rngState, 3.f, 11.f);
+      std::vector<glm::vec3> players;
+      for (const auto &[peer, p] : sessions)
+        if (p.authenticated && p.dimension == Dimension::Overworld && !p.vitals.dead)
+          players.push_back(p.feet);
+      if (!players.empty()) {
+        const size_t i = std::min(players.size() - 1, static_cast<size_t>(randRange(rngState, 0.f, 1.f) * players.size()));
+        strikeLightning(players[i], randRange(rngState, 0.f, 1.f) < 0.15f);
+      }
+    }
+  }
+
+  // Fires: spread to flammable neighbours (less in rain), burn out to air, scorch grass below.
+  if (fires.empty())
+    return;
+  ServerWorld &world = overworld().world;
+  const float rain = weatherLevels(weather.kind()).rain;
+  std::vector<glm::ivec3> spread;
+  for (auto it = fires.begin(); it != fires.end();) {
+    if (world.getBlock(it->pos.x, it->pos.y, it->pos.z) != BlockState::FIRE) { // put out (water, broken)
+      it = fires.erase(it);
+      continue;
+    }
+    it->spreadTimer -= dt;
+    if (it->spreadTimer <= 0.f) {
+      it->spreadTimer = randRange(rngState, 0.5f, 1.1f);
+      static const glm::ivec3 NEIGHBOURS[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+      for (const glm::ivec3 &d : NEIGHBOURS) {
+        const glm::ivec3 n = it->pos + d;
+        if (isFlammable(world.getBlock(n.x, n.y, n.z)) && randRange(rngState, 0.f, 1.f) < 0.3f * (1.f - 0.6f * rain))
+          spread.push_back(n);
+      }
+    }
+    it->timeLeft -= dt;
+    if (it->timeLeft <= 0.f) {
+      world.setBlock(it->pos, BlockState::AIR);
+      broadcastBlockUpdate(Dimension::Overworld, it->pos, BlockState::AIR);
+      const glm::ivec3 below = it->pos + glm::ivec3{0, 1, 0}; // -Y is up: +1 is the block below
+      const BlockState b = world.getBlock(below.x, below.y, below.z);
+      if (b == BlockState::GRASS || b == BlockState::SNOWY_GRASS) {
+        world.setBlock(below, BlockState::DIRT);
+        broadcastBlockUpdate(Dimension::Overworld, below, BlockState::DIRT);
+      }
+      it = fires.erase(it);
+      continue;
+    }
+    ++it;
+  }
+  for (const glm::ivec3 &n : spread)
+    if (isFlammable(world.getBlock(n.x, n.y, n.z)))
+      ignite(n);
+}
+
 void GameServer::loadWorldIfPresent() {
   if (cfg.worldDir.empty())
     return;
@@ -71,7 +195,12 @@ void GameServer::loadWorldIfPresent() {
                         BlockEntityMap &be, std::vector<DroppedItem> &drops,
                         const std::vector<BoatSnapshot> &bSnaps) {
     ds.world.reset(loaded.seed, d);
-    ds.world.editsMut().applyBatch(edits);
+    // Fires are transient (their timers aren't saved): a saved one is gone.
+    auto withoutFire = edits;
+    for (auto &[pos, state] : withoutFire)
+      if (state == BlockState::FIRE)
+        state = BlockState::AIR;
+    ds.world.editsMut().applyBatch(withoutFire);
     ds.blockEntities = std::move(be);
     ds.droppedItems.clear();
     uint32_t maxDropId = 1;
@@ -688,6 +817,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
       w.writeU8(static_cast<uint8_t>(p.dimension));
       sendToPeer(peer, isLocal, Channel::Reliable, w.buf);
       sendToPeer(peer, isLocal, Channel::Reliable, worldTimePacket());
+      sendToPeer(peer, isLocal, Channel::Reliable, weatherPacket());
     }
 
     // Stream existing block edits for the player's current dimension.
@@ -1156,6 +1286,21 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     break;
   }
 
+  case PacketType::C2S_AdminSetWeather: {
+    if (!p.isLocal)
+      break;
+    const uint8_t mode = r.readU8();
+    const bool strike = r.readBool();
+    if (!r.ok() || mode >= static_cast<uint8_t>(WeatherMode::Count))
+      break;
+    weather.setMode(static_cast<WeatherMode>(mode));
+    weather.update(0.f, [&] { return randRange(rngState, 0.f, 1.f); });
+    broadcast(Channel::Reliable, weatherPacket());
+    if (strike && p.dimension == Dimension::Overworld)
+      strikeLightning(p.feet, true);
+    break;
+  }
+
   case PacketType::C2S_PlaceBoat: {
     const glm::vec3 pos = r.readVec3();
     const float yaw = r.readF32();
@@ -1435,6 +1580,7 @@ void GameServer::tickOnce(float dt) {
     timeOfDay = std::fmod(timeOfDay + dt * 24.f / (cfg.dayLengthMinutes * 60.f), 24.f);
 
   const float daylight = skyAt(timeOfDay).daylight;
+  updateWeather(dt);
 
   // Tick boats in each dimension first so seated players inherit updated boat seat position.
   for (size_t di = 0; di < static_cast<size_t>(Dimension::Count); di++) {
@@ -1593,6 +1739,7 @@ void GameServer::tickOnce(float dt) {
   if (timeSyncTimer >= 2.f) {
     timeSyncTimer = 0.f;
     broadcast(Channel::Unreliable, worldTimePacket());
+    broadcast(Channel::Unreliable, weatherPacket());
   }
 
   // Periodic autosave.

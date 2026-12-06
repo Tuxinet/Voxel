@@ -4,6 +4,7 @@
 #include <glm/glm.hpp>
 
 // std
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
 
@@ -100,7 +101,7 @@ DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout glob
 DeferredRenderer::~DeferredRenderer() {
   dlss.reset();
   VkDevice dev = lveDevice.device();
-  for (Pass *pass : {&lightingPass, &exposurePass, &bloomDownPass, &bloomUpPass, &skyShPass, &dlssMotionPass, &rtTrace,
+  for (Pass *pass : {&lightingPass, &exposurePass, &bloomDownPass, &bloomUpPass, &skyShPass, &dlssMotionPass, &weatherPass, &rtTrace,
                      &rtTemporal, &rtAtrous, &rtResolve, &rtRestirTemporal, &rtRestirSpatial, &rrPrep}) {
     pass->pipeline.reset();
     vkDestroyPipelineLayout(dev, pass->layout, nullptr);
@@ -166,6 +167,22 @@ void DeferredRenderer::createPasses(VkDescriptorSetLayout globalSetLayout, VkDes
   dlssMotionPass.layout = makeLayout({globalSetLayout, dlssMotionPass.setLayout->getDescriptorSetLayout()}, 0);
   dlssMotionPass.pipeline =
       std::make_unique<LveComputePipeline>(lveDevice, "shaders/dlss_motion.comp.spv", dlssMotionPass.layout);
+
+  weatherPass.setLayout = LveDescriptorSetLayout::Builder(lveDevice)
+                              .addBinding(0, STORAGE, COMPUTE)
+                              .addBinding(1, SAMPLED, COMPUTE)
+                              .addBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, COMPUTE)
+                              .build();
+  weatherPass.layout = makeLayout({globalSetLayout, weatherPass.setLayout->getDescriptorSetLayout()}, 0);
+  weatherPass.pipeline = std::make_unique<LveComputePipeline>(lveDevice, "shaders/weather.comp.spv", weatherPass.layout);
+  for (size_t f = 0; f < weatherBuffers.size(); f++) {
+    weatherBuffers[f] = std::make_unique<LveBuffer>(lveDevice, WEATHER_DATA_BYTES, 1, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    weatherBuffers[f]->map();
+    for (auto &set : weatherSets[f])
+      pool->allocateDescriptor(weatherPass.setLayout->getDescriptorSetLayout(), set);
+  }
 
   exposurePass.setLayout = LveDescriptorSetLayout::Builder(lveDevice)
                                .addBinding(0, SAMPLED, COMPUTE)
@@ -355,6 +372,19 @@ void DeferredRenderer::writeDescriptors() {
         .writeImage(1, &mv)
         .writeImage(2, &out)
         .overwrite(dlssMotionSet);
+  }
+  for (size_t f = 0; f < weatherBuffers.size(); f++) {
+    for (int afterDlss = 0; afterDlss < 2; afterDlss++) {
+      auto out = storage(*hdr);
+      auto d = sampled(nearestSampler, *depth,
+                       afterDlss ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
+      auto buffer = weatherBuffers[f]->descriptorInfo();
+      LveDescriptorWriter(*weatherPass.setLayout, *pool)
+          .writeImage(0, &out)
+          .writeImage(1, &d)
+          .writeBuffer(2, &buffer)
+          .overwrite(weatherSets[f][afterDlss]);
+    }
   }
   {
     auto h = sampled(nearestSampler, *hdr, VK_IMAGE_LAYOUT_GENERAL);
@@ -641,6 +671,15 @@ void DeferredRenderer::runDLSS(VkCommandBuffer cmd, VkDescriptorSet globalSet, g
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
     hdr->transition(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
   }
+  fullBarrier(cmd);
+}
+
+void DeferredRenderer::weather(VkCommandBuffer cmd, VkDescriptorSet globalSet, int frameIndex, const void *data) {
+  std::memcpy(weatherBuffers[frameIndex]->getMappedMemory(), data, WEATHER_DATA_BYTES);
+  weatherPass.pipeline->bind(cmd);
+  VkDescriptorSet sets[] = {globalSet, weatherSets[frameIndex][dlssActive() ? 1 : 0]};
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, weatherPass.layout, 0, 2, sets, 0, nullptr);
+  vkCmdDispatch(cmd, groups(displaySize.width, 8), groups(displaySize.height, 8), 1);
   fullBarrier(cmd);
 }
 

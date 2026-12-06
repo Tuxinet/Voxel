@@ -6,9 +6,11 @@
 #include "engine/lve_game_object.hpp"
 #include "engine/lve_model.hpp"
 #include "engine/lve_swap_chain.hpp"
+#include "audio/lve_audio.hpp"
 #include "game/world_persistence.hpp"
 #include "gameplay/entity_renderer.hpp"
 #include "gameplay/player_controller.hpp"
+#include "gameplay/weather_fx.hpp"
 #include "net/game_client.hpp"
 #include "net/game_server.hpp"
 #include "render/chunk_render_system.hpp"
@@ -206,6 +208,7 @@ void FirstApp::run() {
   serverCfg.dayLengthMinutes = settings.dayLengthMinutes;
   serverCfg.timePaused = settings.timePaused;
   serverCfg.initialTimeOverridesSave = std::getenv("VOXEL_TIME") != nullptr;
+  serverCfg.initialWeatherMode = static_cast<WeatherMode>(settings.weatherMode);
 
   auto localServer = std::make_unique<GameServer>(serverCfg);
   if (std::getenv("VOXEL_MOB_TEST"))
@@ -213,6 +216,17 @@ void FirstApp::run() {
   localServer->startBackground();
 
   GameClient client;
+  LveAudio audio;
+  WeatherFx weatherFx;
+  // Rain map, bolt segments and colour for the weather pass (DeferredRenderer::weather).
+  struct WeatherGpuData {
+    glm::vec4 header;
+    glm::vec4 boltColor;
+    WeatherFx::Segment segments[WeatherFx::MAX_SEGMENTS];
+    float rainTop[WeatherFx::RAIN_MAP_SIZE * WeatherFx::RAIN_MAP_SIZE];
+  };
+  static_assert(sizeof(WeatherGpuData) == DeferredRenderer::WEATHER_DATA_BYTES, "weather.comp layout");
+  auto weatherGpu = std::make_unique<WeatherGpuData>();
   auto connectToLocal = [&]() { client.connectLocal(localServer->attachLocalClient(), username); };
 
   // Optional env var VOXEL_JOIN="host:port" joins a remote server directly at startup.
@@ -312,8 +326,10 @@ void FirstApp::run() {
       world.reset(reset->seed, reset->dimension);
       sceneCut = true;
     }
-    for (const auto &[pos, state] : client.takeBlockUpdates())
+    for (const auto &[pos, state] : client.takeBlockUpdates()) {
       world.setBlock(pos, state);
+      weatherFx.markWorldChanged();
+    }
     if (auto kb = client.takeKnockback())
       player.applyKnockback(*kb);
     if (auto tp = client.takeTeleport()) {
@@ -557,8 +573,16 @@ void FirstApp::run() {
       settings.timeOfDay = std::fmod(settings.timeOfDay + frameTime * 24.f / (settings.dayLengthMinutes * 60.f), 24.f);
     }
     const bool inGarage = world.getDimension() == Dimension::BallefarGarage;
-    const SkyState sky = inGarage ? garageSky() : skyAt(settings.timeOfDay);
-    const Fog fog = fogFor(world, camera.getPosition(), settings, sky);
+    weatherFx.update(clampedDt, client, world, camera.getPosition(), !inGarage, audio.available() ? &audio : nullptr,
+                     settings.audioVolume);
+    const WeatherLevels &weatherLevelsNow = weatherFx.levels();
+    const SkyState sky = inGarage ? garageSky()
+                                  : applyWeather(skyAt(settings.timeOfDay), weatherLevelsNow.storm, weatherLevelsNow.clouds);
+    Fog fog = fogFor(world, camera.getPosition(), settings, sky);
+    if (!inGarage && !fog.underwater && settings.distanceFog) { // rain closes in the view
+      fog.start *= 1.f - 0.7f * weatherLevelsNow.rain;
+      fog.end *= 1.f - 0.3f * weatherLevelsNow.rain;
+    }
     lveRenderer.setClearColor(fog.color);
     chunkRenderSystem.sortingEnabled = settings.translucentSorting;
 
@@ -605,7 +629,16 @@ void FirstApp::run() {
     const float prevTimeSetting = settings.timeOfDay;
     const bool prevPausedSetting = settings.timePaused;
     const float prevDayLenSetting = settings.dayLengthMinutes;
+    stats.weather = weatherKindName(client.weatherKind());
+    stats.rain = weatherLevelsNow.rain;
+    stats.storm = weatherLevelsNow.storm;
+    stats.thunder = weatherLevelsNow.thunder;
+    stats.weatherHost = client.isLocal();
+    stats.audioAvailable = audio.available();
+    const int prevWeatherMode = settings.weatherMode;
     const DebugActions actions = debugUi->build(settings, stats);
+    if (client.isLocal() && (settings.weatherMode != prevWeatherMode || actions.strikeLightning))
+      client.sendAdminSetWeather(static_cast<WeatherMode>(settings.weatherMode), actions.strikeLightning);
     if (client.isLocal() && (std::abs(settings.timeOfDay - prevTimeSetting) > 0.05f ||
                              settings.timePaused != prevPausedSetting || settings.dayLengthMinutes != prevDayLenSetting)) {
       client.sendAdminSetTime(settings.timeOfDay, settings.timePaused, settings.dayLengthMinutes);
@@ -793,8 +826,9 @@ void FirstApp::run() {
       // y: seconds since last frame's ubo.time (cloud drift for motion vectors)
       ubo.dlssParams = glm::vec4(mipLodBias, ubo.time - previousUboTime, 0.f, 0.f);
       previousUboTime = ubo.time;
-      ubo.cloudParams = glm::vec4((settings.clouds && !inGarage) ? 1.f : 0.f, settings.cloudCoverage,
-                                  settings.cloudSpeed, (settings.cloudShadows && !inGarage) ? 1.f : 0.f);
+      ubo.cloudParams = glm::vec4((settings.clouds && !inGarage) ? 1.f : 0.f,
+                                  glm::mix(settings.cloudCoverage, 0.97f, weatherLevelsNow.clouds), settings.cloudSpeed,
+                                  (settings.cloudShadows && !inGarage) ? 1.f : 0.f);
       float mistActive = 0.f;
       if (!inGarage && settings.morningFog && settings.morningFogDensity > 0.001f && !fog.underwater) {
         const float timeFactor =
@@ -840,9 +874,21 @@ void FirstApp::run() {
                                   static_cast<float>(frameCounter), settings.distanceFog ? 1.f : 0.f);
       const glm::vec3 luma{0.2126f, 0.7152f, 0.0722f};
       const bool sunMain = glm::dot(sky.sunRadiance, luma) >= glm::dot(sky.moonRadiance, luma);
-      const glm::vec3 toLight = sunMain ? sky.sunDirection : sky.moonDirection;
+      glm::vec3 toLight = sunMain ? sky.sunDirection : sky.moonDirection;
+      glm::vec3 mainRadiance = sunMain ? sky.sunRadiance : sky.moonRadiance;
+      // A lightning bolt brighter than the (storm-dimmed) sun/moon takes over as the main light for
+      // its flash, so every render path shades and shadows the world from it. Clouds don't shadow it.
+      const bool boltMain = !inGarage && glm::dot(weatherFx.boltLightRadiance(), luma) > glm::dot(mainRadiance, luma);
+      if (boltMain) {
+        toLight = weatherFx.boltLightDirection();
+        mainRadiance = weatherFx.boltLightRadiance();
+        ubo.cloudParams.w = 0.f;
+      }
       ubo.lightDirection = glm::vec4(toLight, 0.f);
-      ubo.lightRadiance = glm::vec4(sunMain ? sky.sunRadiance : sky.moonRadiance, 0.f);
+      ubo.lightRadiance = glm::vec4(mainRadiance, 0.f);
+      ubo.weatherParams = glm::vec4(weatherLevelsNow.rain, weatherLevelsNow.storm, inGarage ? 0.f : weatherFx.flashSky(),
+                                    boltMain ? 1.f : 0.f);
+      ubo.lightningFlash = glm::vec4(weatherFx.flashCentre(), weatherFx.flashRadius());
       shadowMaps.update(camera.getInverseView(), glm::radians(settings.fovDegrees + sprintFovOffset), aspect, toLight,
                         settings.shadowDistance);
       for (int c = 0; c < ShadowMaps::CASCADES; c++) {
@@ -938,6 +984,16 @@ void FirstApp::run() {
       }
       {
         int zPost = gpuProfiler.beginZone(commandBuffer, "Post+UI");
+        if (!inGarage && (weatherLevelsNow.rain > 0.005f || !weatherFx.segments().empty())) {
+          const auto &segments = weatherFx.segments();
+          const glm::ivec2 origin = weatherFx.rainMapOrigin();
+          weatherGpu->header = glm::vec4(origin.x, origin.y, static_cast<float>(segments.size()),
+                                         static_cast<float>(WeatherFx::RAIN_MAP_SIZE));
+          weatherGpu->boltColor = glm::vec4(glm::vec3{0.85f, 0.9f, 1.f} * 30.f, 0.f);
+          std::copy(segments.begin(), segments.end(), weatherGpu->segments);
+          std::copy(weatherFx.rainMap().begin(), weatherFx.rainMap().end(), weatherGpu->rainTop);
+          deferred.weather(commandBuffer, frameInfo.globaleDescriptorSet, frameIndex, weatherGpu.get());
+        }
         deferred.postProcess(commandBuffer, frameInfo.globaleDescriptorSet, frameTime);
 
         lveRenderer.beginSwapChainRenderPass(commandBuffer);

@@ -73,6 +73,11 @@ struct GlobalUbo {
   alignas(16) glm::vec4 mistParams{0.f};
   // ValleyMistMap world bounds: xy world XZ origin of texel (0,0), z 1/worldSpan, w valid (0/1)
   alignas(16) glm::vec4 mistMapBounds{0.f};
+  // Weather (WeatherFx): x rain 0..1, y storm 0..1, z lightning flash in the clouds/sky,
+  // w 1 when lightDirection/lightRadiance are a lightning bolt (no cloud shadows on it).
+  alignas(16) glm::vec4 weatherParams{0.f};
+  // Lightning flash centre in the clouds (xyz) and its glow radius in blocks (w).
+  alignas(16) glm::vec4 lightningFlash{0.f};
   // Keep in sync with the GlobalUbo block in every shader (std140: append scalars/vec4s at the end).
 };
 

@@ -156,6 +156,10 @@ set(IMGUI_SOURCES
 add_executable(${PROJECT_NAME} ${SOURCES} ${IMGUI_SOURCES})
 target_include_directories(${PROJECT_NAME} PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
 target_link_libraries(${PROJECT_NAME} voxel_core)
+if(UNIX)
+  # miniaudio (src/audio) loads the platform audio backends at runtime.
+  target_link_libraries(${PROJECT_NAME} ${CMAKE_DL_LIBS} m)
+endif()
  
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
  

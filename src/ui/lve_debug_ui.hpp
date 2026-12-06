@@ -64,6 +64,12 @@ struct DebugStats {
   ColumnInfo column{};
   std::shared_ptr<const WorldGenerator> generator;
   float yaw = 0.f; // camera yaw, for the map's player arrow
+
+  // Weather (WeatherFx levels; kind name from the server).
+  const char *weather = "Clear";
+  float rain = 0.f, storm = 0.f, thunder = 0.f;
+  bool weatherHost = true; // the host controls the weather (a remote client can't)
+  bool audioAvailable = false;
 };
 
 // One-shot requests from the UI, handled by the app after build().
@@ -78,6 +84,7 @@ struct DebugActions {
   glm::ivec2 teleportTarget{0};
   bool switchDimension = false;
   Dimension targetDimension = Dimension::Overworld;
+  bool strikeLightning = false; // host: a lightning strike near the player
 };
 
 // Dear ImGui debug UI: F1 opens the settings menu (releases the mouse); an optional stats
