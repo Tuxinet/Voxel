@@ -2,9 +2,16 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "game/block_entity.hpp"
+#include "game/dropped_items.hpp"
 #include "game/inventory.hpp"
 #include "game/item_types.hpp"
+#include "game/mining_system.hpp"
+#include "game/mob_sim.hpp"
+#include "game/player_vitals.hpp"
 #include "game/recipe_registry.hpp"
+#include "game/world_persistence.hpp"
+
+#include <filesystem>
 
 using namespace lve;
 
@@ -156,4 +163,118 @@ TEST_CASE("Furnace smelting, fuel consumption, and lit state transitions", "[blo
   REQUIRE(ent.furnace.output.count == 2);
   REQUIRE(ent.furnace.input.empty());
   REQUIRE_FALSE(litNow);
+}
+
+TEST_CASE("PlayerVitals: hunger, sprint gate, regen, fall damage, armor, eating", "[vitals]") {
+  PlayerVitals v;
+  REQUIRE(v.canSprint());
+  v.hunger = 6.f;
+  REQUIRE_FALSE(v.canSprint());
+  REQUIRE(v.canSprint(true)); // creative always sprints
+
+  REQUIRE(v.eat(itemDef(ItemId::COOKED_MEAT)));
+  REQUIRE(v.hunger == Catch::Approx(14.f));
+  REQUIRE(v.canSprint());
+
+  // Fall damage (-Y is up: falling increases Y by 8 blocks -> 5 damage).
+  v.reset();
+  v.tick(0.05f, false, {0.f, 100.f, 0.f}, false, false, false, false, 0.f, false, 0.f);
+  auto land = v.tick(0.05f, false, {0.f, 108.f, 0.f}, true, false, false, false, 0.f, false, 0.f);
+  REQUIRE(land.damageDealt == Catch::Approx(5.f));
+  REQUIRE(land.damageSource == DamageSource::Fall);
+  REQUIRE(v.health == Catch::Approx(15.f));
+
+  // Armor reduces combat damage up to 80% at 20 armor points.
+  v.invulnTimer = 0.f;
+  bool armDmg = false;
+  float dealt = v.applyDamage(10.f, DamageSource::Combat, 15.f, armDmg); // 60% reduction -> 4 dmg
+  REQUIRE(armDmg);
+  REQUIRE(dealt == Catch::Approx(4.f));
+  REQUIRE(v.health == Catch::Approx(11.f));
+
+  // Natural regeneration when hunger == 20 and saturation > 0.
+  v.hunger = 20.f;
+  v.saturation = 5.f;
+  for (int i = 0; i < 20; i++)
+    v.tick(0.1f, false, {0.f, 108.f, 0.f}, true, false, false, false, 0.f, false, 0.f);
+  REQUIRE(v.health > 11.f);
+}
+
+TEST_CASE("MiningSystem speed and harvest tier penalty", "[mining]") {
+  const float stoneHand = computeBreakTime(BlockState::STONE, {});
+  const float stoneWoodPick = computeBreakTime(BlockState::STONE, ItemStack::make(ItemId::WOOD_PICKAXE));
+  const float stoneDiaPick = computeBreakTime(BlockState::STONE, ItemStack::make(ItemId::DIAMOND_PICKAXE));
+  REQUIRE(stoneHand > stoneWoodPick * 4.f);
+  REQUIRE(stoneDiaPick < stoneWoodPick);
+  REQUIRE(computeBreakTime(BlockState::BEDROCK, ItemStack::make(ItemId::DIAMOND_PICKAXE)) < 0.f);
+  REQUIRE(computeBreakTime(BlockState::TORCH, {}) == Catch::Approx(0.f));
+}
+
+TEST_CASE("DroppedItemSim merging and player pickup", "[drops]") {
+  ServerWorld world(1337, 32);
+  DroppedItemSim drops;
+  drops.spawn(ItemStack::make(ItemId::COBBLESTONE, 5), {0.f, 120.f, 0.f}, {0.f, 0.f, 0.f}, 0.f);
+  drops.spawn(ItemStack::make(ItemId::COBBLESTONE, 7), {0.3f, 120.f, 0.f}, {0.f, 0.f, 0.f}, 0.f);
+  drops.update(0.05f, world);
+  REQUIRE(drops.all().size() == 1);
+  REQUIRE(drops.all()[0].stack.count == 12);
+
+  Inventory inv;
+  REQUIRE(drops.collectForPlayer(0.05f, drops.all()[0].pos, inv));
+  REQUIRE(drops.all().empty());
+  REQUIRE(inv.countOf(ItemId::COBBLESTONE) == 12);
+}
+
+TEST_CASE("MobSim WildBoar hit and loot drop", "[mobs]") {
+  MobSim mobs;
+  mobs.spawnAt(MobKind::WildBoar, {0.f, 120.f, 0.f}, 0.f);
+  REQUIRE(mobs.count() == 1);
+  auto snap = mobs.snapshots();
+  REQUIRE(snap.size() == 1);
+
+  std::vector<ItemStack> loot;
+  glm::vec3 deathPos{0.f};
+  REQUIRE(mobs.hit(snap[0].id, {2.f, 120.f, 0.f}, 10.f, loot, deathPos));
+  REQUIRE_FALSE(loot.empty());
+  REQUIRE(loot[0].id == ItemId::RAW_MEAT);
+}
+
+TEST_CASE("WorldPersistence round-trip save and load", "[persistence]") {
+  const std::string dir = "/tmp/voxel_test_save_roundtrip";
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+
+  WorldSaveData saved;
+  saved.seed = 4242;
+  saved.timeOfDay = 14.5f;
+  saved.tickCount = 999;
+  saved.edits.push_back({{3, 120, -7}, BlockState::CRAFTING_TABLE});
+  saved.edits.push_back({{4, 120, -7}, BlockState::CHEST});
+  auto &chest = saved.blockEntities.getOrCreate({4, 120, -7}, BlockEntity::Kind::Chest);
+  chest.chest.slots[0] = ItemStack::make(ItemId::DIAMOND_PICKAXE, 1);
+  chest.chest.slots[0].durability = 1234;
+  SavedPlayerRecord p{};
+  p.feet = {10.5f, 118.f, -2.5f};
+  p.vitals.health = 16.f;
+  p.vitals.hunger = 13.f;
+  p.inventory.addItem(ItemStack::make(ItemId::IRON_INGOT, 24));
+  saved.players["Alice"] = p;
+
+  REQUIRE(saveWorldToDirectory(dir, saved));
+
+  WorldSaveData loaded;
+  REQUIRE(loadWorldFromDirectory(dir, loaded));
+  REQUIRE(loaded.seed == 4242);
+  REQUIRE(loaded.timeOfDay == Catch::Approx(14.5f));
+  REQUIRE(loaded.tickCount == 999);
+  REQUIRE(loaded.edits.size() == 2);
+  const auto *loadedChest = loaded.blockEntities.find({4, 120, -7});
+  REQUIRE(loadedChest != nullptr);
+  REQUIRE(loadedChest->chest.slots[0].id == ItemId::DIAMOND_PICKAXE);
+  REQUIRE(loadedChest->chest.slots[0].durability == 1234);
+  REQUIRE(loaded.players.count("Alice") == 1);
+  REQUIRE(loaded.players["Alice"].vitals.health == Catch::Approx(16.f));
+  REQUIRE(loaded.players["Alice"].inventory.countOf(ItemId::IRON_INGOT) == 24);
+
+  std::filesystem::remove_all(dir, ec);
 }

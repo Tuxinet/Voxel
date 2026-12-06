@@ -32,13 +32,13 @@ See [GAMEPLAY_MULTIPLAYER_PLAN.md](GAMEPLAY_MULTIPLAYER_PLAN.md) for the full de
 - [x] `BlockEntityMap` (Furnace ticking + Chest 27-slot) (`src/game/block_entity.*`)
 
 ## Milestone 4: Survival Vitals, Mining, Combat, 3D Dropped Items & Headless Mobs
-- [ ] `PlayerVitals` (Health, Hunger, Saturation, Exhaustion, Breath, Fall/Lava/Drown, Armor) (`src/game/player_vitals.*`)
-- [ ] `MiningSystem` (hardness, tool speedup, harvest rules) (`src/game/mining_system.hpp`)
-- [ ] `DroppedItemSim` (physics, merging, pickup magnet) (`src/game/dropped_items.*`)
-- [ ] `MobSim` (headless BALLEFAR + Wild Boar AI, combat, loot) (`src/game/mob_sim.*`)
+- [x] `PlayerVitals` (Health, Hunger, Saturation, Exhaustion, Breath, Fall/Lava/Drown, Armor) (`src/game/player_vitals.*`)
+- [x] `MiningSystem` (hardness, tool speedup, harvest rules) (`src/game/mining_system.hpp`)
+- [x] `DroppedItemSim` (physics, merging, pickup magnet) (`src/game/dropped_items.*`)
+- [x] `MobSim` (headless BALLEFAR + Wild Boar AI, combat, loot) (`src/game/mob_sim.*`)
 
 ## Milestone 5: World Persistence
-- [ ] `WorldPersistence` atomic binary save/load (`src/game/world_persistence.*`)
+- [x] `WorldPersistence` atomic binary save/load (`src/game/world_persistence.*`)
 
 ## Milestone 6: Multiplayer Networking, UPnP/NAT-PMP & Standalone `VoxelServer`
 - [ ] `BinaryCodec` & `Protocol` (`src/net/binary_codec.hpp`, `src/net/protocol.hpp`)
