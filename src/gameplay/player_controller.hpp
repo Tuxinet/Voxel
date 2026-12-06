@@ -1,10 +1,11 @@
 #pragma once
 
-#include "keyboard_movement_controller.hpp"
 #include "engine/lve_game_object.hpp"
-#include "world/lve_raycast.hpp"
 #include "engine/lve_window.hpp"
+#include "game/item_types.hpp"
+#include "keyboard_movement_controller.hpp"
 #include "ui/lve_settings.hpp"
+#include "world/lve_raycast.hpp"
 #include "world/lve_world.hpp"
 
 // libs
@@ -15,13 +16,7 @@
 
 namespace lve {
 
-// First-person player: mouse look, and two movement modes.
-//   Survival (default): walk/sprint/jump with gravity, an AABB hitbox colliding with the
-//                       voxel world, and simple swimming.
-//   Creative:           the original free flight (fast, no collision).
-// Controls: WASD move, mouse/arrow keys look, Space jump/swim up, Left Ctrl sprint,
-// E/Q fly up/down (creative), C toggle creative, left click capture mouse, Esc release it.
-//
+// First-person player: mouse look, Survival physics (walk/sprint/jump/swim) and Creative fly.
 // Coordinates follow the engine: -Y is up. `feet` is the bottom centre of the hitbox,
 // so the box spans y in [feet.y - HEIGHT, feet.y].
 class PlayerController {
@@ -35,65 +30,88 @@ public:
   PlayerController(LveWindow &window, LveWorld &world, const PlayerTuning &tuning)
       : window{window}, world{world}, tuning{tuning} {}
 
-  // The debug UI owns input while open: no mouse capture/look (cursor released), and no
-  // keyboard movement/toggles while it's typing into a widget.
   void setUiInput(bool uiOpen, bool uiWantsKeyboard) {
     uiBlocksMouse = uiOpen;
     uiBlocksKeyboard = uiWantsKeyboard;
   }
 
+  void setSurvivalState(bool canSprintNow, bool frozenNow, const ItemStack &heldItem) {
+    sprintAllowed = canSprintNow;
+    movementFrozen = frozenNow;
+    equippedItem = heldItem;
+  }
+
   glm::vec3 getFeet() const { return feet; }
+  glm::vec3 getRotation() const { return rotation; }
   glm::vec3 getVelocity() const { return velocity; }
   bool isOnGround() const { return onGround; }
   bool isInWater() const { return bodyInWater(); }
+  bool isSprinting() const { return sprinting; }
+  float getMiningProgress() const { return mineProgress; }
 
-  // The block under the crosshair (updated every frame), if any is within reach.
   const std::optional<BlockHit> &getTarget() const { return target; }
-  // A block the player asked to break this frame (left click while the mouse is captured;
-  // holding repeats). Cleared by reading it.
+
   std::optional<glm::ivec3> takeBreakRequest() {
     auto request = breakRequest;
     breakRequest.reset();
     return request;
   }
-  // A position the player asked to place a block at this frame (right click on a block face;
-  // holding repeats): the cell in front of the targeted face. Cleared by reading it.
-  std::optional<glm::ivec3> takePlaceRequest() {
-    auto request = placeRequest;
-    placeRequest.reset();
-    return request;
+
+  struct RightClickRequest {
+    std::optional<BlockHit> target;
+    bool shiftHeld = false;
+  };
+  std::optional<RightClickRequest> takeRightClick() {
+    auto req = rightClickRequest;
+    rightClickRequest.reset();
+    return req;
   }
-  // True once per left-button press while playing (attacks mobs). Cleared by reading it.
+
   bool takeAttack() {
     const bool attack = attackRequest;
     attackRequest = false;
     return attack;
   }
-  // True if the hitbox overlaps the unit cube of `block`.
+
+  bool takeModeToggle() {
+    const bool t = modeToggleRequest;
+    modeToggleRequest = false;
+    return t;
+  }
+
+  bool takeJumped() {
+    const bool j = jumpedThisFrame;
+    jumpedThisFrame = false;
+    return j;
+  }
+
+  bool takeDropRequest(bool &dropAllOut) {
+    if (!dropRequest)
+      return false;
+    dropRequest = false;
+    dropAllOut = dropAllFlag;
+    return true;
+  }
+
   bool overlapsBlock(glm::ivec3 block) const;
   bool isMouseCaptured() const { return cursorCaptured; }
   glm::vec3 lookDirection() const;
 
-  // Places the player so its eyes are at `eye`, looking along `rotation` (pitch, yaw, roll).
   void setPose(glm::vec3 eye, glm::vec3 rotation);
-  // Places the player standing on the topmost solid block (or water) of column (x, z).
+  void setFeetPose(glm::vec3 newFeet, glm::vec3 newRotation);
   void spawnOnSurface(int32_t x, int32_t z);
   void setRotation(glm::vec3 newRotation) { rotation = newRotation; }
-  void translate(glm::vec3 offset) { feet += offset; } // no collision (dev aid for autofly)
+  void translate(glm::vec3 offset) { feet += offset; }
   void setMode(Mode newMode);
   Mode getMode() const { return mode; }
 
-  // Reads input, simulates `dt` seconds and writes the eye pose into `viewer`.
   void update(float dt, LveGameObject &viewer);
 
-  // Dev aid: replaces WASD/Space in survival with a fixed world-space wish velocity
-  // (blocks/s, x/z) and jump state, to test physics without a keyboard.
   void setScriptedInput(glm::vec2 wishVelocity, bool jump) {
     scripted = true;
     scriptedWish = wishVelocity;
     scriptedJump = jump;
   }
-  // Dev aid: break the targeted block every `interval` seconds, as if holding the button.
   void setScriptedBreak(float interval) { scriptedBreakInterval = interval; }
   void printState(std::ostream &out) const;
 
@@ -102,11 +120,11 @@ private:
   void handleMouseLook(GLFWwindow *glfwWindow);
   void updateSurvival(GLFWwindow *glfwWindow, float dt);
   void step(float h, glm::vec2 wishVelocity, bool jumpHeld);
-  // Moves along one axis; on collision snaps against the blocking face. Returns true if blocked.
   bool moveAxis(int axis, float delta);
   bool collides(glm::vec3 feetPosition) const;
   bool bodyInWater() const;
   bool feetInWater() const;
+  void updateTargetAndInteraction(GLFWwindow *glfwWindow, float dt);
 
   LveWindow &window;
   LveWorld &world;
@@ -114,6 +132,9 @@ private:
   KeyboardMovementController flyController{};
   bool uiBlocksMouse = false;
   bool uiBlocksKeyboard = false;
+  bool sprintAllowed = true;
+  bool movementFrozen = false;
+  ItemStack equippedItem{};
 
   bool keyDown(GLFWwindow *glfwWindow, int key) const {
     return !uiBlocksKeyboard && glfwGetKey(glfwWindow, key) == GLFW_PRESS;
@@ -125,6 +146,8 @@ private:
   glm::vec3 velocity{0.f};
   glm::vec3 rotation{0.f};
   bool onGround = false;
+  bool sprinting = false;
+  bool jumpedThisFrame = false;
   bool blockedHorizontally = false;
   float stepAccumulator = 0.f;
 
@@ -132,17 +155,24 @@ private:
   double lastCursorX = 0.0;
   double lastCursorY = 0.0;
   bool toggleKeyWasDown = false;
-
-  void updateTargetAndBreaking(GLFWwindow *glfwWindow, float dt);
+  bool dropKeyWasDown = false;
 
   std::optional<BlockHit> target;
   std::optional<glm::ivec3> breakRequest;
-  std::optional<glm::ivec3> placeRequest;
+  std::optional<RightClickRequest> rightClickRequest;
   bool attackRequest = false;
+  bool modeToggleRequest = false;
+  bool dropRequest = false;
+  bool dropAllFlag = false;
   bool leftWasDown = false;
-  float placeCooldown = 0.f;
+  float rightCooldown = 0.f;
   float breakCooldown = 0.f;
-  bool ignoreMouseUntilRelease = false; // the click that captured the mouse doesn't break
+  bool ignoreMouseUntilRelease = false;
+
+  // Timed survival mining state.
+  std::optional<glm::ivec3> miningBlock;
+  float mineElapsed = 0.f;
+  float mineProgress = 0.f;
 
   float scriptedBreakInterval = 0.f;
   float scriptedBreakTimer = 0.f;

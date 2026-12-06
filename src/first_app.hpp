@@ -50,6 +50,7 @@ private:
   // note: order of declarations matters
   std::unique_ptr<LveDescriptorPool> globalPool{};
   std::unique_ptr<LveTextureArray> blockTextures{};
+  std::unique_ptr<LveTexture2D> itemTextures{};
   LveGameObject::Map gameObjects;
   LveWorld world{lveDevice, deletionQueue, uploadQueue};
 };

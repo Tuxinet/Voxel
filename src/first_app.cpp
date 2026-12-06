@@ -1,20 +1,25 @@
 #include "first_app.hpp"
-#include "render/chunk_render_system.hpp"
-#include "gameplay/player_controller.hpp"
+#include "engine/gpu_profiler.hpp"
 #include "engine/lve_buffer.hpp"
 #include "engine/lve_camera.hpp"
 #include "engine/lve_descriptors.hpp"
 #include "engine/lve_game_object.hpp"
 #include "engine/lve_model.hpp"
 #include "engine/lve_swap_chain.hpp"
+#include "game/world_persistence.hpp"
+#include "gameplay/entity_renderer.hpp"
+#include "gameplay/player_controller.hpp"
+#include "net/game_client.hpp"
+#include "net/game_server.hpp"
+#include "render/chunk_render_system.hpp"
 #include "render/deferred_renderer.hpp"
 #include "render/lve_sky.hpp"
-#include "render/shadow_maps.hpp"
 #include "render/rt_scene.hpp"
-#include "gameplay/mob_system.hpp"
-#include "world/block_textures.hpp"
-#include "engine/gpu_profiler.hpp"
+#include "render/shadow_maps.hpp"
 #include "render/valley_mist_map.hpp"
+#include "ui/game_hud.hpp"
+#include "world/block_textures.hpp"
+
 #include <glm/geometric.hpp>
 #include <memory>
 #include <mutex>
@@ -42,7 +47,6 @@
 namespace lve {
 
 namespace {
-// Colours are linear (the swapchain is sRGB). Sky colour, render distance etc. live in Settings.
 constexpr glm::vec3 SHALLOW_WATER_COLOR{0.02f, 0.13f, 0.24f};
 constexpr glm::vec3 DEEP_WATER_COLOR{0.003f, 0.02f, 0.06f};
 
@@ -50,12 +54,10 @@ struct Fog {
   glm::vec3 color;
   float start;
   float end;
-  float density = 0.f; // > 0: exponential fog (start still applies), else linear start..end
+  float density = 0.f;
   bool underwater = false;
 };
 
-// Underwater if the camera is in a water block and, in the topmost water block, below the
-// (lowered) surface. -Y is up, so "below" means larger y.
 bool isUnderwater(LveWorld &world, glm::vec3 position) {
   if (world.blockAtPosition(position) != BlockState::WATER)
     return false;
@@ -65,7 +67,6 @@ bool isUnderwater(LveWorld &world, glm::vec3 position) {
   return position.y > surfaceY;
 }
 
-// Blocks of water above the camera (0 just below the surface).
 float waterAbove(LveWorld &world, glm::vec3 position) {
   constexpr int MAX = 64;
   int blocks = 0;
@@ -76,17 +77,22 @@ float waterAbove(LveWorld &world, glm::vec3 position) {
 
 Fog fogFor(LveWorld &world, glm::vec3 cameraPosition, const Settings &settings, const SkyState &sky) {
   if (isUnderwater(world, cameraPosition)) {
-    // Exponential: ~50% at 14 blocks, ~90% at 46. Darker the deeper you are, and at night.
     const float depth = std::min(waterAbove(world, cameraPosition) / 40.f, 1.f);
     const float light = 2.5f * sky.daylight + 0.03f;
     return {glm::mix(SHALLOW_WATER_COLOR, DEEP_WATER_COLOR, depth) * light, 0.f, 0.f, 0.05f, true};
   }
-  // Linear fog towards the sky in each direction (the shaders evaluate the sky colour), fading
-  // out before the edge of the loaded area so chunks don't pop in visibly.
   const float edge = static_cast<float>(settings.renderDistanceChunks * CHUNK_SIZE_X) - CHUNK_SIZE_X;
   if (!settings.distanceFog)
-    return {sky.horizon, 1e9f, 2e9f}; // effectively off
+    return {sky.horizon, 1e9f, 2e9f};
   return {sky.horizon, edge * settings.fogStartFraction, edge};
+}
+
+std::string defaultUsername() {
+  if (const char *env = std::getenv("VOXEL_USERNAME"); env && *env)
+    return env;
+  if (const char *user = std::getenv("USER"); user && *user)
+    return user;
+  return "Player";
 }
 } // namespace
 
@@ -94,11 +100,10 @@ FirstApp::FirstApp() {
   globalPool = LveDescriptorPool::Builder(lveDevice)
                    .setMaxSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT + 1)
                    .addPoolSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, LveSwapChain::MAX_FRAMES_IN_FLIGHT)
-                   // per frame: shadow map + valley mist map; plus the block texture set
                    .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * LveSwapChain::MAX_FRAMES_IN_FLIGHT + 1)
-                   .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, LveSwapChain::MAX_FRAMES_IN_FLIGHT) // sky SH
+                   .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, LveSwapChain::MAX_FRAMES_IN_FLIGHT)
                    .build();
-  // Settings: defaults <- file <- environment switches.
+
   if (loadSettings(settings, settingsFilePath()))
     std::cout << "Settings: loaded " << settingsFilePath() << std::endl;
   else
@@ -107,11 +112,12 @@ FirstApp::FirstApp() {
   applyEnvironmentOverrides(settings);
   world.reset(settings.worldSeed);
 
-  std::error_code error; // ImGui writes its layout file there too; make sure the folder exists
+  std::error_code error;
   std::filesystem::create_directories(settingsDirectory(), error);
   debugUi = std::make_unique<LveDebugUi>(lveWindow, lveDevice, lveRenderer.getSwapChainRenderPass(),
                                          lveRenderer.getImageCount(), settingsDirectory() + "/imgui.ini");
   blockTextures = LveTextureArray::createFromSheet(lveDevice, "textures/blocks.png", tex::TILE_SIZE, tex::TILE_COUNT);
+  itemTextures = LveTexture2D::createFromFile(lveDevice, "textures/items.png");
   loadChunks();
 }
 
@@ -128,25 +134,21 @@ void FirstApp::saveSettingsIfChanged() {
     std::cerr << "Settings: could not write " << settingsFilePath() << std::endl;
   }
 }
+
 void FirstApp::run() {
-
   std::vector<std::unique_ptr<LveBuffer>> uboBuffers(LveSwapChain::MAX_FRAMES_IN_FLIGHT);
-
-  for (int i = 0; i < uboBuffers.size(); i++) {
+  for (size_t i = 0; i < uboBuffers.size(); i++) {
     uboBuffers[i] = std::make_unique<LveBuffer>(lveDevice, sizeof(GlobalUbo), 1, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-
     uboBuffers[i]->map();
   }
 
-  // Set 0 everywhere: the frame UBO, shadow cascades, sky SH, and valley mist geography map.
   auto globalSetLayout = LveDescriptorSetLayout::Builder(lveDevice)
                              .addBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_ALL)
                              .addBinding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_ALL)
                              .addBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_ALL)
                              .addBinding(3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_ALL)
                              .build();
-  // Sky irradiance as spherical harmonics (9 vec4), written by DeferredRenderer::skyIrradiance.
   LveBuffer skyShBuffer(lveDevice, sizeof(glm::vec4), 9, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   ShadowMaps shadowMaps(lveDevice);
@@ -156,8 +158,7 @@ void FirstApp::run() {
   float profileTimer = 0.f;
 
   std::vector<VkDescriptorSet> globalDescriptorSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT);
-
-  for (int i = 0; i < globalDescriptorSets.size(); i++) {
+  for (size_t i = 0; i < globalDescriptorSets.size(); i++) {
     auto bufferInfo = uboBuffers[i]->descriptorInfo();
     auto shadowInfo = shadowMaps.descriptorInfo();
     auto skyShInfo = skyShBuffer.descriptorInfo();
@@ -177,7 +178,6 @@ void FirstApp::run() {
   auto textureInfo = blockTextures->descriptorInfo();
   LveDescriptorWriter(*textureSetLayout, *globalPool).writeImage(0, &textureInfo).build(textureSet);
 
-  // Ray tracing scene (only if the GPU supports ray queries; otherwise everything is raster).
   std::unique_ptr<RtScene> rtScene;
   if (lveDevice.rayTracingSupported())
     rtScene = std::make_unique<RtScene>(lveDevice, deletionQueue, textureInfo);
@@ -187,37 +187,64 @@ void FirstApp::run() {
                                       textureSetLayout->getDescriptorSetLayout(), textureSet, rtLayout);
   DeferredRenderer deferred(lveDevice, globalSetLayout->getDescriptorSetLayout(),
                             chunkRenderSystem.getMaterialSetLayout(), lveRenderer.getSwapChainRenderPass(), rtLayout);
-  MobSystem mobs(lveDevice, uploadQueue);
-  // Dev aid: VOXEL_MOB_TEST=1 puts three BALLEFARs on the test pavilion floor (needs
-  // VOXEL_TEST_STRUCTURES; pose 41,138.6,41,-0.3,0.8 looks at them).
-  if (std::getenv("VOXEL_MOB_TEST")) {
-    for (int i = 0; i < 3; i++)
-      mobs.spawnAt({43.f + 2.f * i, 140.5f - 0.001f, 44.f + i}, 3.6f + 0.4f * i);
+  EntityRenderer entityRenderer(lveDevice, uploadQueue);
+  GameHud gameHud(lveDevice, *blockTextures, *itemTextures);
+
+  // Embedded authoritative server (Singleplayer + runtime Listen Server hosting).
+  std::string username = defaultUsername();
+  ServerConfig serverCfg{};
+  serverCfg.seed = settings.worldSeed;
+  serverCfg.worldDir = defaultWorldDirectory();
+  serverCfg.initialTimeOfDay = settings.timeOfDay;
+  serverCfg.dayLengthMinutes = settings.dayLengthMinutes;
+  serverCfg.timePaused = settings.timePaused;
+
+  auto localServer = std::make_unique<GameServer>(serverCfg);
+  if (std::getenv("VOXEL_MOB_TEST"))
+    localServer->spawnTestBallefars();
+  localServer->startBackground();
+
+  GameClient client;
+  auto connectToLocal = [&]() { client.connectLocal(localServer->attachLocalClient(), username); };
+
+  // Optional env var VOXEL_JOIN="host:port" joins a remote server directly at startup.
+  if (const char *joinEnv = std::getenv("VOXEL_JOIN"); joinEnv && *joinEnv) {
+    std::string spec(joinEnv);
+    std::string host = spec;
+    uint16_t port = DEFAULT_SERVER_PORT;
+    const auto colon = spec.rfind(':');
+    if (colon != std::string::npos && spec.find(':') == colon) {
+      host = spec.substr(0, colon);
+      port = static_cast<uint16_t>(std::atoi(spec.substr(colon + 1).c_str()));
+    }
+    client.connectRemote(host, port, username);
+  } else {
+    connectToLocal();
   }
 
-  // Accumulation bookkeeping for the RT paths (reference mode restarts when anything changes).
+  // Accumulation bookkeeping for the RT paths.
   glm::mat4 lastRtView{0.f};
   glm::vec3 lastRtSun{0.f};
   int lastRtConfig = -1;
   uint32_t accumulatedFrames = 0;
   glm::mat4 previousViewProjection{1.f};
-  bool sceneCut = true; // triggers temporal reset on first frame and teleports/world regens
+  bool sceneCut = true;
 
   LveCamera camera{};
   camera.setViewTarget(glm::vec3(-1.f, -2.f, 2.f), glm::vec3(0.f, 0.f, 2.5f));
 
   auto viewerObject = LveGameObject::createGameObject();
   PlayerController player{lveWindow, world, settings.player};
-  // Spawn standing on dry land near the origin.
   const glm::ivec2 spawn = world.findSpawnColumn();
   player.spawnOnSurface(spawn.x, spawn.y);
   player.setRotation({-0.2f, glm::half_pi<float>(), 0.f});
-  // Dev aid: VOXEL_CAMERA="x,y,z,pitch,yaw" sets the eye pose and starts in creative mode so
-  // the pose holds still (handy for screenshots).
+
+  bool customCameraPose = false;
+  glm::vec3 envEye{0.f}, envRot{0.f};
   if (const char *pose = std::getenv("VOXEL_CAMERA")) {
-    glm::vec3 eye{0.f}, rotation{0.f};
-    if (std::sscanf(pose, "%f,%f,%f,%f,%f", &eye.x, &eye.y, &eye.z, &rotation.x, &rotation.y) == 5) {
-      player.setPose(eye, rotation);
+    if (std::sscanf(pose, "%f,%f,%f,%f,%f", &envEye.x, &envEye.y, &envEye.z, &envRot.x, &envRot.y) == 5) {
+      customCameraPose = true;
+      player.setPose(envEye, envRot);
       player.setMode(PlayerController::Mode::Creative);
     } else {
       std::cerr << "VOXEL_CAMERA must be \"x,y,z,pitch,yaw\"; ignoring" << std::endl;
@@ -226,21 +253,19 @@ void FirstApp::run() {
 
   auto currentTime = std::chrono::high_resolution_clock::now();
   const auto startTime = currentTime;
-  // Dev aid: VOXEL_AUTOFLY="vx,vz" moves the camera at a constant speed (blocks/s) and logs
-  // loaded-chunk counts, to exercise chunk streaming/unloading without input.
   glm::vec2 autoFlyVelocity{0.f};
   const char *autoFlyEnv = std::getenv("VOXEL_AUTOFLY");
   const bool autoFly =
       autoFlyEnv && std::sscanf(autoFlyEnv, "%f,%f", &autoFlyVelocity.x, &autoFlyVelocity.y) == 2;
   if (autoFly)
     player.setMode(PlayerController::Mode::Creative);
-  // Dev aids for testing the player without a keyboard:
-  //   VOXEL_MODE=survival|creative  overrides the starting mode
-  //   VOXEL_AUTOWALK="vx,vz,jump"   survival input: constant wish velocity, jump held if 1
-  //   VOXEL_PLAYER_LOG=1            logs position/velocity/ground state twice a second
+
+  bool forceEnvMode = false;
+  bool envCreative = false;
   if (const char *modeEnv = std::getenv("VOXEL_MODE")) {
-    player.setMode(std::string(modeEnv) == "creative" ? PlayerController::Mode::Creative
-                                                       : PlayerController::Mode::Survival);
+    forceEnvMode = true;
+    envCreative = std::string(modeEnv) == "creative";
+    player.setMode(envCreative ? PlayerController::Mode::Creative : PlayerController::Mode::Survival);
   }
   if (const char *walkEnv = std::getenv("VOXEL_AUTOWALK")) {
     glm::vec2 wish{0.f};
@@ -248,101 +273,188 @@ void FirstApp::run() {
     if (std::sscanf(walkEnv, "%f,%f,%d", &wish.x, &wish.y, &jump) >= 2)
       player.setScriptedInput(wish, jump != 0);
   }
-  //   VOXEL_AUTOBREAK=<seconds>     breaks the targeted block at that interval
   if (const char *breakEnv = std::getenv("VOXEL_AUTOBREAK"))
     player.setScriptedBreak(std::strtof(breakEnv, nullptr));
+
   const bool logPlayer = std::getenv("VOXEL_PLAYER_LOG") != nullptr;
   float logTimer = 0.f;
   uint64_t frameCounter = 0;
-  size_t visibleChunks = 0;
   int32_t lastUnloadCx = 0, lastUnloadCz = 0, lastUnloadRadius = -1;
   bool menuOpenLastFrame = false;
-  // Hotbar: blocks the player can place (right click), picked with 1-9 or the mouse wheel.
-  const std::array<BlockState, 9> hotbar{BlockState::PLANKS,
-                                         BlockState::LOG,
-                                         BlockState::TORCH,
-                                         BlockState::GLASS,
-                                         BlockState::STAINED_GLASS_RED,
-                                         BlockState::STAINED_GLASS_YELLOW,
-                                         BlockState::STAINED_GLASS_GREEN,
-                                         BlockState::STAINED_GLASS_BLUE,
-                                         BlockState::STAINED_GLASS_PURPLE};
-  int hotbarSlot = 0;
+  float moveSyncTimer = 0.f;
+  float sprintFovOffset = 0.f;
+  bool envSyncApplied = false;
+  bool quitRequested = false;
 
-  while (!lveWindow.shouldClose()) {
+  while (!lveWindow.shouldClose() && !quitRequested) {
     glfwPollEvents();
     debugUi->beginFrame();
-    player.setUiInput(debugUi->isMenuOpen(), debugUi->wantsKeyboard());
 
     auto newTime = std::chrono::high_resolution_clock::now();
     float frameTime = std::chrono::duration<float, std::chrono::seconds::period>(newTime - currentTime).count();
     currentTime = newTime;
+    const float clampedDt = std::min(frameTime, 0.1f);
+
+    // Poll authoritative server updates (local or remote).
+    client.poll(clampedDt);
+
+    if (auto resetSeed = client.takeWorldReset()) {
+      settings.worldSeed = *resetSeed;
+      world.reset(*resetSeed);
+      sceneCut = true;
+    }
+    for (const auto &[pos, state] : client.takeBlockUpdates())
+      world.setBlock(pos, state);
+    if (auto tp = client.takeTeleport()) {
+      if (!customCameraPose) {
+        player.setFeetPose(tp->feet, tp->rotation);
+        sceneCut = true;
+      }
+      if (!envSyncApplied && client.isConnected()) {
+        envSyncApplied = true;
+        if (customCameraPose || autoFly)
+          client.sendSetCreative(true);
+        else if (forceEnvMode)
+          client.sendSetCreative(envCreative);
+      }
+    }
+
+    if (client.isConnected() && !customCameraPose && !autoFly) {
+      player.setMode(client.isCreative() ? PlayerController::Mode::Creative : PlayerController::Mode::Survival);
+    }
+
+    gameHud.handleHotkeys(client, debugUi->isMenuOpen(), player.isMouseCaptured());
+    const bool anyModalOpen = debugUi->isMenuOpen() || gameHud.isModalOpen(client);
+    const bool anyWantsKeyboard = debugUi->wantsKeyboard() || gameHud.wantsKeyboard(client);
+    player.setUiInput(anyModalOpen, anyWantsKeyboard);
+    player.setSurvivalState(client.vitals().canSprint(client.isCreative()), client.vitals().dead,
+                            client.inventory().held());
 
     if (autoFly)
       player.translate(glm::vec3{autoFlyVelocity.x, 0.f, autoFlyVelocity.y} * frameTime);
     player.update(frameTime, viewerObject);
-    // Left click hits a mob if one is closer than the targeted block; otherwise it breaks.
+
+    // Creative toggle key (C) -> authoritative server.
+    if (player.takeModeToggle()) {
+      const bool nextCreative = player.getMode() != PlayerController::Mode::Creative;
+      player.setMode(nextCreative ? PlayerController::Mode::Creative : PlayerController::Mode::Survival);
+      client.sendSetCreative(nextCreative);
+    }
+
+    // Q / Ctrl+Q -> drop held item.
+    if (bool dropAll = false; player.takeDropRequest(dropAll))
+      client.sendDropHeld(dropAll);
+
+    // Hotbar selection (keys 1-9 & mouse wheel).
+    if (!anyModalOpen && !anyWantsKeyboard) {
+      for (int i = 0; i < 9; i++) {
+        if (glfwGetKey(lveWindow.getGLFWwindow(), GLFW_KEY_1 + i) == GLFW_PRESS) {
+          if (client.inventory().selectedHotbar != static_cast<uint8_t>(i))
+            client.sendSelectHotbar(static_cast<uint8_t>(i));
+        }
+      }
+    }
+    if (player.isMouseCaptured()) {
+      const float wheel = debugUi->mouseWheel();
+      if (wheel != 0.f) {
+        const int cur = static_cast<int>(client.inventory().selectedHotbar);
+        const int next = ((cur + (wheel > 0.f ? -1 : 1)) % 9 + 9) % 9;
+        client.sendSelectHotbar(static_cast<uint8_t>(next));
+      }
+    }
+
+    // Left click: attack mob if closer than targeted block; otherwise break block on mining finish.
     std::optional<glm::ivec3> breakRequest = player.takeBreakRequest();
     if (player.takeAttack()) {
       const glm::vec3 eye = player.getFeet() - glm::vec3{0.f, PlayerController::EYE_HEIGHT, 0.f};
       const float reach = settings.player.reach + (player.getMode() == PlayerController::Mode::Creative ? 0.5f : 0.f);
-      if (auto hit = mobs.raycast(eye, player.lookDirection(), reach)) {
+      if (auto hit = EntityRenderer::raycastMobs(client.mobs(), eye, player.lookDirection(), reach)) {
         const auto &target = player.getTarget();
         if (!target || hit->second < target->distance) {
-          mobs.hit(hit->first, eye);
+          client.sendAttackMob(hit->first);
           breakRequest.reset();
         }
       }
     }
     if (breakRequest)
-      world.breakBlock(*breakRequest);
-    if (!debugUi->wantsKeyboard() && !debugUi->isMenuOpen()) {
-      for (int i = 0; i < 9; i++)
-        if (glfwGetKey(lveWindow.getGLFWwindow(), GLFW_KEY_1 + i) == GLFW_PRESS)
-          hotbarSlot = i;
+      client.sendBreakBlock(*breakRequest);
+
+    // Right click: interact with workstation (Crafting Table/Furnace/Chest), eat food, or place block.
+    if (auto rc = player.takeRightClick()) {
+      bool handled = false;
+      if (rc->target && !rc->shiftHeld) {
+        const BlockState hitBlock = world.getBlock(rc->target->block.x, rc->target->block.y, rc->target->block.z);
+        if (blockProperties(hitBlock).interactable) {
+          client.sendInteractBlock(rc->target->block);
+          handled = true;
+        }
+      }
+      if (!handled) {
+        const ItemStack &held = client.inventory().held();
+        const ItemDef &def = itemDef(held.id);
+        if (!held.empty() && def.category == ItemCategory::Food &&
+            (client.vitals().canEat() || held.id == ItemId::GOLDEN_APPLE)) {
+          client.sendEatHeld();
+          handled = true;
+        }
+      }
+      if (!handled && rc->target) {
+        const ItemStack &held = client.inventory().held();
+        const BlockState placing = itemDef(held.id).placesBlock;
+        if (placing != BlockState::AIR) {
+          const glm::ivec3 cell = rc->target->block + rc->target->normal;
+          const BlockState existing = world.getBlock(cell.x, cell.y, cell.z);
+          const bool free = existing == BlockState::AIR || isFluid(existing) || isPlant(existing);
+          const bool blocked = blockProperties(placing).solid &&
+                               player.getMode() == PlayerController::Mode::Survival && player.overlapsBlock(cell);
+          if (free && !blocked && cell.y > 0 && cell.y < CHUNK_SIZE_Y - 1)
+            client.sendPlaceBlock(cell);
+        }
+      }
     }
-    if (player.isMouseCaptured()) {
-      const float wheel = debugUi->mouseWheel();
-      if (wheel != 0.f)
-        hotbarSlot = ((hotbarSlot + (wheel > 0.f ? -1 : 1)) % 9 + 9) % 9;
+
+    // Send player pose & movement flags to authoritative server at ~20 Hz (or immediately on jump).
+    const bool jumped = player.takeJumped();
+    moveSyncTimer += clampedDt;
+    if (client.isConnected() && (jumped || moveSyncTimer >= 0.05f)) {
+      moveSyncTimer = 0.f;
+      const glm::vec3 eyePos = player.getFeet() - glm::vec3{0.f, PlayerController::EYE_HEIGHT, 0.f};
+      client.sendMove(player.getFeet(), player.getRotation(), player.isOnGround(), player.isInWater(),
+                      isUnderwater(world, eyePos), player.isSprinting(), jumped);
     }
-    if (auto cell = player.takePlaceRequest()) {
-      // Only into empty space (air, fluid, plants), never a solid block inside the player.
-      const BlockState placing = hotbar[hotbarSlot];
-      const BlockState existing = world.getBlock(cell->x, cell->y, cell->z);
-      const bool free = existing == BlockState::AIR || isFluid(existing) || isPlant(existing);
-      const bool blocked = blockProperties(placing).solid && player.getMode() == PlayerController::Mode::Survival &&
-                           player.overlapsBlock(*cell);
-      if (free && !blocked && cell->y > 0 && cell->y < CHUNK_SIZE_Y - 1)
-        world.setBlock(*cell, placing);
-    }
+
     if (logPlayer && (logTimer += frameTime) >= 0.5f) {
       logTimer = 0.f;
       player.printState(std::cout);
     }
-    if (autoFly) {
-      if (frameCounter % 300 == 0)
-        std::cout << "autofly: at " << viewerObject.transform.translation.x << ","
-                  << viewerObject.transform.translation.z << ", " << world.loadedChunkCount() << " chunks loaded, "
-                  << deletionQueue.retiredCount() << " models retired, chunk generate "
-                  << WorldGenerator::averageGenerateMs() << " ms, mesh " << LveChunk::averageMeshMs() << " ms"
-                  << std::endl;
+    if (autoFly && frameCounter % 300 == 0) {
+      std::cout << "autofly: at " << viewerObject.transform.translation.x << ","
+                << viewerObject.transform.translation.z << ", " << world.loadedChunkCount() << " chunks loaded, "
+                << deletionQueue.retiredCount() << " models retired, chunk generate "
+                << WorldGenerator::averageGenerateMs() << " ms, mesh " << LveChunk::averageMeshMs() << " ms"
+                << std::endl;
     }
+
+    // Smooth sprint FOV boost.
+    const float targetSprintFov = player.isSprinting() ? 7.f : 0.f;
+    sprintFovOffset += (targetSprintFov - sprintFovOffset) * (1.f - std::exp(-10.f * clampedDt));
+
     camera.setViewYXZ(viewerObject.transform.translation, viewerObject.transform.rotation);
+    const float aspect = lveRenderer.getAspectRatio();
+    camera.setPerspectiveProjection(glm::radians(settings.fovDegrees + sprintFovOffset), aspect, 0.1f, 10000.f);
 
-    float aspect = lveRenderer.getAspectRatio();
-    // camera.setOrthographicProjection(-aspect, aspect, -1, 1, -1, 1);
-    camera.setPerspectiveProjection(glm::radians(settings.fovDegrees), aspect, 0.1f, 10000.f);
-
-    if (!settings.timePaused)
+    // Sync world time (authoritative from remote server, or smoothly advanced locally).
+    if (!client.isLocal() && client.hasServerTime()) {
+      settings.timeOfDay = client.worldTimeOfDay();
+    } else if (!settings.timePaused) {
       settings.timeOfDay = std::fmod(settings.timeOfDay + frameTime * 24.f / (settings.dayLengthMinutes * 60.f), 24.f);
+    }
     const SkyState sky = skyAt(settings.timeOfDay);
     const Fog fog = fogFor(world, camera.getPosition(), settings, sky);
-    mobs.update(frameTime, world, player.getFeet(), sky.daylight);
     lveRenderer.setClearColor(fog.color);
     chunkRenderSystem.sortingEnabled = settings.translucentSorting;
 
-    // Debug UI: stats in, settings edited in place, one-shot actions out.
+    // Build Debug UI (F1) + Gameplay HUD (vitals, hotbar, inventory, workstations, multiplayer menu).
     DebugStats stats{};
     stats.frameTimeMs = frameTime * 1000.f;
     stats.rayTracingSupported = rtScene != nullptr;
@@ -355,7 +467,7 @@ void FirstApp::run() {
     stats.rtInstances = rtScene ? rtScene->instanceCount() : 0;
     stats.rtPendingBuilds = rtScene ? rtScene->pendingBuilds() : 0;
     stats.rtSamples = accumulatedFrames;
-    stats.mobs = mobs.count();
+    stats.mobs = client.mobs().size();
     stats.eye = camera.getPosition();
     stats.velocity = player.getVelocity();
     stats.chunk = {LveChunk::getChunkPositionX(stats.eye.x), LveChunk::getChunkPositionZ(stats.eye.z)};
@@ -380,42 +492,49 @@ void FirstApp::run() {
     stats.yaw = viewerObject.transform.rotation.y;
     stats.settingsPath = settingsFilePath();
     stats.settingsUnsaved = debugUi->isMenuOpen() && serializeSettings(settings) != savedSettings;
+
+    const float prevTimeSetting = settings.timeOfDay;
+    const bool prevPausedSetting = settings.timePaused;
+    const float prevDayLenSetting = settings.dayLengthMinutes;
     const DebugActions actions = debugUi->build(settings, stats);
+    if (client.isLocal() && (std::abs(settings.timeOfDay - prevTimeSetting) > 0.05f ||
+                             settings.timePaused != prevPausedSetting || settings.dayLengthMinutes != prevDayLenSetting)) {
+      client.sendAdminSetTime(settings.timeOfDay, settings.timePaused, settings.dayLengthMinutes);
+    }
+
     if (actions.resetAllSettings)
       settings = Settings{};
-    // Save on request, or when the menu was closed since last frame (F1 or its close button).
     if (actions.saveSettings || (menuOpenLastFrame && !debugUi->isMenuOpen()))
       saveSettingsIfChanged();
     menuOpenLastFrame = debugUi->isMenuOpen();
-    if (actions.toggleMode)
-      player.setMode(stats.creative ? PlayerController::Mode::Survival : PlayerController::Mode::Creative);
+    if (actions.toggleMode) {
+      const bool nextCr = !stats.creative;
+      player.setMode(nextCr ? PlayerController::Mode::Creative : PlayerController::Mode::Survival);
+      client.sendSetCreative(nextCr);
+    }
     if (actions.respawn) {
-      player.setMode(PlayerController::Mode::Survival);
-      const glm::ivec2 respawn = world.findSpawnColumn();
-      player.spawnOnSurface(respawn.x, respawn.y);
+      client.sendSetCreative(false);
+      client.sendRespawn();
       sceneCut = true;
     }
-    if (actions.regenerateWorld) {
-      world.reset(settings.worldSeed);
-      mobs.clear();
-      const glm::ivec2 spawnColumn = world.findSpawnColumn();
-      player.spawnOnSurface(spawnColumn.x, spawnColumn.y);
+    if (actions.regenerateWorld && client.isLocal()) {
+      client.sendAdminResetWorld(settings.worldSeed);
       sceneCut = true;
       std::cout << "World regenerated with seed " << settings.worldSeed << std::endl;
     }
-    if (actions.teleport) {
-      player.spawnOnSurface(actions.teleportTarget.x, actions.teleportTarget.y);
+    if (actions.teleport && client.isLocal()) {
+      client.sendAdminTeleport(actions.teleportTarget.x, actions.teleportTarget.y);
       sceneCut = true;
     }
     if (actions.remeshAll) {
       for (auto &chunk : world.getChunksAroundPosition(stats.chunk.x, stats.chunk.y, settings.renderDistanceChunks))
         chunk->dirtyMesh = true;
     }
+
     std::optional<glm::ivec3> outlined;
     uint8_t visibleFaces = 0;
     if (player.getTarget()) {
       outlined = player.getTarget()->block;
-      // A face shows if nothing solid covers it and the camera is in front of it.
       for (int axis = 0; axis < 3; axis++) {
         for (int side = 0; side < 2; side++) {
           glm::ivec3 normal{0};
@@ -429,17 +548,37 @@ void FirstApp::run() {
         }
       }
     }
-    debugUi->drawHud(camera.getProjection() * camera.getView(), outlined, visibleFaces, player.isMouseCaptured());
-    debugUi->drawHotbar(*blockTextures, hotbar, hotbarSlot);
+
+    const glm::mat4 vp = camera.getProjection() * camera.getView();
+    debugUi->drawHud(vp, outlined, visibleFaces, player.isMouseCaptured());
+    const HudActions hudActions =
+        gameHud.draw(client, localServer.get(), vp, player.getMiningProgress(), player.isMouseCaptured(), username);
+    if (hudActions.openHostNetwork && localServer)
+      localServer->openToNetwork(hudActions.hostPort, hudActions.hostUpnp);
+    if (hudActions.closeHostNetwork && localServer)
+      localServer->closeNetwork();
+    if (!hudActions.kickPlayer.empty() && localServer)
+      localServer->kickPlayer(hudActions.kickPlayer);
+    if (hudActions.saveWorld)
+      client.sendAdminSaveWorld();
+    if (hudActions.joinRemote) {
+      username = hudActions.username.empty() ? username : hudActions.username;
+      if (localServer && localServer->isNetworkOpen())
+        localServer->closeNetwork();
+      client.connectRemote(hudActions.joinHost, hudActions.joinPort, username);
+    }
+    if (hudActions.returnToSingleplayer)
+      connectToLocal();
+    if (hudActions.quitApp)
+      quitRequested = true;
+
     debugUi->endFrame();
 
     if (auto commandBuffer = lveRenderer.beginFrame()) {
       const auto cpuFrameStart = std::chrono::high_resolution_clock::now();
-      deletionQueue.nextFrame(); // beginFrame waited on the oldest in-flight frame's fence
-      // Mesh uploads from workers: copies go into this frame's command buffer (before the
-      // render pass), then their models are published and can be drawn this frame.
+      deletionQueue.nextFrame();
       uploadQueue.record(commandBuffer);
-      int frameIndex = lveRenderer.getFrameIndex();
+      const int frameIndex = lveRenderer.getFrameIndex();
       gpuProfiler.beginFrame(commandBuffer, frameIndex);
       if (logProfile) {
         profileTimer += frameTime;
@@ -463,9 +602,7 @@ void FirstApp::run() {
                           globalDescriptorSets[frameIndex],
                           gameObjects,
                           world.getChunksAroundPosition(camCx, camCz, settings.renderDistanceChunks)};
-      visibleChunks = frameInfo.chunks.size();
 
-      // Unload chunks beyond the render distance only when the camera crosses a chunk boundary.
       if (camCx != lastUnloadCx || camCz != lastUnloadCz || settings.renderDistanceChunks != lastUnloadRadius) {
         world.unloadOutside(camCx, camCz, settings.renderDistanceChunks + 2);
         lastUnloadCx = camCx;
@@ -473,12 +610,10 @@ void FirstApp::run() {
         lastUnloadRadius = settings.renderDistanceChunks;
       }
 
-      // Dev aid (VOXEL_STRESS_REMESH=1 or the debug menu): keep remeshing the chunks around the
-      // camera, to exercise deferred deletion (validation flags buffers freed while in use).
       if (settings.stressRemesh && frameCounter % 10 == 0) {
         const auto cx = LveChunk::getChunkPositionX(camera.getPosition().x);
         const auto cz = LveChunk::getChunkPositionZ(camera.getPosition().z);
-        for (int i = 0; i < 9; i++) // findChunk: don't replace the frame's cached chunk list
+        for (int i = 0; i < 9; i++)
           if (auto chunk = world.findChunk(cx + i / 3 - 1, cz + i % 3 - 1))
             chunk->dirtyMesh = true;
         if (frameCounter % 600 == 0)
@@ -487,7 +622,6 @@ void FirstApp::run() {
       }
       frameCounter++;
 
-      // Configure deferred targets and active DLSS feature (SR or RR) before building the UBO.
       const VkExtent2D displayExtent = lveRenderer.getSwapChainExtent();
       const int renderPath = rtScene ? settings.renderPath : 0;
       const bool reference = renderPath == 2 && settings.referenceMode;
@@ -507,8 +641,6 @@ void FirstApp::run() {
       if (useDlss) {
         const uint32_t phases = DlssRR::jitterPhases(renderExtent, displayExtent);
         jitterPx = DlssRR::haltonJitter(static_cast<uint32_t>(frameCounter), phases);
-        // Shift projection by (+2*jx/w, +2*jy/h) so screen pixels shift by (+jx, +jy),
-        // matching NGX's InJitterOffset = (+jx, +jy) convention in Vulkan screen space.
         jitterNdc = {2.f * jitterPx.x / static_cast<float>(renderExtent.width),
                      2.f * jitterPx.y / static_cast<float>(renderExtent.height)};
         if (renderExtent.width < displayExtent.width)
@@ -518,7 +650,14 @@ void FirstApp::run() {
       projection[2][0] += jitterNdc.x;
       projection[2][1] += jitterNdc.y;
 
-      // update
+      // Build entity draws, RT instances, and dynamic entity lights (BALLEFAR lighters).
+      entityRenderer.advanceClock(clampedDt);
+      std::vector<EntityDraw> entityDraws;
+      std::vector<EntityInstance> entityInstances;
+      std::vector<EntityRenderer::Light> entityLights;
+      entityRenderer.build(world, client.mobs(), client.remotePlayers(), client.droppedItems(), entityDraws,
+                           entityInstances, entityLights);
+
       GlobalUbo ubo{};
       ubo.projection = projection;
       ubo.view = camera.getView();
@@ -530,7 +669,7 @@ void FirstApp::run() {
       ubo.sunPosition = glm::vec4(sky.sunDirection, 0.f);
       ubo.inverseProjection = glm::inverse(projection);
       ubo.previousViewProjection = previousViewProjection;
-      previousViewProjection = camera.getProjection() * camera.getView(); // unjittered for motion vectors
+      previousViewProjection = camera.getProjection() * camera.getView();
       ubo.jitter = glm::vec4(jitterNdc, jitterPx);
       ubo.dlssParams = glm::vec4(mipLodBias, 0.f, 0.f, 0.f);
       ubo.cloudParams = glm::vec4(settings.clouds ? 1.f : 0.f, settings.cloudCoverage, settings.cloudSpeed,
@@ -558,9 +697,8 @@ void FirstApp::run() {
           glm::vec4(renderExtent.width, renderExtent.height, 1.f / renderExtent.width, 1.f / renderExtent.height);
       ubo.renderParams = glm::vec4(settings.exposureCompensation, settings.bloomStrength,
                                    settings.autoExposure ? 1.f : 0.f, static_cast<float>(settings.debugView));
-      // Mobs' lighter flames as dynamic point lights.
       ubo.numLights = 0;
-      for (const MobSystem::Light &l : mobs.lights()) {
+      for (const auto &l : entityLights) {
         if (ubo.numLights >= MAX_LIGHTS)
           break;
         ubo.pointLights[ubo.numLights].position = glm::vec4(l.position, 1.f);
@@ -569,13 +707,12 @@ void FirstApp::run() {
       }
       ubo.lightParams = glm::vec4(settings.blockLightIntensity, settings.emissiveIntensity,
                                   static_cast<float>(frameCounter), settings.distanceFog ? 1.f : 0.f);
-      // One main light for shading and shadows: the brighter of sun and moon.
       const glm::vec3 luma{0.2126f, 0.7152f, 0.0722f};
       const bool sunMain = glm::dot(sky.sunRadiance, luma) >= glm::dot(sky.moonRadiance, luma);
       const glm::vec3 toLight = sunMain ? sky.sunDirection : sky.moonDirection;
       ubo.lightDirection = glm::vec4(toLight, 0.f);
       ubo.lightRadiance = glm::vec4(sunMain ? sky.sunRadiance : sky.moonRadiance, 0.f);
-      shadowMaps.update(camera.getInverseView(), glm::radians(settings.fovDegrees), aspect, toLight,
+      shadowMaps.update(camera.getInverseView(), glm::radians(settings.fovDegrees + sprintFovOffset), aspect, toLight,
                         settings.shadowDistance);
       for (int c = 0; c < ShadowMaps::CASCADES; c++) {
         ubo.shadowMatrices[c] = shadowMaps.cascadeMatrix(c);
@@ -586,12 +723,10 @@ void FirstApp::run() {
       uboBuffers[frameIndex]->writeToBuffer(&ubo);
       uboBuffers[frameIndex]->flush();
 
-      // render: G-buffer -> lighting -> translucent -> (DLSS-RR) -> post -> swapchain (tonemap + UI)
-      const std::vector<EntityDraw> mobDraws = mobs.draws(world);
       deferred.skyIrradiance(commandBuffer, frameInfo.globaleDescriptorSet);
       if (rtScene) {
         int zRt = gpuProfiler.beginZone(commandBuffer, "RTscene");
-        rtScene->update(commandBuffer, frameIndex, frameInfo.chunks, mobs.instances()); // kept current in every path
+        rtScene->update(commandBuffer, frameIndex, frameInfo.chunks, entityInstances);
         gpuProfiler.endZone(commandBuffer, zRt);
       }
       {
@@ -599,7 +734,7 @@ void FirstApp::run() {
         shadowMaps.beginFrame(commandBuffer);
         for (int c = 0; c < ShadowMaps::CASCADES && settings.shadows && renderPath == 0; c++) {
           shadowMaps.beginCascade(commandBuffer, c);
-          chunkRenderSystem.renderShadowCasters(frameInfo, shadowMaps.cascadeMatrix(c), mobDraws);
+          chunkRenderSystem.renderShadowCasters(frameInfo, shadowMaps.cascadeMatrix(c), entityDraws);
           shadowMaps.endCascade(commandBuffer);
         }
         shadowMaps.endFrame(commandBuffer);
@@ -615,7 +750,7 @@ void FirstApp::run() {
         const bool cameraAboveGround = camera.getPosition().y <= camSurfaceY + 6.f;
         deferred.beginGBuffer(commandBuffer);
         chunkRenderSystem.renderChunks(frameInfo, cameraAboveGround);
-        chunkRenderSystem.renderEntities(frameInfo, mobDraws);
+        chunkRenderSystem.renderEntities(frameInfo, entityDraws);
         deferred.endGBuffer(commandBuffer);
         gpuProfiler.endZone(commandBuffer, zGb);
       }
@@ -649,7 +784,6 @@ void FirstApp::run() {
         rt.mode = renderPath == 2 ? 1 : 0;
         rt.bounces = settings.pathBounces;
         rt.samples = settings.pathSamples;
-        // History length while nothing moves: ~33 frames hybrid, ~50 path traced (reference: all).
         rt.alphaMin = reference ? 0.f : (renderPath == 2 ? 0.02f : 0.03f);
         rt.reset = reset;
         rt.denoise = settings.rtDenoise && !reference;
@@ -662,7 +796,7 @@ void FirstApp::run() {
       {
         int zTr = gpuProfiler.beginZone(commandBuffer, "Translucent");
         deferred.beginForward(commandBuffer);
-        chunkRenderSystem.renderTranslucent(frameInfo, rtSet); // back to front, blended
+        chunkRenderSystem.renderTranslucent(frameInfo, rtSet);
         deferred.endForward(commandBuffer);
         gpuProfiler.endZone(commandBuffer, zTr);
       }
@@ -677,7 +811,7 @@ void FirstApp::run() {
 
         lveRenderer.beginSwapChainRenderPass(commandBuffer);
         deferred.composite(commandBuffer, settings.bloomStrength, settings.debugView);
-        debugUi->render(commandBuffer); // UI on top of everything
+        debugUi->render(commandBuffer);
 
         lveRenderer.endSwapChainRenderPass(commandBuffer);
         gpuProfiler.endZone(commandBuffer, zPost);
@@ -691,6 +825,9 @@ void FirstApp::run() {
     }
   }
 
+  client.disconnect();
+  if (localServer)
+    localServer->stop();
   chunkRenderSystem.stopMeshing();
   vkDeviceWaitIdle(lveDevice.device());
   uploadQueue.clear();
@@ -698,31 +835,15 @@ void FirstApp::run() {
 }
 
 void FirstApp::loadChunks() {
-  std::shared_ptr<LveModel> cubeModel = LveModel::createModelFromFile(lveDevice, "models/cube.obj");
-  std::shared_ptr<LveModel> cubeColorModel = LveModel::createModelFromFile(lveDevice, "models/colored_cube.obj");
-  std::shared_ptr<LveModel> floorModel = LveModel::createModelFromFile(lveDevice, "models/quad.obj");
-  std::shared_ptr<LveModel> vaseModel = LveModel::createModelFromFile(lveDevice, "models/smooth_vase.obj");
-
-  auto floor = LveGameObject::createGameObject();
-  floor.model = nullptr;
-  floor.transform.translation = {0.5f, 2.2f, 0.5f};
-  floor.transform.scale = {3.f, 1.5f, 3.5f};
-
-  std::cout << "Generating world..." << std::endl;
+  std::cout << "Generating initial chunk..." << std::endl;
   auto chunkStartTime = std::chrono::high_resolution_clock::now();
-
   auto chunks = world.getChunksAroundPosition(0, 0, 0);
-
-  std::cout << "Generating chunk meshes..." << std::endl;
-  for (auto chunk : chunks) {
+  for (auto &chunk : chunks)
     chunk->generateMeshes(glm::vec3{0.f});
-  }
-
   auto chunkEndTime = std::chrono::high_resolution_clock::now();
-  float chunkGenTime = std::chrono::duration<float, std::chrono::seconds::period>(chunkEndTime - chunkStartTime).count();
-
-  std::cout << "World generation took " << chunkGenTime << " seconds" << std::endl;
-
-  std::cout << "Number of gameobjects: " << gameObjects.size() << std::endl;
+  const float chunkGenTime =
+      std::chrono::duration<float, std::chrono::seconds::period>(chunkEndTime - chunkStartTime).count();
+  std::cout << "Initial chunk ready in " << chunkGenTime << "s" << std::endl;
 }
+
 } // namespace lve
