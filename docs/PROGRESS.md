@@ -41,9 +41,9 @@ See [GAMEPLAY_MULTIPLAYER_PLAN.md](GAMEPLAY_MULTIPLAYER_PLAN.md) for the full de
 - [x] `WorldPersistence` atomic binary save/load (`src/game/world_persistence.*`)
 
 ## Milestone 6: Multiplayer Networking, UPnP/NAT-PMP & Standalone `VoxelServer`
-- [ ] `BinaryCodec` & `Protocol` (`src/net/binary_codec.hpp`, `src/net/protocol.hpp`)
-- [ ] `LocalTransport` & dual-stack reliable `UdpTransport` (`src/net/*transport*`)
-- [ ] `NatMapper` (UPnP IGD via `miniupnpc` + raw NAT-PMP + LAN/IPv6 + CGNAT warning) (`src/net/nat_mapper.*`)
+- [x] `BinaryCodec` & `Protocol` (`src/net/binary_codec.hpp`, `src/net/protocol.hpp`)
+- [x] `LocalTransport` & dual-stack reliable `UdpTransport` (`src/net/*transport*`)
+- [x] `NatMapper` (UPnP IGD via `miniupnpc` + raw NAT-PMP + LAN/IPv6 + CGNAT warning) (`src/net/nat_mapper.*`)
 - [ ] Authoritative `GameServer` (20 TPS, runtime listen hosting) & `GameClient` (`src/net/game_server.*`, `src/net/game_client.*`)
 - [ ] Standalone headless `VoxelServer` binary (`src/server_main.cpp`)
 
