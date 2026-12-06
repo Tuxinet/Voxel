@@ -8,16 +8,20 @@ namespace `lve`.
 ## Build & run
 
 Dependencies (system packages on Arch): `vulkan-devel`/Vulkan SDK, `glfw`, `glm`,
-`glslang` (for `glslangValidator`). Header-only libs are vendored in `external/`
+`glslang` (for `glslangValidator`), optional `miniupnpc` (for automatic UPnP IGD port mapping),
+and optional `catch2` (for `VoxelTests`). Header-only libs are vendored in `external/`
 (`tinyobjloader`, `FastNoiseLite`, `stb/stb_image.h` pinned to nothings/stb@013ac3be), plus
 Dear ImGui v1.92.9b in `external/imgui` (core + GLFW/Vulkan backends only; compiled via an
 explicit list in CMakeLists.txt), and VulkanMemoryAllocator v3.3.0 in `external/vma`
 (implementation compiled in `src/engine/vma_impl.cpp`).
 
 ```sh
+python3 tools/generate_textures.py   # regenerates textures/blocks.png + items.png + headers
 cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=1
 make -C build -j && make -C build Shaders
-cd build && ./LveEngine          # MUST run from build/ (see below)
+./build/VoxelTests && ./build/WorldGenTest
+cd build && ./LveEngine              # MUST run from build/ (see below)
+./build/VoxelServer --port 25565     # standalone headless dedicated server (no Vulkan/GLFW)
 ```
 
 `unixBuild.sh` does the same and launches under `mangohud`.
@@ -35,18 +39,21 @@ cd build && ./LveEngine          # MUST run from build/ (see below)
   loader notice is a local system quirk, not ours).
 - ThreadSanitizer builds hang in NVIDIA driver init on the dev machine; not usable for
   race checking here.
-- No tests exist. Verify changes by building and running.
+- Headless Catch2 test suite: `./build/VoxelTests` (crafting, smelting, inventory, vitals, mining,
+  drops, mobs, persistence, dual-stack UDP, and multi-client `GameServer` sync), plus
+  `./build/WorldGenTest` (determinism + chunk-border consistency).
 
-Controls (`player_controller.hpp`): WASD move, mouse look after **left-click** into the window
-(Esc releases; the mouse is deliberately not grabbed at startup), arrow keys also look,
-Space jump / swim up, Left Ctrl sprint, **left click breaks the targeted block** (hold to repeat
-every 0.25 s; the click that captures the mouse doesn't break), **right click places** the hotbar
-block against the targeted face (hold repeats; only into air/fluid/plants, never a solid block
-inside the player in survival), **1–9 / mouse wheel** pick the hotbar slot (planks, log, torch,
-glass, 5 stained glass colours; `FirstApp::run`, drawn by `LveDebugUi::drawHotbar` with icons from
-per-layer views of the texture array), **C toggles creative** (fast free flight, no collision,
-E/Q up/down, via the original `KeyboardMovementController`). Survival is the default and spawns
-standing on the shore at (−20, 0).
+Controls (`player_controller.hpp`, `game_hud.cpp`): WASD move, mouse look after **left-click**
+into the window (Esc releases or opens Pause/Multiplayer menu when released), arrow keys also look,
+Space jump / swim up, Left Ctrl sprint (requires hunger > 6 in survival), **left click mines the
+targeted block** (timed by hardness + tool tier/speed in survival; instant in creative) or attacks
+a mob if closer, **right click interacts** with Crafting Table / Furnace / Chest (Shift+RightClick
+places against them), eats held food when hungry, or places the held block, **1–9 / mouse wheel**
+pick hotbar slots, **E** toggles Inventory (armor + 2×2 crafting + Recipe Book + Creative Palette in
+creative), **Q / Ctrl+Q** drops 1 / stack, **T** opens Chat, **F1** toggles Debug menu, **F2**
+toggles Game & Multiplayer Host/Join menu, **C** toggles Creative mode.
+`VOXEL_WORLD_DIR` overrides world save directory (`~/.local/share/voxel/worlds/default`),
+`VOXEL_USERNAME` sets player name, `VOXEL_JOIN="host:port"` connects to a remote server on launch.
 `VOXEL_CAMERA="x,y,z,pitch,yaw"` overrides the spawn (eye) pose and starts in creative so it
 holds still. `VOXEL_AUTOFLY="vx,vz"` moves the
 camera at a constant speed (blocks/s) and logs loaded-chunk/retired-model counts (streaming
@@ -57,22 +64,38 @@ window takes focus when it opens, so a user typing at that moment moves the came
 ## Layout
 
 ```
-src/main.cpp, first_app.*    App: owns window/device/renderer/world, main loop
+src/main.cpp, first_app.*    App: owns window/device/renderer/world/GameServer/GameClient/GameHud
+src/server_main.cpp          Standalone headless VoxelServer CLI (links voxel_core only)
 src/engine/                  Vulkan / LVE core plumbing (voxel-agnostic)
   lve_window/device/swap_chain/renderer/pipeline/buffer/descriptors   Core Vulkan wrappers
-  lve_image, lve_texture     VMA images + tile-sheet 2D array texture with mips
+  lve_image, lve_texture     VMA images + nearest-mag 2D array texture (blocks) + 2D atlas (items)
   lve_model, lve_camera, lve_game_object   OBJ/mesh helpers, camera, transforms
   lve_deletion_queue.hpp, lve_upload_queue.hpp, lve_thread_pool.h, lve_utils.hpp
   gpu_profiler.hpp           Per-pass Vulkan GPU timestamp profiler (VOXEL_PROFILE=1)
   vma_impl.cpp               VulkanMemoryAllocator implementation unit
 src/world/                   Voxel data, meshing, terrain generation, lighting, edits
-  block_types.hpp, block_textures.hpp (GENERATED by tools/build_sheet.py), lve_block.hpp
+  block_types.hpp, block_textures.hpp (GENERATED by tools/generate_textures.py), lve_block.hpp
   lve_chunk_size.hpp, chunk_data.hpp, lve_world_edits.hpp, lve_raycast.hpp
   chunk_mesh                 Packed 20-byte ChunkVertex + 8-section ChunkMesh GPU buffer
   lve_chunk                  Terrain sampling (getBlock) + per-layer & sectioned meshing
   lve_world                  unordered_map<(cx,cz), shared_ptr<LveChunk>>; cached circular list
+  server_world               Vulkan-free LRU chunk cache + edits (in voxel_core)
   world_generator            Seeded terrain generation into ChunkData (Vulkan-free)
   voxel_light                LightVolume: sky + RGB block light propagation
+src/game/                    Vulkan-free survival simulation (in voxel_core)
+  item_types.hpp, item_registry.cpp, item_textures.hpp   141 items + block drop tables
+  inventory.*                36-slot main + 4 armor + cursor click/split/shift-transfer + durability
+  recipe_registry.*          Minecraft 2x2/3x3 shaped (trim+mirror), tags, shapeless, smelting, fuels
+  block_entity.*             Furnace (burning/smelting/lit state) + Chest (27-slot) map
+  player_vitals.*, mining_system.hpp   Health, Hunger, Saturation, Exhaustion, Breath, Armor, Mining
+  dropped_items.*            3D dropped item physics, stack merging, player magnet pickup
+  mob_sim.*                  Headless BALLEFAR + WildBoar AI, combat, loot drops
+  world_persistence.*        Atomic binary world.vxw save/load (edits, containers, drops, players)
+src/net/                     Multiplayer & zero-port-forwarding NAT (in voxel_core)
+  binary_codec.hpp, protocol.hpp, transport.hpp, local_transport.hpp
+  udp_transport.*            Dual-stack IPv4/IPv6 UDP + reliable-ordered ACK/fragmentation
+  nat_mapper.*               Async UPnP IGD (miniupnpc) + raw NAT-PMP + LAN/IPv6 + CGNAT check
+  game_server.*, game_client.*   Authoritative 20 TPS server (SP/Listen/Dedicated) + client replica
 src/render/                  Deferred, RT, DLSS, shadows, chunk drawing, atmosphere
   lve_frame_info.hpp         GlobalUbo (must match shader UBO layout) + FrameInfo
   chunk_render_system        Draws chunks front-to-back with section/cave culling; enqueues meshing
@@ -83,15 +106,16 @@ src/render/                  Deferred, RT, DLSS, shadows, chunk drawing, atmosph
   lve_sky.hpp                Day/night: sun/moon/sky/twilight colours for a time of day (CPU)
   valley_mist_map.hpp        128x128 terrain/river/valley affinity & flow map for morning mist
   simple_render_system, point_light_system   Tutorial leftovers, no longer used
-src/gameplay/                Player controller, creative movement, mobs
-  player_controller, keyboard_movement_controller, mob_system
-src/ui/                      ImGui debug menu & settings persistence
-  lve_debug_ui, lve_settings
+src/gameplay/                Client movement & entity rendering
+  player_controller, keyboard_movement_controller, entity_renderer, mob_system
+src/ui/                      ImGui HUD, workstations, multiplayer menu, debug menu & settings
+  game_hud, lve_debug_ui, lve_settings
+tests/                       Catch2 headless unit & integration tests (VoxelTests)
+docs/                        Architecture plan (GAMEPLAY_MULTIPLAYER_PLAN.md) & PROGRESS.md
 shaders/                     chunk.vert + chunk_gbuffer/chunk_translucent.frag, lighting/exposure/
                              bloom_*.comp, fullscreen.vert + composite.frag; *.glsl includes
-                             (global_ubo, chunk_common, sky, lighting); tutorial leftovers
-textures/                    blocks.png tile sheet + CREDITS.md (Kenney Voxel Pack, CC0)
-tools/build_sheet.py         Rebuilds blocks.png + src/world/block_textures.hpp from the pack
+textures/                    blocks.png + items.png (16px procedural pixel art) + CREDITS.md
+tools/generate_textures.py   Generates blocks.png, items.png, block_textures.hpp, item_textures.hpp
 models/                      .obj files from the tutorial (loaded but unused)
 ```
 
