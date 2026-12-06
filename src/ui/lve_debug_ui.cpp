@@ -296,7 +296,7 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
       const Biome wanted = static_cast<Biome>(findBiomeIndex);
       const glm::ivec2 origin{static_cast<int>(stats.eye.x), static_cast<int>(stats.eye.z)};
       bool found = false;
-      for (int radius = 32; radius <= 8192 && !found; radius += 32) {
+      for (int radius = 32; radius <= 12000 && !found; radius += 32) {
         const int steps = std::max(8, radius / 8);
         for (int i = 0; i < steps && !found; i++) {
           const float angle = static_cast<float>(i) / steps * 6.2831853f;

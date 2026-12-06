@@ -564,14 +564,27 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
 - Timing: overlay/autofly log show average generate and mesh ms per chunk (`averageGenerateMs`,
   `averageMeshMs`). Baseline before the array refactor was ~17.9 ms combined; after, ~0.6 + ~3.2 ms.
 - **Terrain model** (`world_generator.cpp`), heights measured upward, `SEA_LEVEL` = 100:
-  1. `climateAt`: domain-warped 2D noises: continentalness, erosion, peaks (ridged), hills,
-     temperature, humidity, weirdness, river (|noise|).
-  2. `shapeAt`: continuous shape from climate: base height (continent spline + mountains on
-     low erosion with a smooth `tanh` soft ceiling above 205 asymptoting at 234 + hills),
-     3D-noise amplitude (cliffs/overhangs in mountains, pillars/arches in badlands), river valleys
-     carving a channel below sea level (~20-40 blocks of water in a 50-110 block valley; width
-     varies along the river by `riverWidthNoise`, x0.7..1.3), floating islands (flat top ~190, hanging stone bottom) in
-     high-weirdness spots. Shape is continuous, so biome borders blend.
+  1. `climateAt`: domain-warped 2D noises: continentalness (continents ~3000 blocks), erosion, peaks
+     (ridged), hills, river (|noise|), vegetation (clearings/thickets), and on a separate, much larger
+     climate warp: temperature, humidity, weirdness, mountains (range mask). Climate regions are a few
+     thousand blocks across, so biomes are places you travel through, not confetti.
+  2. **Biomes drive the landform.** `lowlandWeights` turns temperature × humidity (× weirdness) into
+     soft weights summing to 1 (cold: tundra/ice spikes, taiga; cool: plains, birch, autumn; warm:
+     plains, forest, swamp; hot: desert/badlands, savanna, jungle). `baseShapeAt` blends each biome's
+     landform by these weights (flat plains/tundra, rolling forests, hilly autumn/taiga/jungle,
+     savanna plateaus, desert dunes, terraced badlands mesas, swamps pulled to the water table with
+     shallow pools) and `biomeAt` picks the largest weight, so biome and landform always match and
+     borders blend. Mountain ranges come from the region mask (`mountainWeight` > 0.5 = Mountains):
+     ridged peaks on low erosion, high rolling plateaus on high erosion, smooth `tanh` soft ceiling
+     above 205 asymptoting at 234. Then river valleys carving a channel below sea level (~20-40
+     blocks of water in a 50-110 block valley; width x0.7..1.3 by `riverWidthNoise`).
+     Floating islands are off (fields kept, always 0).
+  2b. **Lakes** (`shapeAt` on top of `baseShapeAt`): ≤ 1 per 160² cell (`lakeInCell`, cached per
+     thread), chance by the centre's biome (oases in deserts, none in swamps/badlands), only on even
+     ground away from rivers. Water level = just below the lowest of 8 probes around it; inside the
+     wobbly shore a bowl, then a bank ≥ 2.5 above the water, no 3D noise near it. Columns with
+     `lakeEdge < LAKE_WATER_EDGE` get water up to `lakeLevel` (frozen in the cold); no cave
+     entrances or ravines near lakes.
   3. `density = baseHeight − h + amplitude·ceilingFade·noise3D` (+ islands) sampled on a
      world-aligned lattice (4×8×4) and trilinearly interpolated (`ceilingFade` tapers 3D noise to 0
      between heights 208 and `WORLD_CEILING` = 248 so peaks taper instead of flat-topping at 256).
@@ -579,9 +592,10 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   4. `biomeAt` picks the biome (surface + decoration only). `foliageTint` gives the
      grass/leaf colour multiplier stored per column in `ChunkData::tints`.
   5. Surface rules top-down per column (depth below air/water): grass/dirt, sand (desert,
-     beaches, rivers, shores), red sand + rock bands (badlands), snow only in mountains/tundra
-     above a noisy snow line, stone on steep slopes, gravel/sand under water, greystone deep
-     down, ice on cold seas.
+     beaches, rivers, shores), red sand + rock bands (badlands), snow above a noisy snow line that
+     follows temperature, snow on ice spikes, stone on steep slopes, gravel/sand under water
+     (mud/clay in swamps), sand/gravel lake shores, grass around desert oases, greystone deep
+     down, ice on cold seas and lakes.
   5b. Caves (before surface rules): cheese caverns (3D noise above a depth-dependent threshold)
      + spaghetti tunnels (two 3D noises both near 0) on a finer world-aligned 4×4×4 lattice;
      raw values interpolated, abs/thresholds per block. Kept ≥ 8 blocks under dry ground and
@@ -602,16 +616,26 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
      3 tall, branching at right angles up to 3 deep within 80 blocks of the hub. Log posts + plank
      beam every 4 blocks, plank floor over gaps, occasional torches; columns within 5 blocks of the
      surface are skipped. Applied in global region/segment order (border-consistent).
-  6. Plants per column (`choosePlant`: grass tufts, flowers in single-colour patches, ferns,
-     mushrooms, wheat, dead bushes, pebbles by biome/ground), then features from a
-     world-aligned 5×5 cell grid, one jittered candidate per cell (`chooseFeature` /
-     `stampFeature`): oak, big oak, birch, autumn, spruce, cactus, giant mushroom, boulder.
-- **Feature consistency across chunks**: chunks are generated in a work volume with a 6-block
-  margin; feature origins are only taken within 5 and have radius ≤ 4, so any feature that
+  6. Plants per column (`choosePlant`: grass tufts, flowers in single-colour patches and meadows,
+     ferns, mushrooms, wheat, dry grass, dead bushes, pebbles by biome/ground), then **waterfalls**
+     (4a: a column at the foot of a ≥ 12-block cliff in mountains/jungle/taiga/savanna/autumn gets a
+     spring in the cliff face, a `WATER_FALL` column and a one-block pool; worldgen water is static
+     until disturbed), then features from a world-aligned 5×5 cell grid, one jittered candidate per
+     cell (`chooseStructure` first, then `chooseFeature` / `stampFeature`): oak, big oak, birch,
+     autumn, spruce, cactus, giant mushroom, boulders, swamp oak, acacia, jungle tree/bush, ice
+     spike, and landmarks: giant oak/autumn/spruce, jungle giant (2×2 trunks), ruins (cobble floor,
+     broken stone-brick walls, a crafting table) and desert wells. Structures require even ground,
+     checked with `describeColumn` at their corners (not the work volume, which doesn't reach that
+     far in every chunk). Tree density follows `Climate::vegetation` (clearings vs thickets, groves
+     in the plains).
+- **Feature consistency across chunks**: chunks are generated in a work volume with a 9-block
+  margin; feature origins are only taken within 8 and have radius ≤ 7, so any feature that
   touches a chunk's border is generated by both chunks identically. Decisions read the
   terrain from before anything is placed, cells are stamped in global order, and
   `FeatureCanvas` priorities (wood/caps overwrite leaves/plants/air; leaves only fill air/plants)
-  keep overlaps order-independent. `WorldGenTest` checks this (it also counts feature blocks in
+  keep overlaps order-independent (structures `force` their blocks; still deterministic thanks to
+  the global order). Generation is ~9 ms/chunk (was ~6.8 before biome landforms and the wider
+  margin). `WorldGenTest` checks this (it also counts feature blocks in
   the compared overlaps, so you know trees actually crossed borders).
 - **Voxel light** (`voxel_light.*`, run by each mesh job): Minecraft-style BFS over the chunk ±15
   blocks (`LightVolume`, filled from the 3×3 chunks' `ChunkData` + edits): sky light (15 straight
@@ -636,7 +660,7 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   with `std::async` when the player moves a quarter map away; hover for info, click to
   teleport). The stats overlay shows biome, climate values and terrain height at the player.
 - Tools (no Vulkan, CMake targets): `WorldPreview <seed> [size] [blocks/px] [out.ppm]` renders a
-  biome map and prints biome shares plus example coordinates and `VOXEL_CAMERA` heights per
+  hillshaded biome map (lakes in light blue) and prints biome shares plus example coordinates and `VOXEL_CAMERA` heights per
   biome and for a floating island. `WorldGenTest [seed]` checks determinism and that
   neighbouring chunks agree on every shared column (run it after any generator change).
 - Tuning workflow: change constants in `climateAt`/`shapeAt`/`biomeAt`, rebuild `WorldPreview`,

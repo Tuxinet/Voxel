@@ -110,6 +110,7 @@ public:
         switch (col.biome) {
         case Biome::Desert:
         case Biome::Badlands:
+        case Biome::Savanna:
           damp = 0.08f;
           break;
         case Biome::DeepOcean:
@@ -123,6 +124,9 @@ public:
         case Biome::AutumnForest:
         case Biome::MushroomFields:
         case Biome::River:
+        case Biome::Swamp:
+        case Biome::Jungle:
+        case Biome::Taiga:
           damp = 1.0f;
           break;
         default:

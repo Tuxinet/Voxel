@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
   std::vector<long> counts(static_cast<size_t>(Biome::Count), 0);
   std::vector<glm::ivec2> example(static_cast<size_t>(Biome::Count), glm::ivec2{0});
   std::vector<float> exampleDistance(static_cast<size_t>(Biome::Count), 1e30f);
-  long islands = 0;
+  long islands = 0, lakes = 0;
   glm::ivec2 islandExample{0};
   float islandTop = 0.f, islandDistance = 1e30f;
 
@@ -52,11 +52,21 @@ int main(int argc, char **argv) {
       }
 
       glm::vec3 color = biomeMapColor(info.biome);
-      // Shade land by height (hillshade-ish), deepen water with depth.
+      // Land: hillshade (light from the north-west) + a little height brightening, so landforms
+      // (mesas, dunes, plateaus, ridges) show. Water deepens with depth; lakes are drawn as water.
       const float h = info.shape.baseHeight;
-      if (h >= SEA_LEVEL)
-        color *= 0.65f + 0.35f * std::min((h - SEA_LEVEL) / 120.f, 1.f) + 0.1f;
-      else
+      const bool lake = info.shape.lakeLevel >= 0 && info.shape.lakeEdge < LAKE_WATER_EDGE && h < info.shape.lakeLevel;
+      if (lake) {
+        color = glm::vec3{0.20f, 0.42f, 0.86f};
+        lakes++;
+      } else if (h >= SEA_LEVEL) {
+        const int step = std::max(1, scale / 2);
+        const float hx = generator.describeColumn(x + step, z).shape.baseHeight - h;
+        const float hz = generator.describeColumn(x, z + step).shape.baseHeight - h;
+        const glm::vec3 n = glm::normalize(glm::vec3{-hx / step, 1.f, -hz / step});
+        const float light = std::max(glm::dot(n, glm::normalize(glm::vec3{-1.f, 1.2f, -1.f})), 0.f);
+        color *= (0.35f + 0.75f * light) * (0.85f + 0.3f * std::min((h - SEA_LEVEL) / 120.f, 1.f));
+      } else
         color *= 0.55f + 0.45f * std::max(1.f - (SEA_LEVEL - h) / 60.f, 0.f);
       if (info.shape.islandMask > 0.f) {
         color = glm::mix(color, glm::vec3{1.f, 1.f, 1.f}, 0.45f); // floating island overhead
@@ -89,6 +99,7 @@ int main(int argc, char **argv) {
     }
     std::printf("\n");
   }
+  std::printf("  lakes             %5.2f%%\n", 100.0 * lakes / total);
   std::printf("  floating islands overhead: %.2f%%", 100.0 * islands / total);
   if (islandDistance < 1e30f)
     std::printf("   e.g. x=%d z=%d top~%.0f (VOXEL_CAMERA y~%.0f)", islandExample.x, islandExample.y, islandTop,

@@ -19,7 +19,7 @@ namespace {
 // FEATURE_RADIUS and are rooted at most FEATURE_MARGIN outside the chunk, so any feature that
 // reaches a chunk's 1-block border is rooted inside its work volume, and every chunk stamps the
 // same features along shared borders. The outermost ring only feeds slope calculations.
-constexpr int FEATURE_RADIUS = 4;
+constexpr int FEATURE_RADIUS = 7; // giant trees
 constexpr int FEATURE_MARGIN = FEATURE_RADIUS + 1;
 constexpr int MARGIN = FEATURE_MARGIN + 1;
 constexpr int FEATURE_CELL = 5; // one feature candidate per 5x5 cell of a world-aligned grid
@@ -138,34 +138,99 @@ std::vector<MineSegment> mineshaftLayout(int regionX, int regionZ, int seed) {
   return segments;
 }
 
-bool isLeaves(BlockState s) { return s == BlockState::LEAVES || s == BlockState::AUTUMN_LEAVES; }
+bool isLeaves(BlockState s) {
+  return s == BlockState::LEAVES || s == BlockState::AUTUMN_LEAVES || s == BlockState::SPRUCE_LEAVES;
+}
 bool isReplaceable(BlockState s) { return s == BlockState::AIR || isPlant(s); }
 
 // Writes into the generator's work volume (heights measured upward). Priority rules make the
 // result independent of stamping order between different features' blocks of different kinds:
-// wood/caps overwrite air, plants and leaves; leaves only fill air or plants.
+// wood/caps overwrite air, plants and leaves; leaves only fill air or plants. Structures (ruins,
+// wells) `force` their blocks; they're stamped in the same global cell order in every chunk.
 struct FeatureCanvas {
   BlockState *volume;
   int size;
-  void place(int lx, int height, int lz, BlockState state, bool solidPart) {
+  BlockState *at(int lx, int height, int lz) {
     if (lx < 0 || lz < 0 || lx >= size || lz >= size || height < 1 || height > CHUNK_SIZE_Y)
-      return;
-    BlockState &target = volume[(static_cast<size_t>(lx) * size + lz) * CHUNK_SIZE_Y + (CHUNK_SIZE_Y - height)];
-    if (isReplaceable(target) || (solidPart && isLeaves(target)))
-      target = state;
+      return nullptr;
+    return &volume[(static_cast<size_t>(lx) * size + lz) * CHUNK_SIZE_Y + (CHUNK_SIZE_Y - height)];
+  }
+  void place(int lx, int height, int lz, BlockState state, bool solidPart) {
+    BlockState *target = at(lx, height, lz);
+    if (target && (isReplaceable(*target) || (solidPart && isLeaves(*target))))
+      *target = state;
   }
   void wood(int lx, int h, int lz, BlockState s) { place(lx, h, lz, s, true); }
   void leaves(int lx, int h, int lz, BlockState s) { place(lx, h, lz, s, false); }
+  void force(int lx, int h, int lz, BlockState s) {
+    if (BlockState *target = at(lx, h, lz))
+      *target = s;
+  }
 };
 
-enum class Feature { None, Oak, BigOak, Birch, Autumn, Spruce, Cactus, GiantMushroom, Boulder };
+// Small deterministic dice for shape variation.
+struct Dice {
+  uint32_t state;
+  int operator()(int range) {
+    state = state * 1664525u + 1013904223u;
+    return static_cast<int>((state >> 16) % static_cast<uint32_t>(range));
+  }
+};
 
-// Stamps a feature whose ground block is at height `ground` (it grows from ground + 1).
-void stampFeature(FeatureCanvas &c, Feature feature, int lx, int ground, int lz, uint32_t rng) {
-  auto roll = [&rng](int range) { // small deterministic dice for shape variation
-    rng = rng * 1664525u + 1013904223u;
-    return static_cast<int>((rng >> 16) % static_cast<uint32_t>(range));
-  };
+// Leaf ellipsoid around (cx, cy, cz) (centres may be half-integers for 2x2 trunks) with a
+// ragged edge.
+void leafBlob(FeatureCanvas &c, float cx, int cy, float cz, float rx, float ry, BlockState leaf, Dice &roll) {
+  const int iy = static_cast<int>(std::ceil(ry));
+  for (int x = static_cast<int>(std::floor(cx - rx)); x <= static_cast<int>(std::ceil(cx + rx)); x++)
+    for (int z = static_cast<int>(std::floor(cz - rx)); z <= static_cast<int>(std::ceil(cz + rx)); z++)
+      for (int dy = -iy; dy <= iy; dy++) {
+        const float fx = (static_cast<float>(x) - cx) / rx, fz = (static_cast<float>(z) - cz) / rx;
+        const float fy = static_cast<float>(dy) / ry;
+        const float d = fx * fx + fy * fy + fz * fz;
+        if (d > 1.f || (d > 0.75f && roll(3) == 0))
+          continue;
+        c.leaves(x, cy + dy, z, leaf);
+      }
+}
+
+// A 2x2 trunk (columns lx..lx+1, lz..lz+1) from a little below the ground (so it doesn't float
+// on slopes) up to `top`.
+void thickTrunk(FeatureCanvas &c, int lx, int ground, int lz, int top, BlockState log) {
+  for (int dx = 0; dx <= 1; dx++)
+    for (int dz = 0; dz <= 1; dz++)
+      for (int h = ground - 2; h <= top; h++)
+        c.wood(lx + dx, h, lz + dz, log);
+}
+
+enum class Feature {
+  None,
+  Oak,
+  BigOak,
+  Birch,
+  Autumn,
+  Spruce,
+  Cactus,
+  GiantMushroom,
+  Boulder,
+  // Landmarks and the newer biomes' plants.
+  GiantOak,
+  GiantAutumn,
+  GiantSpruce,
+  JungleTree,
+  JungleGiant,
+  JungleBush,
+  SwampOak,
+  Acacia,
+  IceSpike,
+  MossyBoulder,
+  Ruins,
+  DesertWell,
+};
+
+// Stamps a feature whose ground block is at height `ground` (it grows from ground + 1). Nothing
+// reaches further than FEATURE_RADIUS from (lx, lz).
+void stampFeature(FeatureCanvas &c, Feature feature, int lx, int ground, int lz, uint32_t seed) {
+  Dice roll{seed};
   switch (feature) {
   case Feature::Oak:
   case Feature::Autumn:
@@ -240,13 +305,202 @@ void stampFeature(FeatureCanvas &c, Feature feature, int lx, int ground, int lz,
       c.wood(lx, h, lz, BlockState::MUSHROOM_STEM);
     break;
   }
-  case Feature::Boulder: {
-    const BlockState rock = roll(2) ? BlockState::STONE : BlockState::GREYSTONE;
+  case Feature::Boulder:
+  case Feature::MossyBoulder: {
+    const bool mossy = feature == Feature::MossyBoulder;
+    const int size = mossy ? 1 + roll(2) : 1;
+    for (int dx = -size; dx <= size; dx++)
+      for (int dz = -size; dz <= size; dz++)
+        for (int dy = 0; dy <= size; dy++) {
+          if (std::abs(dx) + std::abs(dz) + dy > size + 1)
+            continue;
+          BlockState rock = roll(2) ? BlockState::STONE : BlockState::GREYSTONE;
+          if (mossy)
+            rock = roll(3) ? BlockState::MOSSY_COBBLESTONE : BlockState::COBBLESTONE;
+          c.wood(lx + dx, ground + dy, lz + dz, rock);
+        }
+    break;
+  }
+  case Feature::GiantOak:
+  case Feature::GiantAutumn: {
+    // 2x2 trunk with roots, four rising branches ending in leaf clumps, a big crown.
+    const BlockState leaf = feature == Feature::GiantAutumn ? BlockState::AUTUMN_LEAVES : BlockState::LEAVES;
+    const int top = ground + 12 + roll(5);
+    thickTrunk(c, lx, ground, lz, top, BlockState::LOG);
+    const int roots[4][2] = {{-1, roll(2)}, {2, roll(2)}, {roll(2), -1}, {roll(2), 2}};
+    for (const auto &r : roots)
+      for (int h = ground - 1; h <= ground + 1 + roll(2); h++)
+        c.wood(lx + r[0], h, lz + r[1], BlockState::LOG);
+    static constexpr int DIRS[8][2] = {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}};
+    for (int i = 0; i < 4; i++) {
+      const auto &d = DIRS[(i * 2 + roll(2)) % 8];
+      const int start = top - 6 + roll(3);
+      int bx = 0, bz = 0, bh = start;
+      for (int k = 1; k <= 3; k++) {
+        bx = (d[0] > 0 ? 1 : 0) + d[0] * k;
+        bz = (d[1] > 0 ? 1 : 0) + d[1] * k;
+        bh = start + k / 2;
+        c.wood(lx + bx, bh, lz + bz, BlockState::LOG);
+      }
+      leafBlob(c, static_cast<float>(lx + bx), bh + 1, static_cast<float>(lz + bz), 2.5f, 1.8f, leaf, roll);
+    }
+    leafBlob(c, lx + 0.5f, top + 1, lz + 0.5f, 3.5f, 2.5f, leaf, roll);
+    break;
+  }
+  case Feature::GiantSpruce: {
+    const int top = ground + 18 + roll(8);
+    for (int h = ground + 5; h <= top + 2; h++) {
+      const int fromTop = top + 2 - h;
+      float radius = std::min(5.f, 0.8f + static_cast<float>(fromTop) / 3.5f);
+      if (fromTop % 3 == 0 && fromTop > 2)
+        radius -= 1.2f; // tiers
+      for (int dx = -6; dx <= 6; dx++)
+        for (int dz = -6; dz <= 6; dz++) {
+          const float fx = static_cast<float>(dx) - 0.5f, fz = static_cast<float>(dz) - 0.5f;
+          if (fx * fx + fz * fz <= (radius + 0.3f) * (radius + 0.3f))
+            c.leaves(lx + dx, h, lz + dz, BlockState::SPRUCE_LEAVES);
+        }
+    }
+    thickTrunk(c, lx, ground, lz, top, BlockState::SPRUCE_LOG);
+    break;
+  }
+  case Feature::JungleTree: {
+    const int top = ground + 8 + roll(6);
+    for (int h = ground + 1; h <= top; h++)
+      c.wood(lx, h, lz, BlockState::LOG);
+    leafBlob(c, static_cast<float>(lx), top, static_cast<float>(lz), 3.f, 2.f, BlockState::LEAVES, roll);
+    for (int i = 0; i < 2; i++) { // leafy tufts along the trunk
+      const int h = ground + 3 + roll(std::max(1, top - ground - 5));
+      const int dx = roll(3) - 1, dz = roll(3) - 1;
+      leafBlob(c, static_cast<float>(lx + dx), h, static_cast<float>(lz + dz), 1.5f, 1.f, BlockState::LEAVES, roll);
+    }
+    break;
+  }
+  case Feature::JungleGiant: {
+    // Very tall 2x2 trunk with buttress roots, side branches with leaf platforms, a wide flat crown.
+    const int top = ground + 18 + roll(9);
+    thickTrunk(c, lx, ground, lz, top, BlockState::LOG);
+    for (const auto &r : {std::pair{-1, 0}, std::pair{-1, 1}, std::pair{2, 0}, std::pair{2, 1}, std::pair{0, -1},
+                          std::pair{1, -1}, std::pair{0, 2}, std::pair{1, 2}})
+      for (int h = ground - 1; h <= ground + roll(4); h++)
+        c.wood(lx + r.first, h, lz + r.second, BlockState::LOG);
+    for (int i = 0; i < 3; i++) {
+      const int h = top - 5 - roll(6);
+      const int dir = roll(4);
+      const int dx = dir == 0 ? 1 : (dir == 1 ? -1 : 0), dz = dir == 2 ? 1 : (dir == 3 ? -1 : 0);
+      const int bx = lx + (dx > 0 ? 1 : 0) + dx * 2, bz = lz + (dz > 0 ? 1 : 0) + dz * 2;
+      c.wood(bx - dx, h, bz - dz, BlockState::LOG);
+      c.wood(bx, h + 1, bz, BlockState::LOG);
+      leafBlob(c, static_cast<float>(bx), h + 2, static_cast<float>(bz), 3.f, 1.5f, BlockState::LEAVES, roll);
+    }
+    leafBlob(c, lx + 0.5f, top + 1, lz + 0.5f, 6.f, 2.2f, BlockState::LEAVES, roll);
+    break;
+  }
+  case Feature::JungleBush:
+    leafBlob(c, static_cast<float>(lx), ground + 1, static_cast<float>(lz), 2.2f, 1.3f, BlockState::LEAVES, roll);
+    c.wood(lx, ground + 1, lz, BlockState::LOG);
+    break;
+  case Feature::SwampOak: {
+    // Short oak with a flat, wide canopy and leaves hanging off its edge like moss.
+    const int top = ground + 5 + roll(3);
+    for (int dx = -3; dx <= 3; dx++)
+      for (int dz = -3; dz <= 3; dz++) {
+        const int d2 = dx * dx + dz * dz;
+        if (d2 <= 10)
+          c.leaves(lx + dx, top - 1, lz + dz, BlockState::LEAVES);
+        if (d2 <= 5)
+          c.leaves(lx + dx, top, lz + dz, BlockState::LEAVES);
+        if (d2 >= 5 && d2 <= 10 && roll(3) == 0)
+          for (int h = top - 2; h >= top - 1 - roll(4); h--)
+            c.leaves(lx + dx, h, lz + dz, BlockState::LEAVES);
+      }
+    for (int h = ground + 1; h < top; h++)
+      c.wood(lx, h, lz, BlockState::LOG);
+    break;
+  }
+  case Feature::Acacia: {
+    // Straight trunk, then leaning up and sideways to a flat umbrella canopy.
+    static constexpr int DIRS[8][2] = {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}};
+    const auto &d = DIRS[roll(8)];
+    int x = lx, z = lz, h = ground;
+    for (int i = 0, n = 2 + roll(2); i < n; i++)
+      c.wood(x, ++h, z, BlockState::LOG);
+    for (int i = 0, n = 2 + roll(2); i < n; i++) {
+      x += d[0], z += d[1];
+      c.wood(x, ++h, z, BlockState::LOG);
+    }
+    for (int dx = -3; dx <= 3; dx++)
+      for (int dz = -3; dz <= 3; dz++) {
+        if (std::abs(dx) + std::abs(dz) <= 4)
+          c.leaves(x + dx, h + 1, z + dz, BlockState::LEAVES);
+        if (std::abs(dx) + std::abs(dz) <= 2)
+          c.leaves(x + dx, h + 2, z + dz, BlockState::LEAVES);
+      }
+    break;
+  }
+  case Feature::IceSpike: {
+    // Mostly short; now and then a tall needle.
+    const bool tall = roll(6) == 0;
+    const int height = tall ? 18 + roll(14) : 5 + roll(8);
+    const float baseRadius = tall ? 2.2f : 1.3f;
+    for (int h = -1; h <= height; h++) {
+      const float t = static_cast<float>(std::max(h, 0)) / static_cast<float>(height);
+      const float radius = baseRadius * (1.f - t) + 0.45f;
+      const int r = static_cast<int>(std::ceil(radius));
+      for (int dx = -r; dx <= r; dx++)
+        for (int dz = -r; dz <= r; dz++)
+          if (static_cast<float>(dx * dx + dz * dz) <= radius * radius)
+            c.wood(lx + dx, ground + h, lz + dz, BlockState::ICE);
+    }
+    break;
+  }
+  case Feature::Ruins: {
+    // Remains of a small stone house: a cobble floor and broken walls, footings down to the ground.
+    auto stone = [&]() {
+      const int r = roll(10);
+      return r < 5 ? BlockState::STONE_BRICKS : (r < 8 ? BlockState::MOSSY_COBBLESTONE : BlockState::COBBLESTONE);
+    };
+    const int door = roll(4);
+    for (int dx = -4; dx <= 4; dx++)
+      for (int dz = -4; dz <= 4; dz++) {
+        const bool wall = std::abs(dx) == 4 || std::abs(dz) == 4;
+        const bool doorway = (door == 0 && dx == 4 && std::abs(dz) <= 1) || (door == 1 && dx == -4 && std::abs(dz) <= 1) ||
+                             (door == 2 && dz == 4 && std::abs(dx) <= 1) || (door == 3 && dz == -4 && std::abs(dx) <= 1);
+        const bool corner = std::abs(dx) == 4 && std::abs(dz) == 4;
+        for (int h = ground - 3; h < ground; h++) // footings
+          if (BlockState *b = c.at(lx + dx, h, lz + dz); b && !blockProperties(*b).solid)
+            c.force(lx + dx, h, lz + dz, BlockState::COBBLESTONE);
+        c.force(lx + dx, ground, lz + dz, roll(3) ? BlockState::COBBLESTONE : BlockState::MOSSY_COBBLESTONE);
+        const int height = wall ? (doorway ? 0 : (corner ? 3 + roll(3) : std::max(0, 4 - roll(5)))) : 0;
+        for (int h = ground + 1; h <= ground + 5; h++) {
+          if (h <= ground + height)
+            c.force(lx + dx, h, lz + dz, stone());
+          else if (BlockState *b = c.at(lx + dx, h, lz + dz); b && (isReplaceable(*b) || isLeaves(*b)))
+            c.force(lx + dx, h, lz + dz, BlockState::AIR); // clear the inside
+        }
+      }
+    c.force(lx + 2 - roll(5), ground + 1, lz + 2 - roll(5), BlockState::CRAFTING_TABLE);
+    break;
+  }
+  case Feature::DesertWell: {
+    // Sandstone basin with a water source, four posts and a roof.
+    for (int dx = -2; dx <= 2; dx++)
+      for (int dz = -2; dz <= 2; dz++) {
+        c.force(lx + dx, ground, lz + dz, BlockState::SANDSTONE);
+        for (int h = ground + 1; h <= ground + 4; h++)
+          c.force(lx + dx, h, lz + dz, BlockState::AIR);
+      }
+    c.force(lx, ground, lz, BlockState::WATER);
+    c.force(lx, ground - 1, lz, BlockState::SANDSTONE);
     for (int dx = -1; dx <= 1; dx++)
-      for (int dz = -1; dz <= 1; dz++)
-        for (int dy = 0; dy <= 1; dy++)
-          if (std::abs(dx) + std::abs(dz) + dy <= 2)
-            c.wood(lx + dx, ground + dy, lz + dz, rock);
+      for (int dz = -1; dz <= 1; dz++) {
+        if (dx != 0 || dz != 0)
+          c.force(lx + dx, ground + 1, lz + dz, BlockState::SANDSTONE); // rim
+        if (dx != 0 && dz != 0)
+          for (int h = ground + 2; h <= ground + 3; h++)
+            c.force(lx + dx, h, lz + dz, BlockState::SANDSTONE); // posts
+        c.force(lx + dx, ground + 4, lz + dz, BlockState::SANDSTONE); // roof
+      }
     break;
   }
   case Feature::None:
@@ -254,40 +508,84 @@ void stampFeature(FeatureCanvas &c, Feature feature, int lx, int ground, int lz,
   }
 }
 
-// What may grow at a candidate spot, by biome and ground block (nullopt-like: Feature::None).
-Feature chooseFeature(Biome biome, BlockState ground, int height, float chance, float variant) {
+// What may grow at a candidate spot, by biome and ground block (Feature::None for nothing).
+// `vegetation` (-1..1) makes clearings and thickets in forests and groves in the plains.
+Feature chooseFeature(Biome biome, BlockState ground, int height, float chance, float variant, float vegetation) {
   const bool grassy = ground == BlockState::GRASS || ground == BlockState::SNOWY_GRASS;
+  const float thick = 0.2f + 1.3f * smoothstep(-0.4f, 0.4f, vegetation); // 0.2 in clearings .. 1.5 in thickets
   switch (biome) {
   case Biome::Forest:
-    if (grassy && chance < 0.8f)
+    if (grassy && chance < 0.006f)
+      return Feature::GiantOak;
+    if (grassy && chance < 0.55f * thick)
       return variant < 0.06f ? Feature::BigOak : (variant < 0.25f ? Feature::Birch : Feature::Oak);
     break;
   case Biome::BirchForest:
-    if (grassy && chance < 0.7f)
-      return variant < 0.85f ? Feature::Birch : Feature::Oak;
+    if (grassy && chance < 0.5f * thick)
+      return variant < 0.88f ? Feature::Birch : Feature::Oak;
     break;
   case Biome::AutumnForest:
-    if (grassy && chance < 0.75f)
+    if (grassy && chance < 0.005f)
+      return Feature::GiantAutumn;
+    if (grassy && chance < 0.55f * thick)
       return variant < 0.7f ? Feature::Autumn : (variant < 0.85f ? Feature::Birch : Feature::Oak);
     break;
-  case Biome::Plains:
-    if (grassy && chance < 0.05f)
-      return variant < 0.15f ? Feature::BigOak : Feature::Oak;
-    if (grassy && chance < 0.07f)
+  case Biome::Taiga:
+    if (grassy && chance < 0.012f)
+      return Feature::GiantSpruce;
+    if (grassy && chance < 0.55f * thick)
+      return Feature::Spruce;
+    if (chance > 0.965f && (grassy || ground == BlockState::STONE))
+      return Feature::MossyBoulder;
+    break;
+  case Biome::Plains: {
+    const float grove = smoothstep(0.3f, 0.5f, vegetation);
+    if (grassy && chance < 0.012f + 0.45f * grove)
+      return variant < 0.12f ? Feature::BigOak : (grove > 0.5f && variant > 0.8f ? Feature::Birch : Feature::Oak);
+    if (grassy && chance > 0.988f)
       return Feature::Boulder;
     break;
+  }
   case Biome::SnowyTundra:
-    if (grassy && chance < 0.3f)
+    if (grassy && chance < 0.04f * thick)
       return Feature::Spruce;
+    if (chance > 0.993f)
+      return Feature::Boulder;
+    break;
+  case Biome::IceSpikes:
+    if (ground == BlockState::SNOW && chance < 0.09f)
+      return Feature::IceSpike;
     break;
   case Biome::Mountains:
-    if (grassy && height < 165 && chance < 0.25f)
+    if (grassy && height < 150 && chance < 0.004f)
+      return Feature::GiantSpruce;
+    if (grassy && height < 165 && chance < 0.25f * thick)
       return Feature::Spruce;
     if (!grassy && ground == BlockState::STONE && chance < 0.03f)
       return Feature::Boulder;
     break;
+  case Biome::Swamp:
+    if (grassy && chance < 0.012f)
+      return Feature::GiantMushroom;
+    if (grassy && chance < 0.3f * thick)
+      return Feature::SwampOak;
+    break;
+  case Biome::Jungle:
+    if (grassy && chance < 0.05f)
+      return Feature::JungleGiant;
+    if (grassy && chance < 0.05f + 0.5f * thick)
+      return variant < 0.55f ? Feature::JungleTree : Feature::JungleBush;
+    if (grassy && chance < 0.3f + 0.5f * thick)
+      return Feature::JungleBush;
+    break;
+  case Biome::Savanna:
+    if (grassy && chance < 0.08f * thick)
+      return Feature::Acacia;
+    if (grassy && chance > 0.992f)
+      return Feature::Boulder;
+    break;
   case Biome::Desert:
-    if (ground == BlockState::SAND && chance < 0.1f)
+    if (ground == BlockState::SAND && chance < 0.06f)
       return Feature::Cactus;
     break;
   case Biome::MushroomFields:
@@ -300,8 +598,27 @@ Feature chooseFeature(Biome biome, BlockState ground, int height, float chance, 
   return Feature::None;
 }
 
+// Rare structures (checked first, flat ground required): ruins on most dry land, wells in deserts.
+Feature chooseStructure(Biome biome, float r) {
+  switch (biome) {
+  case Biome::Desert:
+    return r < 0.003f ? Feature::DesertWell : Feature::None;
+  case Biome::Plains:
+  case Biome::Forest:
+  case Biome::BirchForest:
+  case Biome::AutumnForest:
+  case Biome::Taiga:
+  case Biome::SnowyTundra:
+  case Biome::Savanna:
+  case Biome::Jungle:
+    return r < 0.0008f ? Feature::Ruins : Feature::None;
+  default:
+    return Feature::None;
+  }
+}
+
 // Ground cover for one column (grass, flowers, dead bushes...), or AIR.
-BlockState choosePlant(Biome biome, BlockState ground, float r, float patch, float flowerPick) {
+BlockState choosePlant(Biome biome, BlockState ground, float r, float patch, float flowerPick, float vegetation) {
   const bool grassy = ground == BlockState::GRASS;
   auto flower = [&]() {
     // Flowers grow in single-colour patches (patch noise), a few mixed in.
@@ -317,30 +634,79 @@ BlockState choosePlant(Biome biome, BlockState ground, float r, float patch, flo
     return BlockState::LAVENDER;
   };
   switch (biome) {
-  case Biome::Plains:
+  case Biome::Plains: {
     if (!grassy)
       break;
-    if (r < 0.06f)
+    const float meadow = smoothstep(0.1f, 0.45f, -vegetation); // flower meadows away from the groves
+    if (r < 0.04f + 0.3f * meadow)
       return flower();
-    if (r < 0.07f && patch > 0.85f)
+    if (r < 0.05f + 0.3f * meadow && patch > 0.85f)
       return BlockState::WHEAT;
-    if (r < 0.3f)
+    if (r < 0.32f + 0.2f * meadow)
       return BlockState::TALL_GRASS;
-    if (r < 0.42f)
+    if (r < 0.45f + 0.2f * meadow)
       return BlockState::SHORT_GRASS;
     break;
+  }
   case Biome::Forest:
   case Biome::BirchForest:
   case Biome::AutumnForest:
     if (!grassy)
       break;
-    if (r < 0.02f)
+    if (r < 0.02f + 0.06f * smoothstep(0.f, -0.4f, vegetation)) // more flowers in clearings
       return flower();
-    if (r < 0.04f)
+    if (r < 0.1f && r >= 0.08f)
       return biome == Biome::AutumnForest ? BlockState::MUSHROOM_BROWN : BlockState::MUSHROOM_RED;
-    if (r < 0.14f)
+    if (r < 0.2f)
+      return BlockState::FERN;
+    if (r < 0.38f)
+      return BlockState::TALL_GRASS;
+    break;
+  case Biome::Taiga:
+    if (!grassy) {
+      if (ground == BlockState::STONE && r < 0.03f)
+        return BlockState::MOSSY_PEBBLES;
+      break;
+    }
+    if (r < 0.01f)
+      return BlockState::MUSHROOM_BROWN;
+    if (r < 0.2f)
       return BlockState::FERN;
     if (r < 0.32f)
+      return BlockState::SHORT_GRASS;
+    if (r < 0.34f)
+      return BlockState::MOSSY_PEBBLES;
+    break;
+  case Biome::Swamp:
+    if (!grassy)
+      break;
+    if (r < 0.012f)
+      return BlockState::FLOWER_BLUE;
+    if (r < 0.04f)
+      return r < 0.026f ? BlockState::MUSHROOM_BROWN : BlockState::MUSHROOM_RED;
+    if (r < 0.34f)
+      return BlockState::TALL_GRASS;
+    if (r < 0.5f)
+      return BlockState::SHORT_GRASS;
+    break;
+  case Biome::Jungle:
+    if (!grassy)
+      break;
+    if (r < 0.015f)
+      return r < 0.008f ? BlockState::FLOWER_RED : BlockState::FLOWER_YELLOW;
+    if (r < 0.28f)
+      return BlockState::FERN;
+    if (r < 0.6f)
+      return BlockState::TALL_GRASS;
+    break;
+  case Biome::Savanna:
+    if (!grassy)
+      break;
+    if (r < 0.005f)
+      return BlockState::DEAD_BUSH;
+    if (r < 0.25f)
+      return BlockState::DRY_GRASS;
+    if (r < 0.45f)
       return BlockState::TALL_GRASS;
     break;
   case Biome::MushroomFields:
@@ -372,6 +738,8 @@ BlockState choosePlant(Biome biome, BlockState ground, float r, float patch, flo
       return BlockState::DEAD_BUSH;
     if (ground == BlockState::SAND && r < 0.035f)
       return BlockState::DRY_GRASS;
+    if (grassy && r < 0.4f) // oasis
+      return r < 0.05f ? BlockState::FLOWER_YELLOW : BlockState::TALL_GRASS;
     break;
   case Biome::Badlands:
     if (ground == BlockState::RED_SAND && r < 0.03f)
@@ -507,9 +875,11 @@ const char *dimensionName(Dimension dim) {
 }
 
 const char *biomeName(Biome biome) {
-  static constexpr const char *NAMES[] = {"Ocean",       "Deep ocean", "Beach",     "Plains",       "Forest",
-                                          "Birch forest", "Autumn forest", "Desert", "Badlands", "Snowy tundra",
-                                          "Mountains",   "Mushroom fields", "River", "Ballefars Garasje"};
+  static constexpr const char *NAMES[] = {
+      "Ocean",    "Deep ocean", "Beach",           "Plains", "Forest", "Birch forest", "Autumn forest",
+      "Desert",   "Badlands",   "Snowy tundra",    "Mountains", "Mushroom fields", "River", "Taiga",
+      "Swamp",    "Jungle",     "Savanna",         "Ice spikes", "Ballefars Garasje"};
+  static_assert(std::size(NAMES) == static_cast<size_t>(Biome::Count));
   return NAMES[static_cast<int>(biome)];
 }
 
@@ -518,20 +888,78 @@ glm::vec3 biomeMapColor(Biome biome) {
       {0.16f, 0.30f, 0.80f}, {0.08f, 0.16f, 0.55f}, {0.90f, 0.85f, 0.60f}, {0.52f, 0.78f, 0.36f},
       {0.16f, 0.52f, 0.20f}, {0.45f, 0.68f, 0.40f}, {0.86f, 0.48f, 0.16f}, {0.94f, 0.86f, 0.52f},
       {0.78f, 0.36f, 0.20f}, {0.92f, 0.95f, 0.98f}, {0.52f, 0.52f, 0.54f}, {0.66f, 0.36f, 0.74f},
-      {0.24f, 0.44f, 0.92f}, {0.36f, 0.38f, 0.37f}};
+      {0.24f, 0.44f, 0.92f}, {0.18f, 0.38f, 0.30f}, {0.34f, 0.40f, 0.22f}, {0.08f, 0.62f, 0.10f},
+      {0.74f, 0.70f, 0.34f}, {0.60f, 0.82f, 0.96f}, {0.36f, 0.38f, 0.37f}};
+  static_assert(std::size(COLORS) == static_cast<size_t>(Biome::Count));
   return COLORS[static_cast<int>(biome)];
 }
 
+namespace {
+constexpr int BIOME_COUNT = static_cast<int>(Biome::Count);
+using BiomeWeights = std::array<float, BIOME_COUNT>;
+float &weight(BiomeWeights &w, Biome b) { return w[static_cast<int>(b)]; }
+float weight(const BiomeWeights &w, Biome b) { return w[static_cast<int>(b)]; }
+
+// Lowland biome weights from temperature x humidity (and weirdness for variants): a partition of
+// unity with soft borders. The terrain blends each biome's landform by these weights and biomeAt
+// picks the largest, so a biome and its landform always match and borders blend smoothly.
+//
+//            dry                    mid            wet
+//   cold     snowy tundra/ice spikes taiga          taiga
+//   cool     plains                 birch forest   autumn forest
+//   warm     plains                 forest         swamp
+//   hot      desert/badlands        savanna        jungle
+BiomeWeights lowlandWeights(const Climate &c) {
+  auto up = [](float edge, float v) { return smoothstep(edge - 0.05f, edge + 0.05f, v); };
+  const float T = c.temperature, H = c.humidity;
+  const float cold = 1.f - up(-0.42f, T), cool = up(-0.42f, T) * (1.f - up(0.f, T));
+  const float warm = up(0.f, T) * (1.f - up(0.38f, T)), hot = up(0.38f, T);
+  const float dry = 1.f - up(-0.25f, H), mid = up(-0.25f, H) * (1.f - up(0.28f, H)), wet = up(0.28f, H);
+  const float spikes = smoothstep(0.25f, 0.4f, c.weirdness);
+  const float badlands = smoothstep(-0.02f, -0.15f, c.weirdness);
+  BiomeWeights w{};
+  weight(w, Biome::SnowyTundra) = cold * dry * (1.f - spikes);
+  weight(w, Biome::IceSpikes) = cold * dry * spikes;
+  weight(w, Biome::Taiga) = cold * (mid + wet);
+  weight(w, Biome::Plains) = (cool + warm) * dry;
+  weight(w, Biome::BirchForest) = cool * mid;
+  weight(w, Biome::AutumnForest) = cool * wet;
+  weight(w, Biome::Forest) = warm * mid;
+  weight(w, Biome::Swamp) = warm * wet;
+  weight(w, Biome::Desert) = hot * dry * (1.f - badlands);
+  weight(w, Biome::Badlands) = hot * dry * badlands;
+  weight(w, Biome::Savanna) = hot * mid;
+  weight(w, Biome::Jungle) = hot * wet;
+  return w;
+}
+
+// Mountain ranges: a region mask, only inland.
+float mountainWeight(const Climate &c) {
+  return smoothstep(0.28f, 0.48f, c.mountains) * smoothstep(-0.08f, 0.12f, c.continentalness);
+}
+
+// Terraces: flat steps of `step` blocks joined by steep risers (badlands mesas).
+float terrace(float h, float step) {
+  const float t = h / step;
+  const float f = t - std::floor(t);
+  return step * (std::floor(t) + smoothstep(0.7f, 1.f, f));
+}
+
+constexpr int LAKE_CELL = 160;    // at most one lake per 160x160 cell, kept inside it
+constexpr float LAKE_RIM = 14.f;  // blocks beyond the shore over which terrain returns to normal
+} // namespace
+
 WorldGenerator::WorldGenerator(int seed, Dimension dimension) : seed{seed}, dimension{dimension} {
   configure(warpNoise, seed + 1, 0.004f, 2);
-  configure(continentNoise, seed + 2, 0.0007f, 4);
+  configure(continentNoise, seed + 2, 0.00035f, 4, 0.5f);
   configure(erosionNoise, seed + 3, 0.0022f, 3);
   configure(peaksNoise, seed + 4, 0.0035f, 3);
   configure(hillsNoise, seed + 5, 0.012f, 3);
-  // Climate noises: low frequency and few, weak octaves so biomes form large coherent regions.
-  configure(temperatureNoise, seed + 6, 0.0009f, 2, 0.3f);
-  configure(humidityNoise, seed + 7, 0.0009f, 2, 0.3f);
-  configure(weirdnessNoise, seed + 8, 0.0015f, 2, 0.3f);
+  // Climate noises: very low frequency and weak octaves so biomes form large regions you travel
+  // through (a few thousand blocks across), warped below so borders aren't plain blobs.
+  configure(temperatureNoise, seed + 6, 0.00035f, 2, 0.3f);
+  configure(humidityNoise, seed + 7, 0.00035f, 2, 0.3f);
+  configure(weirdnessNoise, seed + 8, 0.0005f, 2, 0.3f);
   configure(riverNoise, seed + 9, 0.0016f, 2, 0.3f);
   configure(terrain3D, seed + 10, 0.018f, 3);
   configure(islandNoise, seed + 11, 0.016f, 2);
@@ -546,6 +974,15 @@ WorldGenerator::WorldGenerator(int seed, Dimension dimension) : seed{seed}, dime
   configure(ravineMaskNoise, seed + 20, 0.0022f, 1);
   configure(ravineDepthNoise, seed + 21, 0.02f, 1);
   configure(riverWidthNoise, seed + 22, 0.003f, 1);
+  configure(climateWarpNoise, seed + 23, 0.0012f, 2);
+  configure(mountainNoise, seed + 24, 0.0006f, 2, 0.35f);
+  configure(vegetationNoise, seed + 25, 0.008f, 2);
+  configure(duneNoise, seed + 26, 0.011f, 1);
+  configure(mesaNoise, seed + 27, 0.0045f, 3);
+  configure(plateauNoise, seed + 28, 0.005f, 2);
+  configure(swampNoise, seed + 29, 0.04f, 2);
+  configure(detailNoise, seed + 30, 0.03f, 2);
+  configure(lakeEdgeNoise, seed + 31, 0.05f, 1);
 }
 
 Climate WorldGenerator::climateAt(int x, int z) const {
@@ -553,6 +990,9 @@ Climate WorldGenerator::climateAt(int x, int z) const {
   // Domain warp: bends continents and rivers so they don't look like plain noise blobs.
   const float wx = fx + warpNoise.GetNoise(fx, fz) * 60.f;
   const float wz = fz + warpNoise.GetNoise(fx + 1000.f, fz - 1000.f) * 60.f;
+  // A much larger warp for the climate regions.
+  const float cx = fx + climateWarpNoise.GetNoise(fx, fz) * 220.f;
+  const float cz = fz + climateWarpNoise.GetNoise(fx - 3000.f, fz + 3000.f) * 220.f;
 
   Climate c{};
   c.continentalness = continentNoise.GetNoise(wx, wz);
@@ -560,39 +1000,117 @@ Climate WorldGenerator::climateAt(int x, int z) const {
   const float ridge = 1.f - std::abs(peaksNoise.GetNoise(wx, wz));
   c.peaks = ridge * ridge;
   c.hills = hillsNoise.GetNoise(fx, fz);
-  c.temperature = temperatureNoise.GetNoise(wx, wz);
-  c.humidity = humidityNoise.GetNoise(wx, wz);
-  c.weirdness = weirdnessNoise.GetNoise(fx, fz);
+  c.temperature = temperatureNoise.GetNoise(cx, cz);
+  c.humidity = humidityNoise.GetNoise(cx, cz);
+  c.weirdness = weirdnessNoise.GetNoise(cx, cz);
   c.river = std::abs(riverNoise.GetNoise(wx, wz));
+  c.mountains = mountainNoise.GetNoise(cx, cz);
+  c.vegetation = vegetationNoise.GetNoise(fx, fz);
   return c;
 }
 
-TerrainShape WorldGenerator::shapeAt(const Climate &c, int x, int z) const {
+TerrainShape WorldGenerator::baseShapeAt(const Climate &c, int x, int z) const {
   TerrainShape s{};
+  s.lakeEdge = 1e9f;
+  s.lakeLevel = -1;
+  const float fx = static_cast<float>(x), fz = static_cast<float>(z);
   const float C = c.continentalness;
 
-  // Continents: deep ocean -> shelf -> coast -> inland plateaus.
-  float base = spline(C, {{-1.f, 40.f}, {-0.6f, 55.f}, {-0.35f, 84.f}, {-0.2f, 97.f}, {-0.1f, 102.f},
-                          {0.2f, 110.f}, {0.6f, 120.f}, {1.f, 128.f}});
+  // Continents: deep ocean -> shelf -> coast -> gently rising inland. Most relief comes from the
+  // biome landforms and mountain ranges below.
+  const float continent = spline(C, {{-1.f, 40.f}, {-0.6f, 55.f}, {-0.38f, 82.f}, {-0.25f, 96.f}, {-0.16f, 100.5f},
+                                     {-0.08f, 103.5f}, {0.1f, 106.f}, {0.5f, 111.f}, {1.f, 116.f}});
+  const float inland = smoothstep(-0.14f, 0.08f, C); // landforms fade out towards the coast
 
-  // Mountains inland where erosion is low; ridges climb high without flat-topping at the ceiling.
-  const float mountain = smoothstep(-0.1f, 0.2f, C) * smoothstep(0.15f, -0.3f, c.erosion);
-  const float flat = smoothstep(0.2f, 0.6f, c.erosion);
-  base += mountain * (30.f + 95.f * c.peaks);
-  base += (1.f - mountain) * (1.f - flat) * 10.f * c.hills * smoothstep(-0.2f, 0.1f, C);
+  // Each lowland biome's landform: height offset above the continent + 3D noise strength.
+  const BiomeWeights w = lowlandWeights(c);
+  const float hills = c.hills;
+  float offset = 0.f, amplitude = 0.f;
+  for (int b = 0; b < BIOME_COUNT; b++) {
+    if (w[b] < 1e-3f)
+      continue;
+    float off = 0.f, amp = 2.f;
+    switch (static_cast<Biome>(b)) {
+    case Biome::Plains: // wide, nearly flat open land
+      off = 2.f + 3.f * hills;
+      amp = 1.2f;
+      break;
+    case Biome::SnowyTundra:
+    case Biome::IceSpikes: // flat frozen expanse
+      off = 1.5f + 2.5f * hills;
+      amp = 1.2f;
+      break;
+    case Biome::Forest:
+      off = 5.f + 10.f * hills;
+      amp = 3.5f;
+      break;
+    case Biome::BirchForest:
+      off = 4.f + 7.f * hills;
+      amp = 3.f;
+      break;
+    case Biome::AutumnForest: // hilly
+      off = 9.f + 16.f * hills;
+      amp = 4.5f;
+      break;
+    case Biome::Taiga: // rolling and rocky
+      off = 8.f + 14.f * hills + 3.f * detailNoise.GetNoise(fx, fz);
+      amp = 5.f;
+      break;
+    case Biome::Swamp: // handled below (not scaled by `inland`)
+      continue;
+    case Biome::Jungle: // tall bumpy hills
+      off = 13.f + 20.f * hills + 5.f * detailNoise.GetNoise(fx, fz);
+      amp = 7.f;
+      break;
+    case Biome::Savanna: { // grassland with steep-sided, flat-topped plateaus
+      const float top = smoothstep(0.12f, 0.26f, plateauNoise.GetNoise(fx, fz));
+      off = 5.f + 4.f * hills + 22.f * top;
+      amp = 2.5f + 8.f * top * (1.f - top) * 4.f;
+      break;
+    }
+    case Biome::Desert: { // dunes: sharp crests stretched across the wind
+      const float crest = 1.f - std::abs(duneNoise.GetNoise(fx * 0.6f, fz * 1.5f));
+      off = 3.f + 11.f * crest * crest * crest * (0.6f + 0.6f * hills);
+      amp = 0.8f;
+      break;
+    }
+    case Biome::Badlands: { // terraced mesas with banded cliffs; pillars and arches on the edges
+      const float m = mesaNoise.GetNoise(fx, fz);
+      const float top = smoothstep(-0.05f, 0.12f, m);
+      off = terrace(6.f + 40.f * top + 10.f * smoothstep(0.25f, 0.4f, m), 7.f);
+      amp = 4.f + 12.f * top * (1.f - top) * 4.f;
+      break;
+    }
+    default:
+      break;
+    }
+    offset += w[b] * off;
+    amplitude += w[b] * amp;
+  }
+  const float swamp = weight(w, Biome::Swamp);
+  float base = continent + inland * offset;
+  amplitude = 1.5f + inland * (amplitude - 1.5f * (1.f - swamp));
+  // Swamps: pulled down to the water table, shallow pools between soggy islands.
+  if (swamp > 0.f) {
+    base += swamp * (static_cast<float>(SEA_LEVEL) + 0.3f + 2.2f * swampNoise.GetNoise(fx, fz) - continent);
+    amplitude = mix(amplitude, 0.5f, swamp);
+  }
 
-  // 3D noise strength: overhangs and cliffs in mountains, arches and pillars in badlands.
-  float amplitude = 3.f + (1.f - flat) * 5.f + mountain * (14.f + 22.f * c.peaks);
-  const float badlands = smoothstep(0.2f, 0.45f, c.temperature) * smoothstep(0.f, -0.3f, c.humidity) *
-                         smoothstep(-0.15f, 0.f, C);
-  amplitude += badlands * 26.f;
-  base += badlands * 12.f;
+  // Mountain ranges: ridged peaks where erosion is low, high rolling plateaus where it's high.
+  const float mw = mountainWeight(c);
+  if (mw > 0.f) {
+    const float highland = smoothstep(-0.1f, 0.3f, c.erosion);
+    const float mountainBase = continent + mix(38.f + 105.f * c.peaks, 44.f + 8.f * hills, highland);
+    const float mountainAmp = 4.f + (1.f - highland) * (12.f + 22.f * c.peaks) + highland * 4.f;
+    base = mix(base, mountainBase, mw);
+    amplitude = mix(amplitude, mountainAmp, mw);
+  }
 
   // Rivers: a wide valley around a channel carved below sea level (so it fills with water and
   // runs into the sea). In mountains this cuts canyons. The width varies slowly along the river
   // (x0.7..1.3): roughly 20-40 blocks of water in a 50-110 block valley.
   const float land = smoothstep(-0.25f, -0.12f, C);
-  const float widthScale = 1.f + 0.3f * riverWidthNoise.GetNoise(static_cast<float>(x), static_cast<float>(z));
+  const float widthScale = 1.f + 0.3f * riverWidthNoise.GetNoise(fx, fz);
   const float valley = (1.f - smoothstep(0.f, 0.24f * widthScale, c.river)) * land;
   const float channel = (1.f - smoothstep(0.f, 0.095f * widthScale, c.river)) * land;
   const float riverBed = static_cast<float>(SEA_LEVEL) - 7.f;
@@ -600,6 +1118,7 @@ TerrainShape WorldGenerator::shapeAt(const Climate &c, int x, int z) const {
   base = mix(base, riverBed, channel);
   amplitude *= 1.f - valley * 0.85f;
   s.riverness = channel;
+  s.valley = valley;
 
   // Smooth asymptotic ceiling so tall peaks taper naturally instead of getting sliced flat.
   constexpr float SOFT_CEILING = 205.f;
@@ -608,68 +1127,189 @@ TerrainShape WorldGenerator::shapeAt(const Climate &c, int x, int z) const {
     base = SOFT_CEILING + CEILING_ROOM * std::tanh((base - SOFT_CEILING) / CEILING_ROOM);
   s.baseHeight = base;
   s.amplitude = amplitude;
+  return s;
+}
 
-  // Floating islands in "weird" regions: flat tops, rocky bottoms hanging down.
-  const float islandRegion = smoothstep(0.45f, 0.62f, c.weirdness);
-  if (islandRegion > 0.f && false) {
-    const float footprint = islandRegion * (islandNoise.GetNoise(static_cast<float>(x), static_cast<float>(z)) * 0.5f + 0.5f) - 0.55f;
-    if (footprint > 0.f) {
-      s.islandMask = footprint;
-      s.islandTop = 192.f + 14.f * islandHeightNoise.GetNoise(static_cast<float>(x), static_cast<float>(z));
-      s.islandBottom = std::max(s.islandTop - 14.f - footprint * 140.f, 135.f);
+WorldGenerator::Lake WorldGenerator::lakeInCell(int cellX, int cellZ) const {
+  // Every column asks for its cell's lake, so remember the last few per thread.
+  struct Entry {
+    const WorldGenerator *generator = nullptr;
+    int seed = 0, cellX = 0, cellZ = 0;
+    Lake lake;
+  };
+  thread_local std::array<Entry, 8> cache{};
+  thread_local size_t nextSlot = 0;
+  for (const Entry &e : cache)
+    if (e.generator == this && e.seed == seed && e.cellX == cellX && e.cellZ == cellZ)
+      return e.lake;
+
+  Lake lake{};
+  [&] {
+    const uint32_t h = hash(cellX, 4441, cellZ, seed);
+    // Centre at least 50 blocks inside the cell: radius (<= 26 * 1.2) + rim stays in the cell.
+    const int cx = cellX * LAKE_CELL + 50 + static_cast<int>(h % 61);
+    const int cz = cellZ * LAKE_CELL + 50 + static_cast<int>((h >> 8) % 61);
+    const float radius = 8.f + static_cast<float>((h >> 16) % 19);
+    const float roll = static_cast<float>(h >> 24) / 256.f;
+
+    const Climate climate = climateAt(cx, cz);
+    const TerrainShape centre = baseShapeAt(climate, cx, cz);
+    float chance = 0.f;
+    switch (biomeAt(climate, centre)) {
+    case Biome::Forest:
+    case Biome::BirchForest:
+    case Biome::AutumnForest:
+    case Biome::Taiga:
+      chance = 0.5f;
+      break;
+    case Biome::SnowyTundra:
+      chance = 0.45f;
+      break;
+    case Biome::Plains:
+    case Biome::Mountains:
+    case Biome::IceSpikes:
+      chance = 0.35f;
+      break;
+    case Biome::Savanna:
+    case Biome::Jungle:
+      chance = 0.25f;
+      break;
+    case Biome::Desert: // oases
+      chance = 0.18f;
+      break;
+    default:
+      break;
     }
+    if (roll >= chance || centre.baseHeight < SEA_LEVEL + 4 || centre.valley > 0.02f || centre.amplitude > 10.f)
+      return;
+    // Needs fairly even ground around it; the water sits just below the lowest point of the ring.
+    float lo = centre.baseHeight, hi = centre.baseHeight;
+    for (int i = 0; i < 8; i++) {
+      const float angle = static_cast<float>(i) * 0.785398f;
+      const float d = radius * 1.2f + LAKE_RIM;
+      const int px = cx + static_cast<int>(std::round(std::cos(angle) * d));
+      const int pz = cz + static_cast<int>(std::round(std::sin(angle) * d));
+      const TerrainShape p = baseShapeAt(climateAt(px, pz), px, pz);
+      if (p.valley > 0.02f)
+        return;
+      lo = std::min(lo, p.baseHeight);
+      hi = std::max(hi, p.baseHeight);
+    }
+    if (hi - lo > 22.f)
+      return;
+    const int level = static_cast<int>(std::floor(lo)) - 1;
+    if (level <= SEA_LEVEL + 1)
+      return;
+    lake = {true, static_cast<float>(cx), static_cast<float>(cz), radius, level};
+  }();
+  cache[nextSlot] = {this, seed, cellX, cellZ, lake};
+  nextSlot = (nextSlot + 1) % cache.size();
+  return lake;
+}
+
+TerrainShape WorldGenerator::shapeAt(const Climate &c, int x, int z) const {
+  TerrainShape s = baseShapeAt(c, x, z);
+  const Lake lake = lakeInCell(floorDiv(x, LAKE_CELL), floorDiv(z, LAKE_CELL));
+  if (!lake.exists)
+    return s;
+  const float dx = static_cast<float>(x) - lake.cx, dz = static_cast<float>(z) - lake.cz;
+  const float d = std::sqrt(dx * dx + dz * dz);
+  if (d > lake.radius * 1.2f + LAKE_RIM)
+    return s;
+  // Wobbly shoreline; a bowl inside, a bank that rises to >= 2.5 above the water (so it holds),
+  // and a blend back to the normal terrain over the rim. No 3D noise near the water.
+  const float radius = lake.radius * (1.f + 0.2f * lakeEdgeNoise.GetNoise(static_cast<float>(x), static_cast<float>(z)));
+  const float edge = d - radius;
+  const float level = static_cast<float>(lake.level);
+  const float bank = std::max(s.baseHeight, level + 2.5f);
+  if (edge < 0.f) {
+    const float e = d / radius;
+    s.baseHeight = level - 1.f - (2.f + radius * 0.22f) * (1.f - e * e);
+  } else if (edge < 4.f) {
+    s.baseHeight = mix(level - 1.f, bank, smoothstep(0.f, 4.f, edge));
+  } else {
+    s.baseHeight = mix(bank, s.baseHeight, smoothstep(4.f, LAKE_RIM, edge));
   }
+  s.amplitude *= smoothstep(2.f, LAKE_RIM, edge);
+  s.lakeEdge = edge;
+  s.lakeLevel = lake.level;
   return s;
 }
 
 Biome WorldGenerator::biomeAt(const Climate &c, const TerrainShape &s) const {
   if (s.riverness > 0.5f)
     return Biome::River;
-  if (s.baseHeight < SEA_LEVEL - 25)
-    return Biome::DeepOcean;
-  if (s.baseHeight < SEA_LEVEL - 1)
-    return Biome::Ocean;
-  if (s.baseHeight < SEA_LEVEL + 3 && c.continentalness < -0.05f)
-    return Biome::Beach;
-  if (s.baseHeight > 150.f)
-    return Biome::Mountains;
-
-  const float T = c.temperature, H = c.humidity;
-  if (c.weirdness > 0.3f && T > -0.2f && H > 0.1f)
-    return Biome::MushroomFields;
-  if (T < -0.4f)
-    return Biome::SnowyTundra;
-  if (T > 0.2f && H < -0.15f)
-    return c.weirdness < 0.f ? Biome::Badlands : Biome::Desert;
-  if (H > 0.15f) {
-    if (T > 0.1f)
-      return Biome::Forest;
-    if (T < -0.1f)
-      return Biome::AutumnForest;
-    return Biome::BirchForest;
+  const BiomeWeights w = lowlandWeights(c);
+  // Swamps sit at the water table: their pools aren't ocean.
+  const bool swamp = weight(w, Biome::Swamp) > 0.5f && c.continentalness > -0.16f;
+  if (!swamp) {
+    if (s.baseHeight < SEA_LEVEL - 25)
+      return Biome::DeepOcean;
+    if (s.baseHeight < SEA_LEVEL - 1 && s.lakeEdge > 0.f)
+      return Biome::Ocean;
+    if (s.baseHeight < SEA_LEVEL + 2.5f && c.continentalness < -0.08f)
+      return Biome::Beach;
   }
-  if (H > 0.f && T > 0.f)
-    return Biome::Forest;
-  return Biome::Plains;
+  if (mountainWeight(c) > 0.5f)
+    return Biome::Mountains;
+  if (c.weirdness > 0.58f && c.continentalness < 0.12f && c.temperature > -0.3f)
+    return Biome::MushroomFields;
+  int best = static_cast<int>(Biome::Plains);
+  for (int b = 0; b < BIOME_COUNT; b++)
+    if (w[b] > w[best])
+      best = b;
+  return static_cast<Biome>(best);
 }
 
 glm::vec3 WorldGenerator::foliageTint(const Climate &c, Biome biome) const {
-  // Multiplier on grass/leaf colours: cold = bluish, hot/dry = yellowish, wet = lush.
+  // Multiplier on grass/leaf colours. Temperate biomes follow the climate (cold = bluish,
+  // hot/dry = yellowish, wet = lush); the others have their own colour. Blended by biome weight
+  // so grass doesn't change colour in a hard line at borders.
   const float warm = clamp01(c.temperature * 0.5f + 0.5f);
   const float wet = clamp01(c.humidity * 0.5f + 0.5f);
-  glm::vec3 tint = glm::mix(glm::vec3{0.78f, 0.95f, 1.05f}, glm::vec3{1.12f, 1.05f, 0.65f}, warm);
-  tint = glm::mix(tint, glm::vec3{0.85f, 1.05f, 0.8f}, wet * 0.6f);
+  glm::vec3 temperate = glm::mix(glm::vec3{0.78f, 0.95f, 1.05f}, glm::vec3{1.12f, 1.05f, 0.65f}, warm);
+  temperate = glm::mix(temperate, glm::vec3{0.85f, 1.05f, 0.8f}, wet * 0.6f);
   switch (biome) {
   case Biome::MushroomFields:
     return {0.55f, 0.8f, 1.3f};
-  case Biome::Desert:
-  case Biome::Badlands:
-    return {1.2f, 1.0f, 0.55f};
-  case Biome::SnowyTundra:
-    return {0.82f, 0.95f, 1.05f};
+  case Biome::Mountains:
+    return temperate * glm::vec3{0.92f, 0.98f, 1.f};
   default:
-    return tint;
+    break;
   }
+  const BiomeWeights w = lowlandWeights(c);
+  glm::vec3 tint{0.f};
+  for (int b = 0; b < BIOME_COUNT; b++) {
+    if (w[b] <= 0.f)
+      continue;
+    glm::vec3 own = temperate;
+    switch (static_cast<Biome>(b)) {
+    case Biome::Desert:
+    case Biome::Badlands:
+      own = {1.2f, 1.0f, 0.55f};
+      break;
+    case Biome::SnowyTundra:
+    case Biome::IceSpikes:
+      own = {0.82f, 0.95f, 1.05f};
+      break;
+    case Biome::Taiga:
+      own = {0.70f, 0.90f, 0.86f};
+      break;
+    case Biome::Swamp:
+      own = {0.58f, 0.68f, 0.40f};
+      break;
+    case Biome::Jungle:
+      own = {0.62f, 0.95f, 0.42f};
+      break;
+    case Biome::Savanna:
+      own = {1.28f, 1.04f, 0.50f};
+      break;
+    default:
+      break;
+    }
+    tint += w[b] * own;
+  }
+  return tint;
 }
 
 ColumnInfo WorldGenerator::describeColumn(int x, int z) const {
@@ -1007,6 +1647,12 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
     }
   }
 
+  // Per-column info (exact climate, biome, lakes).
+  std::vector<ColumnInfo> columns(static_cast<size_t>(WORK) * WORK);
+  for (int lx = 0; lx < WORK; lx++)
+    for (int lz = 0; lz < WORK; lz++)
+      columns[lx * WORK + lz] = describeColumn(x0 + lx, z0 + lz);
+
   std::vector<BlockState> work(static_cast<size_t>(WORK) * WORK * CHUNK_SIZE_Y);
   auto column = [&](int lx, int lz) { return &work[(static_cast<size_t>(lx) * WORK + lz) * CHUNK_SIZE_Y]; };
   std::array<float, NODES_Y> columnDensity{};
@@ -1023,22 +1669,22 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
         columnDensity[k] = mix(mix(node(0, 0), node(1, 0), tx), mix(node(0, 1), node(1, 1), tx), tz);
       }
       BlockState *blocks = column(lx, lz);
+      const TerrainShape &shape = columns[lx * WORK + lz].shape;
+      const int waterTop = std::max(SEA_LEVEL - 1, shape.lakeEdge < LAKE_WATER_EDGE ? shape.lakeLevel : -1);
       for (int y = 0; y < CHUNK_SIZE_Y; y++) {
         const int height = CHUNK_SIZE_Y - y;
         const int k = height / CELL_Y;
         const float t = static_cast<float>(height - k * CELL_Y) / CELL_Y;
         const float d = k + 1 < NODES_Y ? mix(columnDensity[k], columnDensity[k + 1], t) : columnDensity[k];
-        blocks[y] = d > 0.f ? BlockState::STONE : (height < SEA_LEVEL ? BlockState::WATER : BlockState::AIR);
+        blocks[y] = d > 0.f ? BlockState::STONE : (height <= waterTop ? BlockState::WATER : BlockState::AIR);
       }
     }
   }
 
-  // --- 2. Per-column info (exact climate), top heights for slopes.
-  std::vector<ColumnInfo> columns(static_cast<size_t>(WORK) * WORK);
+  // --- 2. Top heights for slopes.
   std::vector<int> topHeight(static_cast<size_t>(WORK) * WORK, 0);
   for (int lx = 0; lx < WORK; lx++) {
     for (int lz = 0; lz < WORK; lz++) {
-      columns[lx * WORK + lz] = describeColumn(x0 + lx, z0 + lz);
       const BlockState *blocks = column(lx, lz);
       for (int y = 0; y < CHUNK_SIZE_Y; y++) {
         if (blocks[y] == BlockState::STONE) {
@@ -1072,8 +1718,8 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
         const int top = topHeight[lx * WORK + lz];
         const bool dry = top > SEA_LEVEL + 1;
         // Most caves stay well below the surface; rare entrances open them to the sky.
-        const bool entrance =
-            dry && caveEntranceNoise.GetNoise(static_cast<float>(x), static_cast<float>(z)) > 0.55f;
+        const bool entrance = dry && columns[lx * WORK + lz].shape.lakeEdge > 8.f &&
+                              caveEntranceNoise.GetNoise(static_cast<float>(x), static_cast<float>(z)) > 0.55f;
         const int ceiling = entrance ? top + 1 : top - (dry ? 8 : 12);
 
         const int ix = floorDiv(x - cnx0, CAVE_CELL), iz = floorDiv(z - cnz0, CAVE_CELL);
@@ -1121,7 +1767,7 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
       if (mask < 0.3f)
         continue;
       const int top = topHeight[lx * WORK + lz];
-      if (top <= SEA_LEVEL + 2)
+      if (top <= SEA_LEVEL + 2 || columns[lx * WORK + lz].shape.lakeEdge < LAKE_RIM + 6.f)
         continue; // not under water (it would leave walls of water)
       const float n = std::abs(ravineNoise.GetNoise(fx, fz));
       const float width = 0.08f * clamp01((mask - 0.3f) / 0.15f) // fades in at the mask edge
@@ -1156,7 +1802,11 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
         slope = std::max(slope, std::abs(topHeight[nx * WORK + nz] - top));
       }
       const bool steep = slope >= 4;
-      const int snowLine = 168 + static_cast<int>(10.f * sn);
+      // Snow line follows the climate: low in the cold, high in hot ranges.
+      const int snowLine = 170 + static_cast<int>(10.f * sn + 30.f * info.climate.temperature);
+      const TerrainShape &shape = info.shape;
+      const bool lakeShore = shape.lakeLevel >= 0 && shape.lakeEdge < 6.f;
+      const bool coldClimate = info.climate.temperature < -0.42f;
       const int deepLine = 30 + static_cast<int>(6.f * sn);
 
       BlockState *blocks = column(lx, lz);
@@ -1179,6 +1829,10 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
           if (depth < 3) {
             if (biome == Biome::Badlands)
               out = BlockState::RED_SAND;
+            else if (biome == Biome::Swamp)
+              out = sn < 0.f ? BlockState::CLAY : BlockState::DIRT; // muddy pools
+            else if (shape.lakeLevel >= 0 && shape.lakeEdge < LAKE_WATER_EDGE)
+              out = sn > 0.35f ? BlockState::GRAVEL : (sn < -0.3f ? BlockState::CLAY : BlockState::SAND);
             else if ((biome == Biome::River || height >= SEA_LEVEL - 8) && sn < -0.25f)
               out = BlockState::CLAY;
             else
@@ -1186,34 +1840,48 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
           }
         } else if (biome == Biome::Badlands && height > SEA_LEVEL - 8) {
           out = depth == 0 && !steep ? BlockState::RED_SAND : badlandsBand(height, seed);
+        } else if (lakeShore && height <= shape.lakeLevel + 1 && depth < 3 && biome != Biome::Swamp) {
+          out = coldClimate ? BlockState::GRAVEL : BlockState::SAND;
+        } else if (biome == Biome::Desert && lakeShore && depth == 0 && !steep) {
+          out = BlockState::GRASS; // oasis
+        } else if (biome == Biome::Desert && lakeShore && depth < 3) {
+          out = BlockState::DIRT;
         } else if (biome == Biome::Desert || biome == Biome::Beach || biome == Biome::River) {
           if (depth < 4)
             out = BlockState::SAND;
           else if (biome == Biome::Desert && depth < 8)
             out = BlockState::SANDSTONE;
-        } else if (height >= snowLine && (biome == Biome::Mountains || biome == Biome::SnowyTundra)) {
+        } else if (height >= snowLine && (biome == Biome::Mountains || biome == Biome::SnowyTundra ||
+                                          biome == Biome::IceSpikes || biome == Biome::Taiga)) {
           if (depth == 0)
             out = steep ? BlockState::SNOWY_STONE : BlockState::SNOW;
+        } else if (biome == Biome::IceSpikes && !steep && depth < 3) {
+          out = depth == 0 ? BlockState::SNOW : BlockState::DIRT;
         } else if (biome == Biome::Mountains && (steep || height > 150)) {
           if (depth == 0 && sn > 0.45f)
             out = BlockState::GRAVEL;
         } else if (steep && biome != Biome::MushroomFields) {
           // exposed cliff faces stay rocky
-        } else if (depth < 3 && height <= SEA_LEVEL + 1) {
-          out = BlockState::SAND; // shores of lakes and rivers
+        } else if (depth < 3 && height <= SEA_LEVEL + 1 && biome != Biome::Swamp) {
+          out = BlockState::SAND; // shores of the sea and rivers
         } else if (depth == 0) {
-          out = biome == Biome::SnowyTundra ? BlockState::SNOWY_GRASS : BlockState::GRASS;
+          const bool snowy = biome == Biome::SnowyTundra || (biome == Biome::Taiga && info.climate.temperature < -0.6f);
+          out = snowy ? BlockState::SNOWY_GRASS : BlockState::GRASS;
         } else if (depth < 3) {
           out = BlockState::DIRT;
         }
         blocks[y] = out;
       }
 
-      // Frozen seas and rivers in the cold.
+      // Frozen seas, rivers and lakes in the cold.
       if (info.climate.temperature < -0.3f) {
-        const int surfaceY = CHUNK_SIZE_Y - (SEA_LEVEL - 1);
-        if (blocks[surfaceY] == BlockState::WATER && blocks[surfaceY - 1] == BlockState::AIR)
-          blocks[surfaceY] = BlockState::ICE;
+        for (const int level : {SEA_LEVEL - 1, shape.lakeEdge < LAKE_WATER_EDGE ? shape.lakeLevel : -1}) {
+          if (level < 0)
+            continue;
+          const int surfaceY = CHUNK_SIZE_Y - level;
+          if (blocks[surfaceY] == BlockState::WATER && blocks[surfaceY - 1] == BlockState::AIR)
+            blocks[surfaceY] = BlockState::ICE;
+        }
       }
     }
   }
@@ -1352,10 +2020,52 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
       const int x = x0 + lx, z = z0 + lz;
       BlockState *blocks = column(lx, lz);
       const float patch = random01(floorDiv(x, 12), floorDiv(z, 12), 3, seed); // same per 12x12 patch
-      const BlockState plant = choosePlant(columns[lx * WORK + lz].biome, blocks[y], random01(x, z, 1, seed), patch,
-                                           random01(x, z, 2, seed));
+      const ColumnInfo &info = columns[lx * WORK + lz];
+      const BlockState plant = choosePlant(info.biome, blocks[y], random01(x, z, 1, seed), patch,
+                                           random01(x, z, 2, seed), info.climate.vegetation);
       if (plant != BlockState::AIR)
         blocks[y - 1] = plant;
+    }
+  }
+
+  // --- 4a. Waterfalls: now and then, where a column stands at the foot of a cliff at least 12
+  // blocks high, a spring in the cliff face pours down into a one-block pool. Worldgen water is
+  // static until something disturbs it, so the column stays a waterfall. Decided per column from
+  // it and its four neighbours' ground (all in every chunk that holds the column).
+  for (int lx = 1; lx < WORK - 1; lx++) {
+    for (int lz = 1; lz < WORK - 1; lz++) {
+      const Biome biome = columns[lx * WORK + lz].biome;
+      if (biome != Biome::Mountains && biome != Biome::Jungle && biome != Biome::Taiga && biome != Biome::Savanna &&
+          biome != Biome::AutumnForest)
+        continue;
+      const int x = x0 + lx, z = z0 + lz;
+      if (random01(x, z, 9, seed) >= 0.012f)
+        continue;
+      const int y = groundY[lx * WORK + lz];
+      if (y < 1)
+        continue;
+      const int ground = CHUNK_SIZE_Y - y;
+      BlockState *blocks = column(lx, lz);
+      for (const auto [dx, dz] : {std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1}, std::pair{0, -1}}) {
+        const int ny = groundY[(lx + dx) * WORK + (lz + dz)];
+        if (ny < 1 || CHUNK_SIZE_Y - ny < ground + 12)
+          continue;
+        const int spring = CHUNK_SIZE_Y - ny - 2 - static_cast<int>(hash(x, 10, z, seed) % 3);
+        BlockState *cliff = column(lx + dx, lz + dz);
+        auto solid = [](BlockState s) { return blockProperties(s).solid && blockProperties(s).layer == RenderLayer::Solid; };
+        if (!solid(cliff[CHUNK_SIZE_Y - spring]) || !solid(cliff[CHUNK_SIZE_Y - spring - 1]))
+          continue;
+        bool open = true;
+        for (int h = ground + 1; h <= spring + 1 && open; h++)
+          open = isReplaceable(blocks[CHUNK_SIZE_Y - h]);
+        if (!open)
+          continue;
+        cliff[CHUNK_SIZE_Y - spring] = BlockState::WATER;
+        for (int h = ground + 1; h <= spring; h++)
+          blocks[CHUNK_SIZE_Y - h] = BlockState::WATER_FALL;
+        blocks[y] = BlockState::WATER; // pool
+        break;
+      }
     }
   }
 
@@ -1377,8 +2087,21 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
       const int ground = CHUNK_SIZE_Y - y;
       if (ground <= SEA_LEVEL)
         continue;
-      const Feature feature = chooseFeature(columns[lx * WORK + lz].biome, column(lx, lz)[y], ground,
-                                            random01(x, z, 4, seed), random01(x, z, 5, seed));
+      const ColumnInfo &info = columns[lx * WORK + lz];
+      Feature feature = chooseStructure(info.biome, random01(x, z, 8, seed));
+      if (feature != Feature::None) {
+        // Structures need even ground: compare the smooth terrain at the corners (from the
+        // generator, not the work volume, which may not reach that far in every chunk).
+        const float centre = describeColumn(x, z).shape.baseHeight;
+        for (const auto [dx, dz] : {std::pair{-4, -4}, std::pair{4, -4}, std::pair{-4, 4}, std::pair{4, 4}})
+          if (std::abs(describeColumn(x + dx, z + dz).shape.baseHeight - centre) > 2.f)
+            feature = Feature::None;
+        if (info.shape.lakeEdge < 12.f || info.shape.valley > 0.1f)
+          feature = Feature::None;
+      } else {
+        feature = chooseFeature(info.biome, column(lx, lz)[y], ground, random01(x, z, 4, seed),
+                                random01(x, z, 5, seed), info.climate.vegetation);
+      }
       if (feature != Feature::None)
         stampFeature(canvas, feature, lx, ground, lz, hash(x, 6, z, seed));
     }

@@ -40,6 +40,11 @@ enum class Biome : uint8_t {
   Mountains,
   MushroomFields,
   River,
+  Taiga,
+  Swamp,
+  Jungle,
+  Savanna,
+  IceSpikes,
   BallefarGarage,
   Count
 };
@@ -54,8 +59,10 @@ struct Climate {
   float hills;           // rolling hills
   float temperature;
   float humidity;
-  float weirdness; // drives floating islands and mushroom fields
-  float river;     // |noise|: rivers run where this is near 0
+  float weirdness;  // mushroom fields, ice spikes, desert vs badlands
+  float river;      // |noise|: rivers run where this is near 0
+  float mountains;  // mountain range mask: ranges where > ~0.4
+  float vegetation; // local plant density: clearings (< 0) vs thickets/groves (> 0)
 };
 
 // Terrain shape derived from climate. Continuous in climate, so biome borders blend.
@@ -66,7 +73,13 @@ struct TerrainShape {
   float islandMask;  // > 0 where floating islands may exist
   float islandTop;   // floating island top/bottom heights (valid if islandMask > 0)
   float islandBottom;
+  float valley;      // 1 in a river valley, 0 away from rivers
+  float lakeEdge;    // distance (blocks) beyond the nearest lake's shore; < 0 inside, large if none
+  int lakeLevel;     // water surface height of that lake (valid if lakeEdge < LAKE_WATER_EDGE), else -1
 };
+
+// Lakes: columns with lakeEdge below this get water up to lakeLevel.
+constexpr float LAKE_WATER_EDGE = 2.f;
 
 struct ColumnInfo {
   Climate climate;
@@ -97,6 +110,14 @@ private:
   Climate climateAt(int x, int z) const;
   TerrainShape shapeAt(const Climate &climate, int x, int z) const;
   Biome biomeAt(const Climate &climate, const TerrainShape &shape) const;
+  // Terrain without lakes (lakes sample it around their centre to pick a level).
+  TerrainShape baseShapeAt(const Climate &climate, int x, int z) const;
+  struct Lake {
+    bool exists = false;
+    float cx = 0.f, cz = 0.f, radius = 0.f;
+    int level = -1;
+  };
+  Lake lakeInCell(int cellX, int cellZ) const;
   glm::vec3 foliageTint(const Climate &climate, Biome biome) const;
   float density(const TerrainShape &shape, int x, int height, int z) const;
 
@@ -105,7 +126,8 @@ private:
   FastNoiseLite warpNoise, continentNoise, erosionNoise, peaksNoise, hillsNoise, temperatureNoise, humidityNoise,
       weirdnessNoise, riverNoise, terrain3D, islandNoise, islandHeightNoise, surfaceNoise, cheeseNoise,
       spaghettiNoiseA, spaghettiNoiseB, caveEntranceNoise, bigCaveNoise, ravineNoise, ravineMaskNoise,
-      ravineDepthNoise, riverWidthNoise;
+      ravineDepthNoise, riverWidthNoise, climateWarpNoise, mountainNoise, vegetationNoise, duneNoise, mesaNoise,
+      plateauNoise, swampNoise, detailNoise, lakeEdgeNoise;
 
   static std::atomic<uint64_t> generateMicros;
   static std::atomic<uint64_t> generateCount;
