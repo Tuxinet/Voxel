@@ -24,9 +24,11 @@ void fullBarrier(VkCommandBuffer cmd) {
 
 VkDeviceSize alignUp(VkDeviceSize value, VkDeviceSize alignment) { return (value + alignment - 1) / alignment * alignment; }
 
-// Per frame: at most this many BLAS builds / vertices, so streaming in a new area doesn't stall.
-constexpr size_t MAX_BUILDS_PER_FRAME = 48;
-constexpr size_t MAX_VERTICES_PER_FRAME = 6'000'000;
+// Per frame: at most this many BLAS builds / vertices / scratch bytes, so streaming into a
+// dense city doesn't stall or exhaust VRAM with a giant transient scratch buffer.
+constexpr size_t MAX_BUILDS_PER_FRAME = 32;
+constexpr size_t MAX_VERTICES_PER_FRAME = 2'000'000;
+constexpr VkDeviceSize MAX_SCRATCH_PER_FRAME = 64ull * 1024 * 1024;
 } // namespace
 
 ChunkBlas::~ChunkBlas() {
@@ -150,7 +152,8 @@ void RtScene::buildBlases(VkCommandBuffer cmd, const std::vector<LveChunk *> &ch
   for (LveChunk *chunk : chunks) {
     if (chunk->rtBlasGeneration == chunk->modelGeneration)
       continue;
-    if (builds.size() >= MAX_BUILDS_PER_FRAME || vertices >= MAX_VERTICES_PER_FRAME) {
+    if (builds.size() >= MAX_BUILDS_PER_FRAME ||
+        (!builds.empty() && (vertices >= MAX_VERTICES_PER_FRAME || scratchTotal >= MAX_SCRATCH_PER_FRAME))) {
       pending++;
       continue;
     }

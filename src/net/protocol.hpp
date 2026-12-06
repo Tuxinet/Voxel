@@ -45,6 +45,10 @@ enum class PacketType : uint8_t {
   C2S_UseLighter = 26,
   C2S_AdminSwitchDimension = 27,
   C2S_AdminSetWeather = 28,
+  C2S_InteractMob = 29,
+  C2S_Trade = 30,
+  C2S_VehicleBoard = 31,
+  C2S_VehicleLeave = 32,
 
   // Server -> Client
   S2C_Welcome = 100,
@@ -65,9 +69,18 @@ enum class PacketType : uint8_t {
   S2C_PlayerKnockback = 115,
   S2C_Weather = 116,   // u8 kind, u8 mode (game/weather.hpp)
   S2C_Lightning = 117, // vec3 strike point (top of the struck block), u32 bolt seed
+  S2C_TradeOffers = 118,
+  S2C_RiderState = 119,
 };
 
-enum class OpenContainerKind : uint8_t { None = 0, PlayerInventory = 1, CraftingTable = 2, Furnace = 3, Chest = 4 };
+enum class OpenContainerKind : uint8_t {
+  None = 0,
+  PlayerInventory = 1,
+  CraftingTable = 2,
+  Furnace = 3,
+  Chest = 4,
+  Trade = 5
+};
 
 enum class SlotRegion : uint8_t {
   Main = 0,         // index 0..35

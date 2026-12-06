@@ -3,6 +3,7 @@
 #include "game/boat_sim.hpp"
 #include "game/dropped_items.hpp"
 #include "game/mob_sim.hpp"
+#include "game/transit.hpp"
 #include "gameplay/mob_system.hpp" // reuses EntityDraw, EntityInstance
 #include "net/protocol.hpp"
 #include "world/lve_world.hpp"
@@ -48,6 +49,7 @@ public:
   // Builds draw list (with per-entity motion vector history), RT instances, and dynamic lights.
   void build(LveWorld &world, const std::vector<MobSnapshot> &mobs, const std::vector<RemotePlayerSnapshot> &players,
              const std::vector<DroppedItem> &drops, const std::vector<BoatSnapshot> &boats,
+             TransitNetwork *transit, double transitTime, glm::vec2 viewerXZ,
              std::vector<EntityDraw> &drawsOut, std::vector<EntityInstance> &instancesOut,
              std::vector<Light> &lightsOut);
 
@@ -77,8 +79,14 @@ private:
   // Remote player parts (tinted per player via EntityDraw::tint)
   std::shared_ptr<ChunkMesh> plBody, plHead, plLeg, plArm, plRestPose;
 
+  // Villager parts (white meshes tinted per villager via villagerColours(variant))
+  std::shared_ptr<ChunkMesh> vilBody, vilHead, vilHair, vilHat, vilLeg, vilArm, vilHand;
+
   // Oak boat parts (hull + animated left/right oars)
   std::shared_ptr<ChunkMesh> boatHull, boatOar, boatRestPose;
+
+  // Transit vehicles (with interiors)
+  std::shared_ptr<ChunkMesh> subwayCar, trainLead, trainCoach, planeMesh;
 
   // Cached 0.28-block miniature meshes for dropped items (keyed by ItemId).
   std::map<ItemId, std::shared_ptr<ChunkMesh>> dropMeshes;

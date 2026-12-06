@@ -284,6 +284,96 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
       actions.teleportTarget = {teleportInput[0], teleportInput[1]};
     }
 
+    const bool canFindSettlement = stats.generator && stats.dimension == Dimension::Overworld;
+    if (!canFindSettlement)
+      ImGui::BeginDisabled();
+    if (ImGui::Button("Teleport to village") && canFindSettlement) {
+      const glm::vec2 origin{stats.eye.x, stats.eye.z};
+      const int r0x = static_cast<int>(std::floor(origin.x / SettlementIndex::VILLAGE_REGION));
+      const int r0z = static_cast<int>(std::floor(origin.y / SettlementIndex::VILLAGE_REGION));
+      bool found = false;
+      int foundRing = 8;
+      float bestD = 1e30f;
+      glm::ivec2 bestPos{0};
+      for (int ring = 0; ring <= std::min(8, foundRing + 1); ring++) {
+        for (int dx = -ring; dx <= ring; dx++) {
+          for (int dz = -ring; dz <= ring; dz++) {
+            if (std::abs(dx) != ring && std::abs(dz) != ring)
+              continue;
+            if (auto v = stats.generator->settlements().villageInRegion(r0x + dx, r0z + dz)) {
+              const float d = glm::length(glm::vec2(v->centre) - origin);
+              if (d < 50.f)
+                continue; // already at this village; hop to the next nearest
+              if (d < bestD) {
+                bestD = d;
+                bestPos = v->centre;
+                if (!found) {
+                  found = true;
+                  foundRing = ring;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (found) {
+        teleportInput[0] = bestPos.x;
+        teleportInput[1] = bestPos.y;
+        actions.teleport = true;
+        actions.teleportTarget = bestPos;
+        findBiomeResult = "Village at " + std::to_string(bestPos.x) + ", " + std::to_string(bestPos.y) + " (" +
+                          std::to_string(static_cast<int>(bestD)) + " blocks away)";
+      } else {
+        findBiomeResult = "No village found nearby";
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Teleport to city") && canFindSettlement) {
+      const glm::vec2 origin{stats.eye.x, stats.eye.z};
+      const int r0x = static_cast<int>(std::floor(origin.x / SettlementIndex::CITY_REGION));
+      const int r0z = static_cast<int>(std::floor(origin.y / SettlementIndex::CITY_REGION));
+      bool found = false;
+      int foundRing = 5;
+      float bestD = 1e30f;
+      glm::ivec2 bestPos{0};
+      for (int ring = 0; ring <= std::min(5, foundRing + 1); ring++) {
+        for (int dx = -ring; dx <= ring; dx++) {
+          for (int dz = -ring; dz <= ring; dz++) {
+            if (std::abs(dx) != ring && std::abs(dz) != ring)
+              continue;
+            if (const auto *site = stats.generator->settlements().citySite(r0x + dx, r0z + dz)) {
+              const float d = glm::length(glm::vec2(site->centre) - origin);
+              if (d < 50.f)
+                continue; // already at this city's centre; hop to the next nearest
+              if (d < bestD) {
+                bestD = d;
+                bestPos = site->centre;
+                if (!found) {
+                  found = true;
+                  foundRing = ring;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (found) {
+        teleportInput[0] = bestPos.x;
+        teleportInput[1] = bestPos.y;
+        actions.teleport = true;
+        actions.teleportTarget = bestPos;
+        findBiomeResult = "City at " + std::to_string(bestPos.x) + ", " + std::to_string(bestPos.y) + " (" +
+                          std::to_string(static_cast<int>(bestD)) + " blocks away)";
+      } else {
+        findBiomeResult = "No city found within 5 regions";
+      }
+    }
+    if (!canFindSettlement) {
+      ImGui::EndDisabled();
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Switch to the Overworld to find villages and cities");
+    }
+
     if (ImGui::BeginCombo("Find biome", biomeName(static_cast<Biome>(findBiomeIndex)))) {
       for (int b = 0; b < static_cast<int>(Biome::Count); b++)
         if (ImGui::Selectable(biomeName(static_cast<Biome>(b)), b == findBiomeIndex))

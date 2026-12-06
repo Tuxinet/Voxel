@@ -49,7 +49,7 @@ struct ChunkBlas {
 //   buildLightGrid), for ray-traced block light.
 class RtScene {
 public:
-  static constexpr uint32_t MAX_INSTANCES = 4608; // render distance 32 = 65^2 chunks + margin
+  static constexpr uint32_t MAX_INSTANCES = 8192; // render distance 32 chunks + city crowds + vehicles
   // Light grid: emitter blocks binned into CELL^3 cells, each listing the emitters within
   // LIGHT_RANGE blocks of it (surfaces with no listed emitter get no block light in the RT paths).
   // It spans every loaded chunk: all exposed emitters within NEAR_EMITTER_RADIUS chunks of the

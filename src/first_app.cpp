@@ -198,6 +198,13 @@ void FirstApp::run() {
                             chunkRenderSystem.getMaterialSetLayout(), lveRenderer.getSwapChainRenderPass(), rtLayout);
   EntityRenderer entityRenderer(lveDevice, uploadQueue);
   GameHud gameHud(lveDevice, *blockTextures, *itemTextures);
+  std::unique_ptr<TransitNetwork> clientTransit;
+  auto rebuildClientTransit = [&]() {
+    clientTransit.reset();
+    if (world.getDimension() == Dimension::Overworld)
+      clientTransit = std::make_unique<TransitNetwork>(world.getGenerator());
+  };
+  rebuildClientTransit();
 
   // Embedded authoritative server (Singleplayer + runtime Listen Server hosting).
   std::string username = defaultUsername();
@@ -244,6 +251,24 @@ void FirstApp::run() {
   } else {
     connectToLocal();
   }
+
+  struct ShutdownGuard {
+    GameClient &client;
+    std::unique_ptr<GameServer> &localServer;
+    ChunkRenderSystem &chunkRenderSystem;
+    LveDevice &lveDevice;
+    LveUploadQueue &uploadQueue;
+    LveDeletionQueue &deletionQueue;
+    ~ShutdownGuard() {
+      client.disconnect();
+      if (localServer)
+        localServer->stop();
+      chunkRenderSystem.stopMeshing();
+      vkDeviceWaitIdle(lveDevice.device());
+      uploadQueue.clear();
+      deletionQueue.flush();
+    }
+  } shutdownGuard{client, localServer, chunkRenderSystem, lveDevice, uploadQueue, deletionQueue};
 
   // Accumulation bookkeeping for the RT paths.
   glm::mat4 lastRtView{0.f};
@@ -324,7 +349,9 @@ void FirstApp::run() {
 
     if (auto reset = client.takeWorldReset()) {
       settings.worldSeed = reset->seed;
+      clientTransit.reset();
       world.reset(reset->seed, reset->dimension);
+      rebuildClientTransit();
       sceneCut = true;
     }
     for (const auto &[pos, state] : client.takeBlockUpdates()) {
@@ -352,20 +379,34 @@ void FirstApp::run() {
     }
 
     const BoatSnapshot *ridingBoat = client.mountedBoat();
+    const RiderState &ridingTransit = client.ridingVehicle();
     gameHud.handleHotkeys(client, debugUi->isMenuOpen(), player.isMouseCaptured());
     const bool anyModalOpen = debugUi->isMenuOpen() || gameHud.isModalOpen(client);
     const bool anyWantsKeyboard = debugUi->wantsKeyboard() || gameHud.wantsKeyboard(client);
     player.setUiInput(anyModalOpen, anyWantsKeyboard);
-    player.setSurvivalState(client.vitals().canSprint(client.isCreative()), client.vitals().dead || ridingBoat != nullptr,
+    player.setSurvivalState(client.vitals().canSprint(client.isCreative()),
+                            client.vitals().dead || ridingBoat != nullptr || ridingTransit.riding,
                             client.inventory().held(), !client.vitals().dead);
 
     if (autoFly)
       player.translate(glm::vec3{autoFlyVelocity.x, 0.f, autoFlyVelocity.y} * frameTime);
-    if (ridingBoat)
+    if (ridingBoat) {
       player.setFeetPose(ridingBoat->pos + glm::vec3{0.f, -0.18f, 0.f}, player.getRotation());
+    } else if (ridingTransit.riding && clientTransit) {
+      const TransitRoute *rt = clientTransit->route(ridingTransit.routeKey);
+      if (!rt) {
+        std::vector<const TransitRoute *> tmpRoutes;
+        clientTransit->routesNear({player.getFeet().x, player.getFeet().z}, 400.f, tmpRoutes);
+        rt = clientTransit->route(ridingTransit.routeKey);
+      }
+      if (rt) {
+        player.setFeetPose(TransitNetwork::riderWorldFeet(*rt, ridingTransit, client.transitSeconds()),
+                           player.getRotation());
+      }
+    }
     player.update(frameTime, viewerObject);
 
-    // While seated in a boat, route WASD + Shift to authoritative boat controls.
+    // While seated in a boat or riding transit, handle Shift dismount / boat controls.
     static bool shiftDismountSent = false;
     if (ridingBoat && !anyModalOpen && !anyWantsKeyboard) {
       GLFWwindow *gw = lveWindow.getGLFWwindow();
@@ -386,7 +427,15 @@ void FirstApp::run() {
         client.sendBoatInput(0.f, 0.f, true);
       else if (moveSyncTimer + clampedDt >= 0.05f)
         client.sendBoatInput(throttle, steer, false);
-    } else if (!ridingBoat) {
+    } else if (ridingTransit.riding && !anyModalOpen && !anyWantsKeyboard) {
+      GLFWwindow *gw = lveWindow.getGLFWwindow();
+      const bool shiftDown =
+          glfwGetKey(gw, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(gw, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+      const bool leaveNow = shiftDown && !shiftDismountSent;
+      shiftDismountSent = shiftDown;
+      if (leaveNow)
+        client.sendVehicleLeave();
+    } else if (!ridingBoat && !ridingTransit.riding) {
       shiftDismountSent = false;
     }
 
@@ -447,9 +496,25 @@ void FirstApp::run() {
       const glm::vec3 eye = player.getFeet() - glm::vec3{0.f, PlayerController::EYE_HEIGHT, 0.f};
       const float reach = settings.player.reach + (player.getMode() == PlayerController::Mode::Creative ? 0.5f : 0.f);
       if (!rc->shiftHeld) {
+        if (auto mobHit = EntityRenderer::raycastMobs(client.mobs(), eye, player.lookDirection(), std::min(reach, 4.2f))) {
+          if ((mobHit->first & VillagerSim::ID_FLAG) && (!rc->target || mobHit->second <= rc->target->distance + 0.35f)) {
+            client.sendInteractMob(mobHit->first);
+            handled = true;
+          }
+        }
+      }
+      if (!handled && !rc->shiftHeld) {
         if (auto boatHit = BoatSim::raycastSnapshots(client.boats(), eye, player.lookDirection(), reach)) {
           if (!rc->target || boatHit->second <= rc->target->distance + 0.25f) {
             client.sendBoatInteract(boatHit->first);
+            handled = true;
+          }
+        }
+      }
+      if (!handled && !rc->shiftHeld && clientTransit && !ridingTransit.riding) {
+        if (auto vh = clientTransit->raycastVehicles(eye, player.lookDirection(), reach + 2.f, client.transitSeconds())) {
+          if (vh->stopped && (!rc->target || vh->distance <= rc->target->distance + 0.5f)) {
+            client.sendVehicleBoard(vh->routeKey, vh->vehicle, vh->car);
             handled = true;
           }
         }
@@ -809,7 +874,9 @@ void FirstApp::run() {
       std::vector<EntityInstance> entityInstances;
       std::vector<EntityRenderer::Light> entityLights;
       entityRenderer.build(world, client.mobs(), client.remotePlayers(), client.droppedItems(), client.boats(),
-                           entityDraws, entityInstances, entityLights);
+                           clientTransit.get(), client.transitSeconds(),
+                           glm::vec2{camera.getPosition().x, camera.getPosition().z}, entityDraws, entityInstances,
+                           entityLights);
 
       GlobalUbo ubo{};
       ubo.projection = projection;
@@ -1013,14 +1080,6 @@ void FirstApp::run() {
       lveRenderer.endFrame();
     }
   }
-
-  client.disconnect();
-  if (localServer)
-    localServer->stop();
-  chunkRenderSystem.stopMeshing();
-  vkDeviceWaitIdle(lveDevice.device());
-  uploadQueue.clear();
-  deletionQueue.flush();
 }
 
 void FirstApp::loadChunks() {

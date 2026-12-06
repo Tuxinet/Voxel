@@ -40,11 +40,19 @@ void GameClient::disconnect() {
   remoteSinceSnap = mobSinceSnap = dropSinceSnap = boatSinceSnap = 0.05f;
   containerKind = OpenContainerKind::None;
   craft.fill({});
+  currentTradeMobId = 0;
+  currentTradeShopKind = ShopKind::None;
+  currentTradeTitle.clear();
+  currentTradeOffers.clear();
+  riderState = {};
   pendingBlockUpdates.clear();
   pendingWorldReset.reset();
   pendingTeleport.reset();
   pendingKnockback.reset();
   currentDimension = Dimension::Overworld;
+  receivedTime = false;
+  transitClock = 0.0;
+  currentDayCount = 0;
 }
 
 void GameClient::connectLocal(std::shared_ptr<LocalTransportPair> pair, const std::string &username) {
@@ -93,8 +101,15 @@ void GameClient::sendHello() {
 }
 
 void GameClient::poll(float dt) {
-  if (receivedTime && !timePaused && dayLengthMinutes > 0.f)
-    timeOfDay = std::fmod(timeOfDay + dt * 24.f / (dayLengthMinutes * 60.f), 24.f);
+  if (receivedTime) {
+    transitClock += static_cast<double>(dt);
+    if (!timePaused && dayLengthMinutes > 0.f) {
+      const float nextTod = timeOfDay + dt * 24.f / (dayLengthMinutes * 60.f);
+      if (nextTod >= 24.f)
+        currentDayCount += static_cast<int64_t>(std::floor(nextTod / 24.f));
+      timeOfDay = std::fmod(nextTod, 24.f);
+    }
+  }
 
   for (auto &line : chat)
     line.age += dt;
@@ -434,6 +449,14 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
         dayLengthMinutes = dayLen;
       }
     }
+    if (r.remaining() >= 16) {
+      const uint64_t srvTick = r.readU64();
+      const uint64_t srvDay = r.readU64();
+      if (r.ok()) {
+        transitClock = static_cast<double>(srvTick) / 20.0;
+        currentDayCount = static_cast<int64_t>(srvDay);
+      }
+    }
     break;
   }
 
@@ -475,6 +498,7 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
       pendingTeleport = TeleportEvent{sp, {-0.2f, 1.5707963f, 0.f}};
       pendingBlockUpdates.clear();
       containerKind = OpenContainerKind::None;
+      riderState = {};
     }
     break;
   }
@@ -497,6 +521,7 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
       boatTracks.clear();
       pendingBlockUpdates.clear();
       containerKind = OpenContainerKind::None;
+      riderState = {};
       pendingWorldReset = WorldResetEvent{dimSeed, currentDimension};
       pendingTeleport = TeleportEvent{feet, rot};
     }
@@ -552,6 +577,38 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
           ++it;
       }
     }
+    break;
+  }
+
+  case PacketType::S2C_TradeOffers: {
+    const uint32_t mobId = r.readU32();
+    const uint8_t sk = r.readU8();
+    const std::string title = r.readString();
+    const uint8_t count = r.readU8();
+    std::vector<TradeOffer> next;
+    next.reserve(count);
+    for (uint8_t i = 0; i < count && r.ok(); i++)
+      next.push_back(r.readTradeOffer());
+    if (r.ok()) {
+      containerKind = OpenContainerKind::Trade;
+      currentTradeMobId = mobId;
+      currentTradeShopKind =
+          sk < static_cast<uint8_t>(ShopKind::Count) ? static_cast<ShopKind>(sk) : ShopKind::None;
+      currentTradeTitle = title;
+      currentTradeOffers = std::move(next);
+    }
+    break;
+  }
+
+  case PacketType::S2C_RiderState: {
+    RiderState st{};
+    st.riding = r.readBool();
+    st.routeKey = r.readU64();
+    st.vehicle = r.readI32();
+    st.car = r.readI32();
+    st.seatOffset = r.readVec3();
+    if (r.ok())
+      riderState = st;
     break;
   }
 
@@ -692,6 +749,11 @@ void GameClient::sendCraftTake(bool shiftAll) {
 
 void GameClient::sendCloseContainer() {
   containerKind = OpenContainerKind::None;
+  currentTradeMobId = 0;
+  currentTradeShopKind = ShopKind::None;
+  currentTradeTitle.clear();
+  currentTradeOffers.clear();
+  riderState = {};
   if (!isConnected())
     return;
   ByteWriter w;
@@ -850,6 +912,43 @@ void GameClient::sendAdminSwitchDimension(Dimension targetDim) {
   ByteWriter w;
   w.writeU8(static_cast<uint8_t>(PacketType::C2S_AdminSwitchDimension));
   w.writeU8(static_cast<uint8_t>(targetDim));
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendInteractMob(uint32_t mobId) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_InteractMob));
+  w.writeU32(mobId);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendTrade(uint8_t offerIndex) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_Trade));
+  w.writeU8(offerIndex);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendVehicleBoard(uint64_t routeKey, int32_t vehicle, int32_t car) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_VehicleBoard));
+  w.writeU64(routeKey);
+  w.writeI32(vehicle);
+  w.writeI32(car);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendVehicleLeave() {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_VehicleLeave));
   send(Channel::Reliable, w.buf);
 }
 

@@ -54,13 +54,22 @@ LveBuffer::LveBuffer(
   VmaAllocationCreateInfo allocationInfo{};
   allocationInfo.usage = VMA_MEMORY_USAGE_UNKNOWN; // memory type chosen by the flags below
   allocationInfo.requiredFlags = memoryPropertyFlags;
-  const VkResult result =
-      allocationAlignment > 0
-          ? vmaCreateBufferWithAlignment(device.allocator(), &bufferInfo, &allocationInfo, allocationAlignment, &buffer,
-                                         &allocation, nullptr)
-          : vmaCreateBuffer(device.allocator(), &bufferInfo, &allocationInfo, &buffer, &allocation, nullptr);
+  auto createWith = [&](const VmaAllocationCreateInfo &info) {
+    return allocationAlignment > 0
+               ? vmaCreateBufferWithAlignment(device.allocator(), &bufferInfo, &info, allocationAlignment, &buffer,
+                                              &allocation, nullptr)
+               : vmaCreateBuffer(device.allocator(), &bufferInfo, &info, &buffer, &allocation, nullptr);
+  };
+  VkResult result = createWith(allocationInfo);
+  if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && memoryPropertyFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+    // VRAM full (e.g. dense city at high render distance + RT): spill gracefully into system RAM.
+    allocationInfo.requiredFlags = 0;
+    allocationInfo.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    result = createWith(allocationInfo);
+  }
   if (result != VK_SUCCESS)
-    throw std::runtime_error("failed to create buffer");
+    throw std::runtime_error("failed to create buffer (size=" + std::to_string(bufferSize) +
+                             ", VkResult=" + std::to_string(result) + ")");
 }
  
 LveBuffer::~LveBuffer() {

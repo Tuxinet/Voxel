@@ -1,6 +1,10 @@
 #include "transit.hpp"
 
+#include "world/lve_chunk_size.hpp"
 #include "world/world_generator.hpp"
+
+// libs
+#include <glm/gtc/matrix_transform.hpp>
 
 // std
 #include <algorithm>
@@ -431,6 +435,77 @@ void TransitNetwork::vehiclesNear(glm::vec2 pos, float radius, double t, std::ve
       if (glm::length(glm::vec2(p.position.x, p.position.z) - pos) < radius + p.cars * (p.carLength + 1.f))
         out.push_back(p);
     }
+}
+
+float TransitNetwork::carHeight(VehicleKind kind) {
+  switch (kind) {
+  case VehicleKind::Subway: return 3.0f;
+  case VehicleKind::Train: return 3.4f;
+  case VehicleKind::Plane: return 3.8f;
+  }
+  return 3.0f;
+}
+
+glm::vec3 TransitNetwork::toChunkLocalFeet(glm::vec3 upwardPos) {
+  return {upwardPos.x, static_cast<float>(CHUNK_SIZE_Y) - upwardPos.y + 0.5f, upwardPos.z};
+}
+
+glm::mat4 TransitNetwork::carTransform(const TransitRoute &route, const VehiclePose &pose, int car) {
+  glm::vec3 dir{1.f, 0.f, 0.f};
+  const glm::vec3 pos = pose.carPosition(route, car, &dir);
+  const glm::vec3 worldFloor = toChunkLocalFeet(pos);
+  const float yaw = std::atan2(dir.x, dir.z);
+  const float horiz = std::hypot(dir.x, dir.z);
+  const float pitch = std::atan2(dir.y, std::max(horiz, 1e-4f));
+  return glm::translate(glm::mat4(1.f), worldFloor) * glm::rotate(glm::mat4(1.f), yaw, glm::vec3{0.f, 1.f, 0.f}) *
+         glm::rotate(glm::mat4(1.f), pitch, glm::vec3{1.f, 0.f, 0.f});
+}
+
+glm::vec3 TransitNetwork::riderWorldFeet(const TransitRoute &route, const RiderState &rider, double t) {
+  const VehiclePose vp = pose(route, rider.vehicle, t);
+  const glm::mat4 m = carTransform(route, vp, rider.car);
+  return glm::vec3(m * glm::vec4(rider.seatOffset, 1.f));
+}
+
+std::optional<VehicleHit> TransitNetwork::raycastVehicles(glm::vec3 origin, glm::vec3 direction, float maxDistance,
+                                                          double t) {
+  const glm::vec3 dir = glm::normalize(direction);
+  std::vector<VehiclePose> near;
+  vehiclesNear({origin.x, origin.z}, maxDistance + 80.f, t, near);
+  std::optional<VehicleHit> best;
+  for (const VehiclePose &vp : near) {
+    const TransitRoute *r = route(vp.routeKey);
+    if (!r)
+      continue;
+    const float hw = vp.carWidth * 0.5f + 0.15f;
+    const float h = carHeight(vp.kind);
+    const glm::vec3 lo{-hw, -h, -vp.carLength};
+    const glm::vec3 hi{hw, 0.15f, 0.f};
+    for (int c = 0; c < vp.cars; c++) {
+      const glm::mat4 inv = glm::inverse(carTransform(*r, vp, c));
+      const glm::vec3 loOrig = glm::vec3(inv * glm::vec4(origin, 1.f));
+      const glm::vec3 loDir = glm::vec3(inv * glm::vec4(dir, 0.f));
+      float t0 = 0.f, t1 = maxDistance;
+      bool hit = true;
+      for (int a = 0; a < 3 && hit; a++) {
+        if (std::abs(loDir[a]) < 1e-6f) {
+          hit = loOrig[a] >= lo[a] && loOrig[a] <= hi[a];
+          continue;
+        }
+        float a0 = (lo[a] - loOrig[a]) / loDir[a];
+        float a1 = (hi[a] - loOrig[a]) / loDir[a];
+        if (a0 > a1)
+          std::swap(a0, a1);
+        t0 = std::max(t0, a0);
+        t1 = std::min(t1, a1);
+        hit = t0 <= t1;
+      }
+      if (hit && (!best || t0 < best->distance)) {
+        best = VehicleHit{vp.routeKey, vp.vehicle, c, vp.kind, vp.stop >= 0, t0};
+      }
+    }
+  }
+  return best;
 }
 
 } // namespace lve

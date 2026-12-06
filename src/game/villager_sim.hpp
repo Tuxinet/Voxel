@@ -26,9 +26,9 @@ namespace lve {
 class VillagerSim {
 public:
   static constexpr uint32_t ID_FLAG = 0x80000000u; // villager mob ids have the top bit set
-  static constexpr float SPAWN_RADIUS = 64.f;
-  static constexpr float DESPAWN_RADIUS = 84.f;
-  static constexpr size_t MAX_ACTIVE = 120;
+  static constexpr float SPAWN_RADIUS = 110.f;
+  static constexpr float DESPAWN_RADIUS = 130.f;
+  static constexpr size_t MAX_ACTIVE = 500;
 
   VillagerSim(ServerWorld &world, TransitNetwork &transit) : world{world}, transit{transit} {}
 

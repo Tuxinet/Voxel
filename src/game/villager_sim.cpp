@@ -55,11 +55,11 @@ void VillagerSim::scan(const std::vector<glm::vec3> &players, double now, double
     uint32_t key;
   };
   std::vector<Want> wanted;
-  int budget = 400; // new plans per scan (routing)
+  int budget = 1000; // new plans per scan (routing)
   for (const glm::vec3 p : pw) {
     std::vector<std::shared_ptr<const Settlement>> near;
     world.getGenerator().settlements().overlapping(
-        {static_cast<int>(p.x) - 150, static_cast<int>(p.z) - 150, static_cast<int>(p.x) + 150, static_cast<int>(p.z) + 150},
+        {static_cast<int>(p.x) - 180, static_cast<int>(p.z) - 180, static_cast<int>(p.x) + 180, static_cast<int>(p.z) + 180},
         near);
     for (const auto &s : near) {
       Population &pop = populationFor(s);
@@ -77,8 +77,14 @@ void VillagerSim::scan(const std::vector<glm::vec3> &players, double now, double
           continue;
         const float h = st.position.y >= 0.f ? st.position.y : p.y;
         const float d = glm::length(glm::vec2(st.position.x, st.position.z) - at);
-        if (d < SPAWN_RADIUS && std::abs(h - p.y) < 40.f)
-          wanted.push_back({d, &pop, i, r.key});
+        const float dy = std::abs(h - p.y);
+        if (d < SPAWN_RADIUS && dy < 48.f) {
+          // Prefer people on the player's own floor/street and active commuters over upper-storey rooms.
+          float score = d + dy * 2.5f;
+          if (st.walking || st.riding)
+            score *= 0.7f;
+          wanted.push_back({score, &pop, i, r.key});
+        }
       }
     }
   }

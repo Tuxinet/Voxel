@@ -57,6 +57,8 @@ std::vector<uint8_t> GameServer::worldTimePacket() const {
   w.writeF32(timeOfDay);
   w.writeBool(cfg.timePaused);
   w.writeF32(cfg.dayLengthMinutes);
+  w.writeU64(tickCount);
+  w.writeU64(static_cast<uint64_t>(dayCount));
   return w.buf;
 }
 
@@ -194,7 +196,10 @@ void GameServer::loadWorldIfPresent() {
                         const std::vector<std::pair<glm::ivec3, BlockState>> &edits,
                         BlockEntityMap &be, std::vector<DroppedItem> &drops,
                         const std::vector<BoatSnapshot> &bSnaps) {
+    ds.villagers.reset();
+    ds.transit.reset();
     ds.world.reset(loaded.seed, d);
+    ds.rebuildSettlementSim(d);
     // Fires are transient (their timers aren't saved): a saved one is gone.
     auto withoutFire = edits;
     for (auto &[pos, state] : withoutFire)
@@ -220,6 +225,10 @@ void GameServer::loadWorldIfPresent() {
   if (!cfg.initialTimeOverridesSave)
     timeOfDay = loaded.timeOfDay;
   tickCount = loaded.tickCount;
+  dayCount = loaded.dayCount;
+  if (overworld().villagers)
+    overworld().villagers->restoreDead(loaded.deadResidents);
+  shopStock = std::move(loaded.shopStock);
   savedPlayers = std::move(loaded.players);
   std::cout << "[Server] Loaded world from " << cfg.worldDir << " (seed=" << loaded.seed
             << ", edits=" << loaded.edits.size() << ", garageEdits=" << loaded.garage.edits.size()
@@ -246,11 +255,15 @@ bool GameServer::saveWorldLocked() {
   data.seed = overworld().world.getSeed();
   data.timeOfDay = timeOfDay;
   data.tickCount = tickCount;
+  data.dayCount = dayCount;
   data.edits = overworld().world.getEdits().snapshotAll();
   data.blockEntities = overworld().blockEntities;
   data.droppedItems = overworld().droppedItems.all();
   data.boats = overworld().boats.snapshots();
   data.players = savedPlayers;
+  if (overworld().villagers)
+    data.deadResidents = overworld().villagers->deadResidents();
+  data.shopStock = shopStock;
 
   const auto &g = dim(Dimension::BallefarGarage);
   data.garage.edits = g.world.getEdits().snapshotAll();
@@ -496,6 +509,36 @@ void GameServer::syncContainerViewers(Dimension d, glm::ivec3 pos) {
   }
 }
 
+void GameServer::sendTradeOffers(const PlayerSession &p) {
+  if (p.openContainer != OpenContainerKind::Trade || p.tradeShopKind == ShopKind::None)
+    return;
+  std::vector<TradeOffer> offers = generateShopOffers(p.tradeShopKind, p.tradeSettlementSeed, p.tradeBuilding);
+  auto &stock = shopStock[p.tradeShopKey];
+  applyShopStock(offers, stock, dayCount);
+
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::S2C_TradeOffers));
+  w.writeU32(p.tradeMobId);
+  w.writeU8(static_cast<uint8_t>(p.tradeShopKind));
+  w.writeString(shopKindName(p.tradeShopKind));
+  const uint8_t count = static_cast<uint8_t>(std::min<size_t>(offers.size(), 16));
+  w.writeU8(count);
+  for (uint8_t i = 0; i < count; i++)
+    w.writeTradeOffer(offers[i]);
+  sendToPeer(p.peer, p.isLocal, Channel::Reliable, w.buf);
+}
+
+void GameServer::sendRiderState(const PlayerSession &p) {
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::S2C_RiderState));
+  w.writeBool(p.riding.riding);
+  w.writeU64(p.riding.routeKey);
+  w.writeI32(p.riding.vehicle);
+  w.writeI32(p.riding.car);
+  w.writeVec3(p.riding.seatOffset);
+  sendToPeer(p.peer, p.isLocal, Channel::Reliable, w.buf);
+}
+
 void GameServer::returnCraftingGridToPlayer(PlayerSession &p) {
   auto &drops = dim(p.dimension).droppedItems;
   for (auto &s : p.craftGrid) {
@@ -518,6 +561,10 @@ void GameServer::transferPlayerDimension(PlayerSession &p, Dimension targetDim, 
   if (p.dimension == targetDim)
     return;
   dim(p.dimension).boats.dismount(p.id);
+  if (p.riding.riding) {
+    p.riding = {};
+    sendRiderState(p);
+  }
   returnCraftingGridToPlayer(p);
   p.openContainer = OpenContainerKind::None;
 
@@ -852,8 +899,8 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     if (!r.ok() || p.vitals.dead)
       break;
     p.rotation = rot;
-    if (boats.boatForRider(p.id) != nullptr)
-      break; // while mounted in a boat, server drives feet position from boat physics
+    if (boats.boatForRider(p.id) != nullptr || p.riding.riding)
+      break; // while mounted in a boat or transit vehicle, server drives feet position
     const glm::vec2 dh{feet.x - p.feet.x, feet.z - p.feet.z};
     const float hDist = glm::length(dh);
     if (hDist > 0.01f)
@@ -1059,6 +1106,16 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     if (!r.ok() || p.vitals.dead)
       break;
     const float dmg = std::max(1.f, itemDef(p.inventory.held().id).attackDamage);
+    if (mobId & VillagerSim::ID_FLAG) {
+      if (ds.villagers && ds.villagers->hit(mobId, p.feet, dmg, dayCount)) {
+        if (!p.creative) {
+          p.vitals.addExhaustion(0.1f);
+          p.inventory.damageHeld(1);
+          sendSelfState(p);
+        }
+      }
+      break;
+    }
     std::vector<ItemStack> loot;
     glm::vec3 deathPos{0.f};
     if (mobs.hit(mobId, p.feet, dmg, loot, deathPos, p.id)) {
@@ -1148,6 +1205,8 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
   case PacketType::C2S_CloseContainer: {
     returnCraftingGridToPlayer(p);
     p.openContainer = OpenContainerKind::None;
+    p.tradeMobId = 0;
+    p.tradeShopKind = ShopKind::None;
     sendSelfState(p);
     sendContainerState(p);
     break;
@@ -1180,6 +1239,10 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
 
   case PacketType::C2S_Respawn: {
     boats.dismount(p.id);
+    if (p.riding.riding) {
+      p.riding = {};
+      sendRiderState(p);
+    }
     p.vitals.reset();
     p.portalTimer = 0.f;
     p.portalCooldown = 2.f;
@@ -1220,13 +1283,18 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     for (size_t di = 0; di < static_cast<size_t>(Dimension::Count); di++) {
       const auto d = static_cast<Dimension>(di);
       auto &dsReset = dim(d);
+      dsReset.villagers.reset();
+      dsReset.transit.reset();
       dsReset.world.reset(newSeed, d);
+      dsReset.rebuildSettlementSim(d);
       dsReset.blockEntities.clear();
       dsReset.blockPhysics.clear();
       dsReset.droppedItems.clear();
       dsReset.mobs.clear();
       dsReset.boats.clear();
     }
+    dayCount = 0;
+    shopStock.clear();
     savedPlayers.clear();
     const glm::vec3 sp = spawnFeetFor(overworld().world, overworld().world.findSpawnColumn());
     for (auto &[op, other] : sessions) {
@@ -1239,6 +1307,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
       other.inventory.clear();
       other.craftGrid.fill({});
       other.openContainer = OpenContainerKind::None;
+      other.riding = {};
       other.feet = sp;
       other.lastFeet = sp;
       ByteWriter w;
@@ -1246,6 +1315,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
       w.writeI32(newSeed);
       w.writeVec3(sp);
       sendToPeer(other.peer, other.isLocal, Channel::Reliable, w.buf);
+      sendRiderState(other);
       sendSelfState(other);
     }
     break;
@@ -1264,6 +1334,10 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     const int32_t tz = r.readI32();
     if (!r.ok())
       break;
+    if (p.riding.riding) {
+      p.riding = {};
+      sendRiderState(p);
+    }
     p.feet = spawnFeetFor(world, {tx, tz});
     p.lastFeet = p.feet;
     p.vitals.trackingFall = false;
@@ -1474,6 +1548,163 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     break;
   }
 
+  case PacketType::C2S_InteractMob: {
+    const uint32_t mobId = r.readU32();
+    if (!r.ok() || p.vitals.dead || !(mobId & VillagerSim::ID_FLAG) || !ds.villagers)
+      break;
+    const auto info = ds.villagers->info(mobId);
+    if (!info || !info->atCounter || !info->settlement || info->building < 0)
+      break;
+    if (glm::distance(p.feet, info->feet) > 4.2f)
+      break;
+    const ShopKind sk = effectiveShopKind(info->shop, info->buildingType);
+    if (sk == ShopKind::None)
+      break;
+    returnCraftingGridToPlayer(p);
+    p.openContainer = OpenContainerKind::Trade;
+    p.tradeMobId = mobId;
+    p.tradeShopKind = sk;
+    p.tradeSettlementSeed = info->settlement->seed;
+    p.tradeBuilding = info->building;
+    p.tradeShopKey = shopStorageKey(info->settlement->seed, info->building);
+    sendTradeOffers(p);
+    break;
+  }
+
+  case PacketType::C2S_Trade: {
+    const uint8_t offerIdx = r.readU8();
+    if (!r.ok() || p.vitals.dead || p.openContainer != OpenContainerKind::Trade || !ds.villagers)
+      break;
+    const auto info = ds.villagers->info(p.tradeMobId);
+    if (!info || !info->atCounter || glm::distance(p.feet, info->feet) > 4.8f) {
+      p.openContainer = OpenContainerKind::None;
+      p.tradeMobId = 0;
+      p.tradeShopKind = ShopKind::None;
+      sendContainerState(p);
+      break;
+    }
+    std::vector<TradeOffer> offers = generateShopOffers(p.tradeShopKind, p.tradeSettlementSeed, p.tradeBuilding);
+    auto &stock = shopStock[p.tradeShopKey];
+    applyShopStock(offers, stock, dayCount);
+    if (offerIdx >= offers.size() || offers[offerIdx].remaining == 0)
+      break;
+    if (!executeTrade(p.inventory, offers[offerIdx]))
+      break;
+    stock.used[offerIdx]++;
+    sendSelfState(p);
+    // Sync updated stock to all players viewing this shop.
+    for (const auto &[op, other] : sessions) {
+      if (other.authenticated && other.dimension == p.dimension &&
+          other.openContainer == OpenContainerKind::Trade && other.tradeShopKey == p.tradeShopKey) {
+        sendTradeOffers(other);
+      }
+    }
+    break;
+  }
+
+  case PacketType::C2S_VehicleBoard: {
+    const uint64_t routeKey = r.readU64();
+    const int32_t vehicle = r.readI32();
+    const int32_t car = r.readI32();
+    if (!r.ok() || p.vitals.dead || p.riding.riding || !ds.transit)
+      break;
+    std::vector<const TransitRoute *> tmpRoutes;
+    ds.transit->routesNear({p.feet.x, p.feet.z}, 160.f, tmpRoutes);
+    const TransitRoute *rt = ds.transit->route(routeKey);
+    if (!rt || vehicle < 0 || vehicle >= rt->vehicles || car < 0 || car >= rt->cars)
+      break;
+    const double now = transitClock();
+    const VehiclePose vp = TransitNetwork::pose(*rt, vehicle, now);
+    if (vp.stop < 0)
+      break; // must be stopped at a station / gate
+    const glm::mat4 inv = glm::inverse(TransitNetwork::carTransform(*rt, vp, car));
+    const glm::vec3 localP = glm::vec3(inv * glm::vec4(p.feet, 1.f));
+    const float hw = rt->carWidth * 0.5f;
+    const float ch = TransitNetwork::carHeight(rt->kind);
+    const glm::vec3 clamped{std::clamp(localP.x, -hw, hw), std::clamp(localP.y, -ch, 0.f),
+                            std::clamp(localP.z, -rt->carLength, 0.f)};
+    if (glm::length(localP - clamped) > 6.5f)
+      break;
+    boats.dismount(p.id);
+    if (p.openContainer != OpenContainerKind::None) {
+      returnCraftingGridToPlayer(p);
+      p.openContainer = OpenContainerKind::None;
+      sendContainerState(p);
+    }
+    const float seatY = rt->kind == VehicleKind::Plane ? -0.35f : -0.15f;
+    const float seatX = (p.id & 1u) ? 0.45f : -0.45f;
+    const float seatZ = -std::clamp(2.5f + static_cast<float>((p.id % 3u) * 2u), 1.5f, rt->carLength - 1.5f);
+    p.riding = RiderState{true, routeKey, vehicle, car, {seatX, seatY, seatZ}};
+    p.feet = TransitNetwork::riderWorldFeet(*rt, p.riding, now);
+    p.lastFeet = p.feet;
+    p.vitals.trackingFall = false;
+    sendRiderState(p);
+    break;
+  }
+
+  case PacketType::C2S_VehicleLeave: {
+    if (!p.riding.riding)
+      break;
+    const TransitRoute *rt = ds.transit ? ds.transit->route(p.riding.routeKey) : nullptr;
+    if (!rt) {
+      p.riding = {};
+      sendRiderState(p);
+      break;
+    }
+    const double now = transitClock();
+    const VehiclePose vp = TransitNetwork::pose(*rt, p.riding.vehicle, now);
+    if (vp.stop < 0)
+      break; // cannot leave while moving (planes only at gates, trains/subways only at stops)
+    const glm::mat4 m = TransitNetwork::carTransform(*rt, vp, p.riding.car);
+    const glm::vec3 center = glm::vec3(m * glm::vec4(0.f, 0.f, -rt->carLength * 0.5f, 1.f));
+    glm::vec3 right = glm::vec3(m * glm::vec4(1.f, 0.f, 0.f, 0.f));
+    right.y = 0.f;
+    if (glm::length(right) < 1e-4f)
+      right = {1.f, 0.f, 0.f};
+    else
+      right = glm::normalize(right);
+
+    glm::vec3 exitFeet = center + right * (rt->carWidth * 0.5f + 1.5f);
+    bool foundPlatform = false;
+    const int baseY = static_cast<int>(std::floor(center.y + 0.5f));
+    for (float dist : {rt->carWidth * 0.5f + 1.4f, rt->carWidth * 0.5f + 2.2f, rt->carWidth * 0.5f + 3.0f}) {
+      for (float side : {1.f, -1.f}) {
+        const glm::vec3 cand = center + right * (side * dist);
+        const int bx = static_cast<int>(std::floor(cand.x + 0.5f));
+        const int bz = static_cast<int>(std::floor(cand.z + 0.5f));
+        for (int dy : {0, -1, 1}) {
+          const int by = baseY + dy;
+          if (by < 2 || by >= CHUNK_SIZE_Y - 2)
+            continue;
+          const bool floorSolid = blockProperties(world.getBlock(bx, by + 1, bz)).solid;
+          const bool feetFree = !blockProperties(world.getBlock(bx, by, bz)).solid;
+          const bool headFree = !blockProperties(world.getBlock(bx, by - 1, bz)).solid;
+          if (floorSolid && feetFree && headFree) {
+            exitFeet = {static_cast<float>(bx), static_cast<float>(by + 1) - 0.5f - 0.001f, static_cast<float>(bz)};
+            foundPlatform = true;
+            break;
+          }
+        }
+        if (foundPlatform)
+          break;
+      }
+      if (foundPlatform)
+        break;
+    }
+    if (!foundPlatform) {
+      const int bx = static_cast<int>(std::floor(exitFeet.x + 0.5f));
+      const int bz = static_cast<int>(std::floor(exitFeet.z + 0.5f));
+      exitFeet = spawnFeetFor(world, {bx, bz});
+    }
+    p.riding = {};
+    p.feet = exitFeet;
+    p.lastFeet = exitFeet;
+    p.vitals.trackingFall = false;
+    sendRiderState(p);
+    sendTeleport(p, p.feet, p.rotation);
+    break;
+  }
+
   default:
     break;
   }
@@ -1536,15 +1767,23 @@ void GameServer::broadcastSnapshots() {
       sendToPeer(recipient->peer, recipient->isLocal, Channel::Unreliable, w.buf);
     }
 
-    // 2. Mob snapshots (per dimension).
+    // 2. Mob snapshots (per dimension, including materialised villagers).
     {
-      const auto snaps = ds.mobs.snapshots();
+      auto snaps = ds.mobs.snapshots();
+      if (ds.villagers) {
+        auto vs = ds.villagers->snapshots();
+        snaps.insert(snaps.end(), vs.begin(), vs.end());
+      }
+      constexpr size_t MAX_MOB_SNAPS = 560;
+      const size_t count = std::min<size_t>(snaps.size(), MAX_MOB_SNAPS);
       ByteWriter w;
       w.writeU8(static_cast<uint8_t>(PacketType::S2C_MobSnapshots));
-      w.writeU16(static_cast<uint16_t>(std::min<size_t>(snaps.size(), 64)));
-      for (size_t i = 0; i < std::min<size_t>(snaps.size(), 64); i++)
+      w.writeU16(static_cast<uint16_t>(count));
+      for (size_t i = 0; i < count; i++)
         w.writeMob(snaps[i]);
-      broadcastToDimension(d, Channel::Unreliable, w.buf);
+      const Channel ch =
+          w.buf.size() <= UdpTransport::MAX_FRAGMENT_PAYLOAD ? Channel::Unreliable : Channel::Reliable;
+      broadcastToDimension(d, ch, w.buf);
     }
 
     // 3. Dropped item snapshots (per dimension).
@@ -1576,11 +1815,18 @@ void GameServer::tickOnce(float dt) {
   processEvents();
 
   tickCount++;
-  if (!cfg.timePaused && cfg.dayLengthMinutes > 0.f)
-    timeOfDay = std::fmod(timeOfDay + dt * 24.f / (cfg.dayLengthMinutes * 60.f), 24.f);
+  if (!cfg.timePaused && cfg.dayLengthMinutes > 0.f) {
+    const float nextTod = timeOfDay + dt * 24.f / (cfg.dayLengthMinutes * 60.f);
+    if (nextTod >= 24.f)
+      dayCount += static_cast<int64_t>(std::floor(nextTod / 24.f));
+    timeOfDay = std::fmod(nextTod, 24.f);
+  }
 
   const float daylight = skyAt(timeOfDay).daylight;
   updateWeather(dt);
+  const double now = transitClock();
+  const double dayLength = std::max(1.0, static_cast<double>(cfg.dayLengthMinutes) * 60.0);
+  const double dayStart = now - (static_cast<double>(timeOfDay) / 24.0) * dayLength;
 
   // Tick boats in each dimension first so seated players inherit updated boat seat position.
   for (size_t di = 0; di < static_cast<size_t>(Dimension::Count); di++) {
@@ -1604,6 +1850,19 @@ void GameServer::tickOnce(float dt) {
       p.eyesUnderwater = false;
       p.sprinting = false;
       p.vitals.trackingFall = false;
+    } else if (p.riding.riding && ds.transit) {
+      if (const TransitRoute *rt = ds.transit->route(p.riding.routeKey)) {
+        p.feet = TransitNetwork::riderWorldFeet(*rt, p.riding, now);
+        p.lastFeet = p.feet;
+        p.onGround = true;
+        p.inWater = false;
+        p.eyesUnderwater = false;
+        p.sprinting = false;
+        p.vitals.trackingFall = false;
+      } else {
+        p.riding = {};
+        sendRiderState(p);
+      }
     }
 
     p.portalCooldown = std::max(0.f, p.portalCooldown - dt);
@@ -1640,6 +1899,10 @@ void GameServer::tickOnce(float dt) {
       p.inventory.damageArmor(1);
     if (res.diedThisTick) {
       ds.boats.dismount(p.id);
+      if (p.riding.riding) {
+        p.riding = {};
+        sendRiderState(p);
+      }
       returnCraftingGridToPlayer(p);
       p.openContainer = OpenContainerKind::None;
       for (const auto &item : p.inventory.takeAllItems()) {
@@ -1729,6 +1992,17 @@ void GameServer::tickOnce(float dt) {
         }
         break;
       }
+    }
+
+    if (ds.villagers) {
+      std::vector<glm::vec3> pFeet;
+      pFeet.reserve(dimPlayers[di].size());
+      for (const auto &pt : dimPlayers[di])
+        pFeet.push_back(pt.feet);
+      std::vector<std::pair<glm::ivec3, BlockState>> vEdits;
+      ds.villagers->update(dt, pFeet, now, dayStart, dayLength, dayCount, vEdits);
+      for (const auto &[epos, estate] : vEdits)
+        broadcastBlockUpdate(d, epos, estate);
     }
   }
 

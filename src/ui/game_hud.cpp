@@ -458,13 +458,19 @@ void GameHud::drawVitalsAndHotbar(const GameClient &client, float mineProgress) 
                   linCol(255, 255, 255, static_cast<int>(alpha * 255.f)), name);
   }
 
-  // Boat riding prompt above HUD when seated.
+  // Boat or transit riding prompt above HUD when seated.
   if (client.mountedBoat() != nullptr) {
     const char *hint = "W/S: Row   A/D: Steer   Shift: Exit Boat";
     const ImVec2 ts = ImGui::CalcTextSize(hint);
     draw->AddRectFilled({(display.x - ts.x) * 0.5f - 8.f, topOfHudY - ts.y - 34.f},
                         {(display.x + ts.x) * 0.5f + 8.f, topOfHudY - 26.f}, linCol(12, 14, 18, 170), 4.f);
     draw->AddText({(display.x - ts.x) * 0.5f, topOfHudY - ts.y - 30.f}, linCol(245, 240, 215, 245), hint);
+  } else if (client.ridingVehicle().riding) {
+    const char *hint = "Riding Transit   Shift: Exit at stop / gate";
+    const ImVec2 ts = ImGui::CalcTextSize(hint);
+    draw->AddRectFilled({(display.x - ts.x) * 0.5f - 8.f, topOfHudY - ts.y - 34.f},
+                        {(display.x + ts.x) * 0.5f + 8.f, topOfHudY - 26.f}, linCol(12, 14, 18, 170), 4.f);
+    draw->AddText({(display.x - ts.x) * 0.5f, topOfHudY - ts.y - 30.f}, linCol(220, 240, 255, 245), hint);
   }
 
   // Compact keybind reminder bottom-left.
@@ -659,6 +665,8 @@ void GameHud::drawContainerModal(GameClient &client) {
     title = "Furnace";
   else if (kind == OpenContainerKind::Chest)
     title = "Chest";
+  else if (kind == OpenContainerKind::Trade)
+    title = client.tradeTitle().empty() ? "Shop" : client.tradeTitle().c_str();
 
   bool open = true;
   const ImGuiWindowFlags flags =
@@ -815,6 +823,76 @@ void GameHud::drawContainerModal(GameClient &client) {
           drawSlotWidget(id, client.chestState().slots[idx], SLOT, client, SlotRegion::Chest, idx);
         }
       }
+    } else if (kind == OpenContainerKind::Trade) {
+      ImGui::TextDisabled("Barter Offers (item for item, restocks every morning)");
+      const auto &offers = client.tradeOffers();
+      const float listW = 9.f * SLOT + 8.f * ImGui::GetStyle().ItemSpacing.x;
+      ImGui::BeginChild("TradeOfferList", {listW, 250.f}, true);
+      constexpr float ICON = 38.f;
+      ImDrawList *dl = ImGui::GetWindowDrawList();
+      auto drawTradeSlot = [&](const char *btnId, const ItemStack &st, bool dimmed) {
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton(btnId, {ICON, ICON});
+        dl->AddRectFilled(p0, {p0.x + ICON, p0.y + ICON},
+                          dimmed ? linCol(36, 38, 44, 180) : linCol(52, 54, 62, 220), 4.f);
+        dl->AddRect(p0, {p0.x + ICON, p0.y + ICON},
+                    dimmed ? linCol(75, 78, 86, 150) : linCol(125, 130, 145, 200), 4.f);
+        if (!st.empty()) {
+          drawItemIcon(st, p0.x + 4.f, p0.y + 4.f, p0.x + ICON - 4.f, p0.y + ICON - 4.f, false);
+          if (ImGui::IsItemHovered())
+            drawItemTooltip(st);
+        }
+      };
+
+      for (size_t i = 0; i < offers.size(); i++) {
+        const TradeOffer &o = offers[i];
+        const bool outOfStock = o.remaining == 0;
+        const bool affordable = !outOfStock && canAffordTrade(client.inventory(), o);
+
+        ImGui::PushID(static_cast<int>(i));
+        if (outOfStock)
+          ImGui::BeginDisabled();
+
+        drawTradeSlot("##ca", o.costA, outOfStock);
+        ImGui::SameLine(0.f, 6.f);
+        if (!o.costB.empty()) {
+          ImGui::AlignTextToFramePadding();
+          ImGui::TextUnformatted("+");
+          ImGui::SameLine(0.f, 6.f);
+          drawTradeSlot("##cb", o.costB, outOfStock);
+        } else {
+          ImGui::Dummy({ICON + 18.f, ICON});
+        }
+        ImGui::SameLine(0.f, 10.f);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("->");
+        ImGui::SameLine(0.f, 10.f);
+        drawTradeSlot("##res", o.result, outOfStock);
+
+        ImGui::SameLine(0.f, 14.f);
+        ImGui::BeginGroup();
+        ImGui::Text("%s x%u", itemDef(o.result.id).name, static_cast<unsigned>(o.result.count));
+        if (outOfStock)
+          ImGui::TextDisabled("Out of stock");
+        else
+          ImGui::TextDisabled("Stock: %u / %u", static_cast<unsigned>(o.remaining), static_cast<unsigned>(o.maxStock));
+        ImGui::EndGroup();
+
+        ImGui::SameLine(listW - 110.f);
+        if (!outOfStock && !affordable)
+          ImGui::BeginDisabled();
+        if (ImGui::Button("Trade", {84.f, ICON}))
+          client.sendTrade(static_cast<uint8_t>(i));
+        if (!outOfStock && !affordable)
+          ImGui::EndDisabled();
+
+        if (outOfStock)
+          ImGui::EndDisabled();
+        ImGui::PopID();
+        if (i + 1 < offers.size())
+          ImGui::Separator();
+      }
+      ImGui::EndChild();
     }
 
     ImGui::Spacing();

@@ -52,103 +52,39 @@ then `AGENTS.md` (the "World generation → Settlements" section documents what'
 Verified with `./build/VoxelTests` (all pass) and `./build/WorldGenTest`: 0 chunk-border
 mismatches, including across a village and a city.
 
-### In progress (committed as WIP; compiles, all tests pass, but nothing calls VillagerSim yet)
+### Completed (all phases implemented and verified)
 
-Phase 4, server and client integration. See "Next steps" for the remaining items.
-
-- `src/game/villager_sim.hpp/.cpp` (new; compiles, not wired into the server yet). It materialises residents within 64
-  blocks of players, follows their plans each tick, opens and closes doors, handles hits and
-  death (dead for 3 days), and provides snapshots, raycast and `info()` (for trading).
-  - Villager mob ids have the top bit set (`VillagerSim::ID_FLAG`).
-  - Position conversion: population heights are upward feet heights, so chunk-local
-    `feet.y = 256 - h + 0.5`. Ground points (negative height) use `ServerWorld::surfaceY - 0.5`.
-- `MobKind::Villager = 4`. `MobSnapshot` gains `variant` (look + role, `villager_look.hpp`) and
-  `pose` (`VillagerPose`). The codec writes both. `PROTOCOL_VERSION` is now 3.
-
-### Next steps (in order)
-
-1. **Make Phase 4 compile and work end to end.**
-   - **Build.** `villager_sim.cpp` already compiles into `voxel_core` (`src/game/*.cpp` is
-     globbed; re-run `cmake` after adding files).
-   - **Server (`src/net/game_server.*`).**
-     - `DimensionState` gets `std::unique_ptr<TransitNetwork> transit` and
-       `std::unique_ptr<VillagerSim> villagers` (overworld only). Build them from
-       `ds.world.getGenerator()` and recreate them on world reset or seed change.
-     - Add a day counter `dayCount`: increment it when `timeOfDay` wraps, near
-       `timeOfDay = std::fmod(...)` around line 1422. Persist it in the save (format v5:
-       `WorldSaveData::dayCount`; v4 saves load with 0). Persist dead residents from
-       `VillagerSim::deadResidents()` too.
-     - Transit clock: `now = tickCount / 20.0`. Day start:
-       `dayStart = now - timeOfDay / 24 * dayLengthMinutes * 60`.
-     - In the per-dimension update after `ds.mobs.update`, call `villagers->update(...)` with the
-       dimension's player feet, then send each edit through `broadcastBlockUpdate`.
-     - `broadcastSnapshots`: append `villagers->snapshots()` to the mob snapshots and raise the cap
-       from 64 to about 160.
-     - `C2S_AttackMob`: if `id & VillagerSim::ID_FLAG`, call
-       `villagers->hit(id, p.feet, dmg, dayCount)`.
-     - `worldTimePacket`: also send `tickCount` as `writeU64`, plus `dayCount`.
-   - **Client (`src/net/game_client.*`).** Read `tickCount` from `S2C_WorldTime` and extrapolate
-     `transitSeconds` in `poll(dt)`; expose `transitSeconds()` and `dayCount()`. Mob interpolation
-     must carry `variant` and `pose`. It copies `target` first, so it already does.
-   - **Rendering (`src/gameplay/entity_renderer.*`).** Add a villager model: white meshes tinted
-     per part with `villagerColours(variant)`. Parts: body (shirt), legs (trousers), arms (shirt),
-     head (skin; dark eyes survive the tint), hair, and an optional hat.
-     - **Poses.** Sit: legs rotated forward about 1.45 rad, root lowered about 0.13. Lie: root
-       rotated +90° about X (face up, head towards −forward), lifted 0.56, feet moved 0.4 forward.
-     - **Ray tracing.** Use an `EntityInstance` with the player rest pose (`plRestPose`).
-   - **Test.** A `tests/` case: a `GameServer` with a player standing in a village at 11:00 gets
-     villager snapshots. Then run the game at a village (`WorldPreview` prints poses) and in the
-     city near (27663, 3378) for seed 1337.
-
-2. **Phase 5: barter trading.**
-   - **Trade tables.** New `src/game/trade_registry.*`: offers per `ShopKind`
-     (`settlement.hpp`; villages: bakery, general store and smithy map onto
-     Bakery / GeneralStore / Toolsmith). Each offer is "give A (+B) → get C" over existing
-     `ItemId`s. Each shop gets a deterministic 4–8 offers from (settlement seed, building), with a
-     daily stock that restocks each morning.
-   - **Protocol.** `C2S_InteractMob(id)`, `S2C_TradeOffers`, `C2S_Trade(offer)`, and
-     `OpenContainerKind::Trade`.
-   - **Server.** Use `VillagerSim::info(id)`: require `atCounter`, the shop kind, and the player
-     within 4 blocks. Apply the trade atomically to the `Inventory`. Keep stock per (settlement
-     seed, building) and persist it in the save.
-   - **UI.** A trade window in `src/ui/game_hud.cpp` like the furnace/chest windows: offer list,
-     cost → result, out of stock greyed out.
-   - **Client.** Right-clicking a villager under the crosshair (`EntityRenderer::raycastMobs`)
-     sends `C2S_InteractMob`. Hook it next to `PlayerController::takeAttack` /
-     `rightClickRequest`.
-   - **Tests.** Trade success and failure, restock, and the multiplayer test pattern in
-     `tests/test_networking.cpp`.
-
-3. **Phase 6: rideable vehicles.**
-   - **Rendering.** The client owns a `TransitNetwork` built from `LveWorld::getGenerator()`. Each
-     frame, take `vehiclesNear(player, 400, client.transitSeconds())` and render box models with
-     interiors:
-     - subway cars: 3 × 9 long, 3 wide
-     - trains: 4 × 12
-     - planes: about 22 long with wings
-     Use `VehiclePose::carPosition`. Positions are upward heights, so convert to chunk-local y.
-     Add RT instances and motion vectors.
-   - **Riding.**
-     - **Board.** `C2S_VehicleBoard(routeKey, vehicle, car)` when the player right-clicks a
-       stopped vehicle (`pose.stop >= 0`) within reach. The server keeps
-       `PlayerSession::riding {routeKey, vehicle, car, seatOffset}`.
-     - **Ride.** Each tick the server sets `p.feet` from the timetable and the client places the
-       camera locally (`PlayerController` gets a riding mode that ignores movement input).
-     - **Leave.** Sneak (Left Shift) sends `C2S_VehicleLeave`. It's only allowed while the vehicle
-       dwells at a stop; the server teleports the player onto the platform beside the car.
-     - **Planes.** Leaving is only possible at gates.
-     - **State.** Sent with `S2C_RiderState`. Follow the boat pattern (`BoatSim`,
-       `C2S_BoatInteract`).
-   - **Villagers.** Riders already sit inside trains (population ride segments). VillagerSim
-     materialises them when the train is near a player.
-   - **Tests.** Board → ride → leave in a headless `GameServer` test; client and server poses
-     agree.
-
-4. **Polish and docs.**
-   - Update `AGENTS.md`: Mobs → Villagers, transit, trading, riding.
-   - Add an F1 debug button "Find nearest village / city" (spiral over
-     `settlements().citySite` / `villageInRegion`) next to "Find biome" in `src/ui/lve_debug_ui.cpp`.
-   - Possibly: stop Ballefars spawning in subway tunnels (they count as underground).
+- **Phase 4 (Server/Client/Rendering integration)**:
+  - `GameServer` owns `TransitNetwork` and `VillagerSim` in the Overworld `DimensionState`
+    (rebuilt on load/reset), tracks `dayCount`, persists `dayCount`, dead residents, and shop stock
+    in save format v5 (v1–v4 still load), sends `tickCount` + `dayCount` in `S2C_WorldTime`,
+    broadcasts up to 160 mob + villager snapshots (auto-switching to Reliable fragmentation over
+    UDP when exceeding `MAX_FRAGMENT_PAYLOAD`), handles villager door edits and `C2S_AttackMob`.
+  - `GameClient` extrapolates `transitSeconds()` and `dayCount()`, and carries `variant`/`pose`
+    through mob interpolation.
+  - `EntityRenderer` builds white villager part meshes tinted with `villagerColours(variant)`,
+    renders `Stand`/`Sit`/`Lie` poses, pose-aware raycasting, and RT instances (`plRestPose`).
+- **Phase 5 (Barter trading)**:
+  - `src/game/trade_registry.*`: item-for-item barter pools for all 12 `ShopKind`s (with village
+    `Bakery`/`GeneralStore`/`Smithy` mapping), deterministic 4–8 offers per shop, atomic inventory
+    swaps, and daily morning restocking persisted in v5 saves.
+  - Protocol: `C2S_InteractMob`, `C2S_Trade`, `S2C_TradeOffers`, `OpenContainerKind::Trade`.
+  - Right-click shopkeeper at counter (`first_app.cpp`) opens the barter trade window in `GameHud`
+    (`src/ui/game_hud.cpp`) with live multiplayer stock sync.
+- **Phase 6 (Rideable vehicles)**:
+  - `TransitNetwork` shared pose/transform/raycast helpers (`toChunkLocalFeet`, `carTransform`,
+    `riderWorldFeet`, `raycastVehicles`).
+  - `EntityRenderer` renders hollow subway cars (3×9×3), intercity trains (4×12 lead+coaches), and
+    planes (22-long fuselage + swept wings/engines/tail) with interiors, RT instances, and motion
+    vectors.
+  - Protocol: `C2S_VehicleBoard`, `C2S_VehicleLeave`, `S2C_RiderState`. Right-clicking a stopped
+    vehicle boards; Shift exits onto the platform when dwelling at a stop/gate (mid-transit/mid-air
+    exits are rejected).
+- **Polish & tests**:
+  - F1 debug buttons "Find nearest village" and "Find nearest city" in `src/ui/lve_debug_ui.cpp`.
+  - Ballefars no longer spawn inside city underground zones (subway tunnels/stations).
+  - End-to-end Catch2 tests in `tests/test_settlements_e2e.cpp` covering villagers, barter trading,
+    v5 persistence, daily restock, and subway boarding/riding/leaving sync.
 
 ## Notes and gotchas found along the way
 

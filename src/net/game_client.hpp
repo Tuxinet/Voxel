@@ -7,6 +7,8 @@
 #include "game/mob_sim.hpp"
 #include "game/player_vitals.hpp"
 #include "game/weather.hpp"
+#include "game/trade_registry.hpp"
+#include "game/transit.hpp"
 #include "local_transport.hpp"
 #include "protocol.hpp"
 #include "udp_transport.hpp"
@@ -51,6 +53,8 @@ public:
   bool hasWeather() const { return receivedWeather; }
   WeatherKind weatherKind() const { return weather; }
   WeatherMode weatherMode() const { return weatherOverride; }
+  double transitSeconds() const { return transitClock; }
+  int64_t dayCount() const { return currentDayCount; }
 
   // Authoritative local player replica.
   const Inventory &inventory() const { return inv; }
@@ -64,6 +68,10 @@ public:
   const std::array<ItemStack, 9> &craftGrid() const { return craft; }
   const FurnaceState &furnaceState() const { return furnace; }
   const ChestState &chestState() const { return chest; }
+  const std::vector<TradeOffer> &tradeOffers() const { return currentTradeOffers; }
+  const std::string &tradeTitle() const { return currentTradeTitle; }
+  ShopKind tradeShopKind() const { return currentTradeShopKind; }
+  uint32_t tradeMerchantId() const { return currentTradeMobId; }
 
   // Open local player 2x2 inventory screen immediately (does not need server block).
   void openPlayerInventoryLocally() {
@@ -77,6 +85,7 @@ public:
   const std::vector<DroppedItem> &droppedItems() const { return drops; }
   const std::vector<BoatSnapshot> &boats() const { return boatSnaps; }
   const BoatSnapshot *mountedBoat() const;
+  const RiderState &ridingVehicle() const { return riderState; }
   const std::vector<ChatLine> &chatLog() const { return chat; }
 
   // One-shot world events drained by FirstApp each frame.
@@ -128,6 +137,10 @@ public:
   void sendUseBucket(glm::ivec3 pos);
   void sendUseLighter(glm::ivec3 insidePos);
   void sendAdminSwitchDimension(Dimension targetDim);
+  void sendInteractMob(uint32_t mobId);
+  void sendTrade(uint8_t offerIndex);
+  void sendVehicleBoard(uint64_t routeKey, int32_t vehicle, int32_t car);
+  void sendVehicleLeave();
 
 private:
   void send(Channel channel, const std::vector<uint8_t> &payload);
@@ -167,6 +180,8 @@ private:
   WeatherKind weather = WeatherKind::Clear;
   WeatherMode weatherOverride = WeatherMode::Auto;
   std::vector<LightningEvent> pendingLightning;
+  double transitClock = 0.0;
+  int64_t currentDayCount = 0;
   bool creative = false;
   Inventory inv{};
   PlayerVitals vit{};
@@ -176,6 +191,11 @@ private:
   std::array<ItemStack, 9> craft{};
   FurnaceState furnace{};
   ChestState chest{};
+  uint32_t currentTradeMobId = 0;
+  ShopKind currentTradeShopKind = ShopKind::None;
+  std::string currentTradeTitle;
+  std::vector<TradeOffer> currentTradeOffers;
+  RiderState riderState{};
 
   std::vector<RemotePlayerSnapshot> remotes;
   std::vector<MobSnapshot> mobSnaps;

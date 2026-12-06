@@ -8,6 +8,9 @@
 #include "game/mob_sim.hpp"
 #include "game/player_vitals.hpp"
 #include "game/weather.hpp"
+#include "game/trade_registry.hpp"
+#include "game/transit.hpp"
+#include "game/villager_sim.hpp"
 #include "game/world_persistence.hpp"
 #include "local_transport.hpp"
 #include "nat_mapper.hpp"
@@ -93,8 +96,19 @@ private:
     DroppedItemSim droppedItems;
     MobSim mobs;
     BoatSim boats;
+    std::unique_ptr<TransitNetwork> transit;
+    std::unique_ptr<VillagerSim> villagers;
 
-    DimensionState(int seed, Dimension dim) : world{seed, 512, dim} {}
+    DimensionState(int seed, Dimension dim) : world{seed, 512, dim} { rebuildSettlementSim(dim); }
+
+    void rebuildSettlementSim(Dimension dim) {
+      villagers.reset();
+      transit.reset();
+      if (dim == Dimension::Overworld) {
+        transit = std::make_unique<TransitNetwork>(world.getGenerator());
+        villagers = std::make_unique<VillagerSim>(world, *transit);
+      }
+    }
   };
 
   struct PlayerSession {
@@ -122,6 +136,12 @@ private:
     OpenContainerKind openContainer = OpenContainerKind::None;
     glm::ivec3 containerPos{0};
     std::array<ItemStack, 9> craftGrid{};
+    uint32_t tradeMobId = 0;
+    uint64_t tradeShopKey = 0;
+    ShopKind tradeShopKind = ShopKind::None;
+    uint32_t tradeSettlementSeed = 0;
+    int tradeBuilding = -1;
+    RiderState riding{};
   };
 
   DimensionState &dim(Dimension d) { return *dimensions[static_cast<size_t>(d)]; }
@@ -150,6 +170,8 @@ private:
   void sendKnockback(const PlayerSession &p, glm::vec3 velocityDelta);
   void sendContainerState(const PlayerSession &p);
   void syncContainerViewers(Dimension d, glm::ivec3 pos);
+  void sendTradeOffers(const PlayerSession &p);
+  void sendRiderState(const PlayerSession &p);
   void broadcastSnapshots();
   std::vector<uint8_t> worldTimePacket() const;
   std::vector<uint8_t> weatherPacket() const;
@@ -173,11 +195,13 @@ private:
   mutable std::mutex stateMutex;
   std::unordered_map<PeerId, PlayerSession> sessions;
   std::unordered_map<std::string, SavedPlayerRecord> savedPlayers;
+  std::unordered_map<uint64_t, ShopStockRecord> shopStock;
   uint32_t nextPlayerId = 1;
   uint32_t rngState = 0xC0FFEEu;
 
   float timeOfDay = 10.f;
   uint64_t tickCount = 0;
+  int64_t dayCount = 0;
   float autosaveTimer = 0.f;
   float timeSyncTimer = 0.f;
 
@@ -190,6 +214,7 @@ private:
   WeatherCycle weather;
   float lightningTimer = 4.f;
   std::vector<ActiveFire> fires;
+  double transitClock() const { return static_cast<double>(tickCount) / static_cast<double>(TICK_RATE); }
 
   std::atomic<bool> running{false};
   std::atomic<bool> networkOpen{false};

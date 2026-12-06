@@ -6,6 +6,7 @@
 #include "game/inventory.hpp"
 #include "game/mob_sim.hpp"
 #include "game/player_vitals.hpp"
+#include "game/trade_registry.hpp"
 
 // libs
 #include <glm/glm.hpp>
@@ -122,6 +123,13 @@ public:
     writeF32(b.paddlePhase);
     writeF32(b.hurtTimer);
     writeU32(b.riderPlayerId);
+  }
+  void writeTradeOffer(const TradeOffer &o) {
+    writeStack(o.costA);
+    writeStack(o.costB);
+    writeStack(o.result);
+    writeU16(o.maxStock);
+    writeU16(o.remaining);
   }
 };
 
@@ -279,6 +287,15 @@ public:
     b.hurtTimer = readF32();
     b.riderPlayerId = readU32();
     return b;
+  }
+  TradeOffer readTradeOffer() {
+    TradeOffer o{};
+    o.costA = readStack();
+    o.costB = readStack();
+    o.result = readStack();
+    o.maxStock = readU16();
+    o.remaining = readU16();
+    return o;
   }
 
 private:

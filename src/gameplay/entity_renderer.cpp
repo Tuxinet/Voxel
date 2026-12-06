@@ -1,6 +1,7 @@
 #include "entity_renderer.hpp"
 
 #include "game/item_types.hpp"
+#include "game/villager_look.hpp"
 #include "world/block_textures.hpp"
 #include "world/lve_block.hpp"
 
@@ -374,6 +375,44 @@ EntityRenderer::EntityRenderer(LveDevice &device, LveUploadQueue &uploadQueue)
     plRestPose = uploadPart(v);
   }
 
+  // --- Villager (white parts tinted per resident with villagerColours(variant)) ---
+  {
+    constexpr glm::vec3 WHITE{1.f, 1.f, 1.f};
+    std::vector<ChunkVertex> v;
+    appendBox(v, {-0.24f, -0.68f, -0.12f}, {0.24f, 0.f, 0.12f}, WHITE);
+    vilBody = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.22f, -0.44f, -0.22f}, {0.22f, 0.f, 0.22f}, WHITE);
+    appendBox(v, {-0.04f, -0.22f, 0.22f}, {0.04f, -0.12f, 0.26f}, {0.92f, 0.92f, 0.92f}); // nose
+    appendBox(v, {-0.14f, -0.28f, 0.22f}, {-0.06f, -0.22f, 0.23f}, EYES);                 // dark eyes survive tint
+    appendBox(v, {0.06f, -0.28f, 0.22f}, {0.14f, -0.22f, 0.23f}, EYES);
+    vilHead = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.232f, -0.465f, -0.232f}, {0.232f, -0.34f, 0.232f}, WHITE);
+    appendBox(v, {-0.232f, -0.34f, -0.232f}, {0.232f, -0.16f, -0.14f}, WHITE);
+    vilHair = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.25f, -0.54f, -0.25f}, {0.25f, -0.42f, 0.25f}, WHITE);
+    appendBox(v, {-0.30f, -0.43f, -0.30f}, {0.30f, -0.39f, 0.30f}, WHITE);
+    vilHat = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.11f, 0.f, -0.11f}, {0.11f, 0.56f, 0.11f}, WHITE);
+    appendBox(v, {-0.115f, 0.56f, -0.115f}, {0.115f, 0.68f, 0.145f}, {0.18f, 0.15f, 0.12f}); // shoes
+    vilLeg = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.095f, -0.04f, -0.095f}, {0.095f, 0.42f, 0.095f}, WHITE);
+    vilArm = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.09f, 0.42f, -0.09f}, {0.09f, 0.62f, 0.09f}, WHITE);
+    vilHand = uploadPart(v);
+  }
+
   // --- Oak Boat (hull + bench + gunwales + oars) ---
   {
     auto appendBoatHull = [](std::vector<ChunkVertex> &v) {
@@ -400,6 +439,197 @@ EntityRenderer::EntityRenderer(LveDevice &device, LveUploadQueue &uploadQueue)
     appendBox(v, {-0.26f, -0.04f, -0.04f}, {0.72f, 0.04f, 0.04f}, {0.9f, 0.9f, 0.9f}, BlockState::ENTITY, tex::BIRCH_PLANKS);
     appendBox(v, {0.66f, -0.08f, -0.03f}, {1.06f, 0.08f, 0.03f}, {0.78f, 0.78f, 0.78f}, BlockState::ENTITY, tex::PLANKS);
     boatOar = uploadPart(v);
+  }
+
+  // --- Transit Vehicles (origin = car floor front, -Y up, +Z forward, car spans z in [-carLength, 0]) ---
+  {
+    // 1. Subway Car (3 wide x 9 long x 3 tall, hollow interior with doors, windows & benches)
+    std::vector<ChunkVertex> v;
+    const glm::vec3 silver{0.68f, 0.71f, 0.75f};
+    const glm::vec3 metroBlue{0.06f, 0.24f, 0.58f};
+    const glm::vec3 darkSteel{0.14f, 0.15f, 0.18f};
+    const glm::vec3 seatBlue{0.08f, 0.28f, 0.62f};
+    const glm::vec3 floorGrey{0.22f, 0.23f, 0.26f};
+    const glm::vec3 warmLight{1.0f, 0.92f, 0.75f};
+    const glm::vec3 redLight{0.95f, 0.10f, 0.08f};
+
+    appendBox(v, {-1.46f, -0.14f, -8.96f}, {1.46f, 0.0f, -0.04f}, floorGrey);          // floor
+    appendBox(v, {-1.48f, -2.98f, -8.98f}, {1.48f, -2.84f, -0.02f}, silver);           // roof
+    appendBox(v, {-0.85f, -3.10f, -6.2f}, {0.85f, -2.98f, -2.8f}, darkSteel);          // HVAC box
+    appendBox(v, {-0.20f, -2.84f, -7.8f}, {0.20f, -2.76f, -1.2f}, warmLight, BlockState::LAMP_GLOW, tex::SNOW);
+
+    // Side walls (doorways open at z in [-3.0,-1.7] and [-7.3,-6.0])
+    for (float sx : {-1.f, 1.f}) {
+      const float x0 = sx < 0.f ? -1.50f : 1.36f;
+      const float x1 = sx < 0.f ? -1.36f : 1.50f;
+      // Upper header above windows & doors
+      appendBox(v, {x0, -2.84f, -8.96f}, {x1, -2.30f, -0.04f}, silver);
+      // Lower body panels between doors
+      for (auto [z0, z1] : {std::pair{-8.96f, -7.30f}, {-6.00f, -3.00f}, {-1.70f, -0.04f}}) {
+        appendBox(v, {x0, -0.92f, z0}, {x1, -0.14f, z1}, silver);
+        appendBox(v, {x0, -1.14f, z0}, {x1, -0.92f, z1}, metroBlue); // accent stripe
+      }
+      // Window pillars
+      for (float zp : {-8.96f, -7.55f, -6.00f, -4.65f, -3.25f, -1.70f, -0.29f})
+        appendBox(v, {x0, -2.30f, zp}, {x1, -1.14f, zp + 0.25f}, silver);
+      // Interior longitudinal bench between doors
+      const float bx0 = sx < 0.f ? -1.34f : 0.86f;
+      const float bx1 = sx < 0.f ? -0.86f : 1.34f;
+      appendBox(v, {bx0, -0.52f, -5.85f}, {bx1, -0.14f, -3.15f}, seatBlue);
+    }
+    // Front & rear bulkheads with cab windshields
+    for (float z0 : {-0.18f, -9.00f}) {
+      const float z1 = z0 + 0.18f;
+      appendBox(v, {-1.50f, -1.15f, z0}, {1.50f, -0.06f, z1}, darkSteel);
+      appendBox(v, {-1.50f, -2.84f, z0}, {1.50f, -2.30f, z1}, metroBlue);
+      appendBox(v, {-1.50f, -2.30f, z0}, {-1.12f, -1.15f, z1}, silver);
+      appendBox(v, {1.12f, -2.30f, z0}, {1.50f, -1.15f, z1}, silver);
+    }
+    // Headlights (front) & taillights (rear)
+    appendBox(v, {-1.25f, -0.82f, -0.02f}, {-0.88f, -0.58f, 0.05f}, warmLight, BlockState::LAMP_GLOW, tex::SNOW);
+    appendBox(v, {0.88f, -0.82f, -0.02f}, {1.25f, -0.58f, 0.05f}, warmLight, BlockState::LAMP_GLOW, tex::SNOW);
+    appendBox(v, {-1.25f, -0.82f, -9.05f}, {-0.88f, -0.60f, -8.98f}, redLight, BlockState::LAMP_GLOW, tex::SNOW);
+    appendBox(v, {0.88f, -0.82f, -9.05f}, {1.25f, -0.60f, -8.98f}, redLight, BlockState::LAMP_GLOW, tex::SNOW);
+    subwayCar = uploadPart(v);
+
+    // 2. Intercity Express Train (3 wide x 12 long x 3.4 tall; lead car + passenger coach)
+    auto buildTrainCar = [&](bool isLead) {
+      std::vector<ChunkVertex> tv;
+      const glm::vec3 bodyWhite{0.86f, 0.87f, 0.89f};
+      const glm::vec3 expressRed{0.68f, 0.06f, 0.07f};
+      const glm::vec3 seatBurgundy{0.42f, 0.08f, 0.12f};
+
+      appendBox(tv, {-1.46f, -0.18f, -11.95f}, {1.46f, 0.0f, -0.05f}, floorGrey); // floor
+      appendBox(tv, {-1.48f, -3.40f, -11.98f}, {1.48f, -3.22f, -0.02f}, bodyWhite);
+      appendBox(tv, {-0.22f, -3.22f, -10.8f}, {0.22f, -3.14f, -1.2f}, warmLight, BlockState::LAMP_GLOW, tex::SNOW);
+
+      for (float sx : {-1.f, 1.f}) {
+        const float x0 = sx < 0.f ? -1.50f : 1.36f;
+        const float x1 = sx < 0.f ? -1.36f : 1.50f;
+        appendBox(tv, {x0, -3.22f, -11.96f}, {x1, -2.55f, -0.04f}, bodyWhite);
+        // Side lower body (door openings at [-1.7,-0.5] and [-11.5,-10.3])
+        for (auto [z0, z1] : {std::pair{-11.96f, -11.50f}, {-10.30f, -1.70f}, {-0.50f, -0.04f}}) {
+          appendBox(tv, {x0, -0.96f, z0}, {x1, -0.18f, z1}, bodyWhite);
+          appendBox(tv, {x0, -1.22f, z0}, {x1, -0.96f, z1}, expressRed);
+        }
+        // Window pillars
+        for (float zp : {-11.96f, -10.30f, -8.30f, -6.15f, -4.00f, -1.95f, -0.29f})
+          appendBox(tv, {x0, -2.55f, zp}, {x1, -1.22f, zp + 0.25f}, bodyWhite);
+        // Interior transverse seats (leaving central aisle)
+        const float bx0 = sx < 0.f ? -1.34f : 0.62f;
+        const float bx1 = sx < 0.f ? -0.62f : 1.34f;
+        for (float sz = -9.6f; sz <= -2.4f; sz += 2.2f) {
+          appendBox(tv, {bx0, -0.58f, sz - 0.35f}, {bx1, -0.18f, sz + 0.35f}, seatBurgundy);
+          appendBox(tv, {bx0, -1.18f, sz - 0.35f}, {bx1, -0.58f, sz - 0.18f}, seatBurgundy);
+        }
+      }
+      // Rear bulkhead
+      appendBox(tv, {-1.50f, -1.22f, -12.00f}, {1.50f, -0.06f, -11.82f}, darkSteel);
+      appendBox(tv, {-1.50f, -3.22f, -12.00f}, {1.50f, -2.55f, -11.82f}, expressRed);
+      appendBox(tv, {-1.50f, -2.55f, -12.00f}, {-0.65f, -1.22f, -11.82f}, bodyWhite);
+      appendBox(tv, {0.65f, -2.55f, -12.00f}, {1.50f, -1.22f, -11.82f}, bodyWhite);
+      // Front end
+      if (isLead) {
+        appendBox(tv, {-1.48f, -1.32f, -0.18f}, {1.48f, -0.08f, 0.85f}, bodyWhite);
+        appendBox(tv, {-1.49f, -1.10f, -0.02f}, {1.49f, -0.82f, 0.87f}, expressRed);
+        appendBox(tv, {-1.30f, -1.05f, 0.85f}, {1.30f, -0.16f, 1.45f}, bodyWhite); // nose tip
+        appendBox(tv, {-1.48f, -3.22f, -0.18f}, {1.48f, -2.62f, 0.30f}, bodyWhite);
+        appendBox(tv, {-1.48f, -2.62f, -0.18f}, {-1.16f, -1.32f, 0.24f}, darkSteel);
+        appendBox(tv, {1.16f, -2.62f, -0.18f}, {1.48f, -1.32f, 0.24f}, darkSteel);
+        appendBox(tv, {-1.10f, -0.85f, 1.38f}, {-0.72f, -0.58f, 1.50f}, warmLight, BlockState::LAMP_GLOW, tex::SNOW);
+        appendBox(tv, {0.72f, -0.85f, 1.38f}, {1.10f, -0.58f, 1.50f}, warmLight, BlockState::LAMP_GLOW, tex::SNOW);
+      } else {
+        appendBox(tv, {-1.50f, -1.22f, -0.18f}, {1.50f, -0.06f, 0.0f}, darkSteel);
+        appendBox(tv, {-1.50f, -3.22f, -0.18f}, {1.50f, -2.55f, 0.0f}, expressRed);
+        appendBox(tv, {-1.50f, -2.55f, -0.18f}, {-0.65f, -1.22f, 0.0f}, bodyWhite);
+        appendBox(tv, {0.65f, -2.55f, -0.18f}, {1.50f, -1.22f, 0.0f}, bodyWhite);
+      }
+      return uploadPart(tv);
+    };
+    trainLead = buildTrainCar(true);
+    trainCoach = buildTrainCar(false);
+
+    // 3. Airliner (~22 long fuselage, 4 wide cabin with interior, swept wings, engines, tail fin)
+    std::vector<ChunkVertex> pv;
+    const glm::vec3 planeWhite{0.90f, 0.91f, 0.93f};
+    const glm::vec3 airBlue{0.05f, 0.20f, 0.56f};
+    const glm::vec3 wingGrey{0.64f, 0.67f, 0.72f};
+    const glm::vec3 engineDark{0.18f, 0.20f, 0.24f};
+    const glm::vec3 tyreBlack{0.06f, 0.06f, 0.07f};
+    const glm::vec3 greenNav{0.10f, 0.90f, 0.20f};
+
+    // Cabin floor & ceiling (z in [-20.5, -1.2])
+    appendBox(pv, {-1.92f, -0.36f, -20.5f}, {1.92f, -0.18f, -1.2f}, floorGrey);
+    appendBox(pv, {-1.86f, -3.60f, -20.5f}, {1.86f, -3.38f, -1.2f}, planeWhite);
+    appendBox(pv, {-0.26f, -3.38f, -19.5f}, {0.26f, -3.30f, -2.2f}, warmLight, BlockState::LAMP_GLOW, tex::SNOW);
+
+    // Cabin sidewalls with windows & boarding door (door open at left x=-2, z in [-3.4, -1.8])
+    for (float sx : {-1.f, 1.f}) {
+      const float x0 = sx < 0.f ? -2.00f : 1.84f;
+      const float x1 = sx < 0.f ? -1.84f : 2.00f;
+      appendBox(pv, {x0, -3.38f, -20.5f}, {x1, -2.42f, -1.2f}, planeWhite);
+      if (sx < 0.f) {
+        appendBox(pv, {x0, -1.42f, -20.5f}, {x1, -0.36f, -3.4f}, planeWhite);
+        appendBox(pv, {x0, -1.56f, -20.5f}, {x1, -1.36f, -3.4f}, airBlue);
+        appendBox(pv, {x0, -1.42f, -1.8f}, {x1, -0.36f, -1.2f}, planeWhite);
+      } else {
+        appendBox(pv, {x0, -1.42f, -20.5f}, {x1, -0.36f, -1.2f}, planeWhite);
+        appendBox(pv, {x0, -1.56f, -20.5f}, {x1, -1.36f, -1.2f}, airBlue);
+      }
+      for (float zp = -20.5f; zp <= -1.4f; zp += 2.2f) {
+        if (sx < 0.f && zp > -3.5f && zp < -1.7f)
+          continue; // boarding doorway
+        appendBox(pv, {x0, -2.42f, zp}, {x1, -1.42f, zp + 0.70f}, planeWhite);
+      }
+      // Passenger seat rows
+      const float bx0 = sx < 0.f ? -1.80f : 0.72f;
+      const float bx1 = sx < 0.f ? -0.72f : 1.80f;
+      for (float sz = -19.0f; sz <= -4.4f; sz += 2.1f) {
+        appendBox(pv, {bx0, -0.82f, sz - 0.38f}, {bx1, -0.36f, sz + 0.38f}, airBlue);
+        appendBox(pv, {bx0, -1.48f, sz - 0.38f}, {bx1, -0.82f, sz - 0.20f}, airBlue);
+      }
+    }
+
+    // Cockpit & tapered nose cone (z in [-1.2, +2.8])
+    appendBox(pv, {-1.80f, -1.55f, -1.2f}, {1.80f, -0.22f, 0.8f}, planeWhite);
+    appendBox(pv, {-1.35f, -1.40f, 0.8f}, {1.35f, -0.35f, 2.0f}, planeWhite);
+    appendBox(pv, {-0.80f, -1.20f, 2.0f}, {0.80f, -0.50f, 2.8f}, airBlue);
+    appendBox(pv, {-1.70f, -3.40f, -1.2f}, {1.70f, -2.62f, 0.4f}, planeWhite);
+    appendBox(pv, {-1.70f, -2.62f, -1.2f}, {-1.30f, -1.55f, 0.2f}, planeWhite);
+    appendBox(pv, {1.30f, -2.62f, -1.2f}, {1.70f, -1.55f, 0.2f}, planeWhite);
+    appendBox(pv, {-0.14f, -2.62f, 0.1f}, {0.14f, -1.55f, 0.4f}, darkSteel); // windshield divider
+
+    // Rear tail cone, vertical fin, and horizontal stabilizers
+    appendBox(pv, {-1.55f, -3.20f, -22.2f}, {1.55f, -0.45f, -20.5f}, planeWhite);
+    appendBox(pv, {-0.22f, -7.20f, -22.2f}, {0.22f, -3.15f, -18.2f}, airBlue);       // vertical stabilizer
+    appendBox(pv, {-5.80f, -3.05f, -22.0f}, {5.80f, -2.75f, -19.6f}, wingGrey);      // horizontal tail
+
+    // Swept main wings (3 stepped sections each side out to +-13.5)
+    for (float sx : {-1.f, 1.f}) {
+      auto wingSeg = [&](float r0, float r1, float z0, float z1) {
+        const float x0 = sx > 0.f ? r0 : -r1;
+        const float x1 = sx > 0.f ? r1 : -r0;
+        appendBox(pv, {x0, -1.00f, z0}, {x1, -0.68f, z1}, wingGrey);
+      };
+      wingSeg(1.95f, 6.2f, -12.8f, -7.8f);
+      wingSeg(6.2f, 10.2f, -13.8f, -9.6f);
+      wingSeg(10.2f, 13.5f, -14.6f, -11.4f);
+      // Wingtip nav light (port red, starboard green)
+      const float wx0 = sx > 0.f ? 13.5f : -13.8f;
+      const float wx1 = sx > 0.f ? 13.8f : -13.5f;
+      appendBox(pv, {wx0, -1.05f, -14.2f}, {wx1, -0.68f, -13.5f}, sx > 0.f ? greenNav : redLight,
+                BlockState::LAMP_GLOW, tex::SNOW);
+      // Under-wing jet engine nacelle
+      const float ex0 = sx > 0.f ? 4.4f : -6.0f;
+      const float ex1 = sx > 0.f ? 6.0f : -4.4f;
+      appendBox(pv, {ex0, -0.68f, -11.6f}, {ex1, 0.22f, -8.2f}, engineDark);
+      appendBox(pv, {ex0 + 0.15f, -0.52f, -8.2f}, {ex1 - 0.15f, 0.08f, -7.95f}, silver);
+    }
+    // Landing gear wheels
+    appendBox(pv, {-0.30f, -0.36f, -2.0f}, {0.30f, 0.0f, -1.2f}, tyreBlack);
+    appendBox(pv, {-1.95f, -0.36f, -11.8f}, {-1.30f, 0.0f, -10.8f}, tyreBlack);
+    appendBox(pv, {1.30f, -0.36f, -11.8f}, {1.95f, 0.0f, -10.8f}, tyreBlack);
+    planeMesh = uploadPart(pv);
   }
 
   uploadQueue.submit(std::move(batch));
@@ -432,8 +662,18 @@ std::optional<std::pair<uint32_t, float>> EntityRenderer::raycastMobs(const std:
   for (const auto &m : mobs) {
     if (m.deathTimer >= 0.f)
       continue;
-    const float hw = MobSim::widthOf(m.kind) * 0.55f;
-    const glm::vec3 lo{m.feet.x - hw, m.feet.y - MobSim::heightOf(m.kind), m.feet.z - hw};
+    float hw = MobSim::widthOf(m.kind) * 0.55f;
+    float height = MobSim::heightOf(m.kind);
+    if (m.kind == MobKind::Villager) {
+      const auto pose = static_cast<VillagerPose>(m.pose);
+      if (pose == VillagerPose::Sit)
+        height = 1.3f;
+      else if (pose == VillagerPose::Lie) {
+        height = 1.1f;
+        hw = 0.9f;
+      }
+    }
+    const glm::vec3 lo{m.feet.x - hw, m.feet.y - height, m.feet.z - hw};
     const glm::vec3 hi{m.feet.x + hw, m.feet.y, m.feet.z + hw};
     float tmin = 0.f, tmax = maxDistance;
     bool hit = true;
@@ -515,7 +755,8 @@ EntityRenderer::ArmPose EntityRenderer::ballefarRightArmPose(float swing, float 
 
 void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs,
                            const std::vector<RemotePlayerSnapshot> &players, const std::vector<DroppedItem> &drops,
-                           const std::vector<BoatSnapshot> &boats, std::vector<EntityDraw> &drawsOut,
+                           const std::vector<BoatSnapshot> &boats, TransitNetwork *transit, double transitTime,
+                           glm::vec2 viewerXZ, std::vector<EntityDraw> &drawsOut,
                            std::vector<EntityInstance> &instancesOut, std::vector<Light> &lightsOut) {
   std::map<uint64_t, glm::mat4> nextHistory;
   std::map<uint64_t, AnimBlend> nextBlends;
@@ -644,6 +885,65 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
       emitPart(baseKey + 6, mechWrench, rArm, light, tint);
       if (mechRestPose)
         instancesOut.push_back(EntityInstance{mechRestPose, root});
+    } else if (m.kind == MobKind::Villager) {
+      const VillagerColours col = villagerColours(m.variant);
+      const auto pose = static_cast<VillagerPose>(m.pose);
+      glm::mat4 vRoot = root;
+      float leftLegAngle = swing;
+      float rightLegAngle = -swing;
+      float armSwing = swing;
+      if (pose == VillagerPose::Sit) {
+        vRoot = glm::translate(glm::mat4(1.f), m.feet + glm::vec3{0.f, 0.13f, 0.f}) *
+                glm::rotate(glm::mat4(1.f), m.yaw, glm::vec3{0.f, 1.f, 0.f});
+        if (m.deathTimer >= 0.f) {
+          const float fall = std::min(m.deathTimer / 0.45f, 1.f);
+          vRoot = glm::rotate(vRoot, fall * glm::half_pi<float>(), glm::vec3{0.f, 0.f, 1.f});
+        }
+        leftLegAngle = rightLegAngle = 1.45f;
+        armSwing = 0.f;
+      } else if (pose == VillagerPose::Lie) {
+        vRoot = glm::translate(glm::mat4(1.f), m.feet) *
+                glm::rotate(glm::mat4(1.f), m.yaw, glm::vec3{0.f, 1.f, 0.f}) *
+                glm::translate(glm::mat4(1.f), {0.f, -0.56f, 0.4f}) *
+                glm::rotate(glm::mat4(1.f), glm::half_pi<float>(), glm::vec3{1.f, 0.f, 0.f});
+        leftLegAngle = rightLegAngle = 0.f;
+        armSwing = 0.f;
+      }
+      const glm::vec4 shirtTint = glm::vec4(col.shirt, 1.f) * tint;
+      const glm::vec4 trouserTint = glm::vec4(col.trousers, 1.f) * tint;
+      const glm::vec4 skinTint = glm::vec4(col.skin, 1.f) * tint;
+      const glm::vec4 hairTint = glm::vec4(col.hair, 1.f) * tint;
+      const float distSq = glm::dot(glm::vec2(m.feet.x, m.feet.z) - viewerXZ, glm::vec2(m.feet.x, m.feet.z) - viewerXZ);
+
+      emitPart(baseKey + 0, vilBody, vRoot * glm::translate(glm::mat4(1.f), {0.f, -0.68f, 0.f}), light, shirtTint);
+      const glm::mat4 headM = vRoot * glm::translate(glm::mat4(1.f), {0.f, -1.36f, 0.f}) *
+                              glm::rotate(glm::mat4(1.f), m.headYaw, glm::vec3{0.f, 1.f, 0.f});
+      emitPart(baseKey + 1, vilHead, headM, light, skinTint);
+      if (distSq < 52.f * 52.f) {
+        emitPart(baseKey + 2, vilHair, headM, light, hairTint);
+        if (col.hat)
+          emitPart(baseKey + 3, vilHat, headM, light, glm::vec4(col.hatColour, 1.f) * tint);
+      }
+      emitPart(baseKey + 4, vilLeg,
+               vRoot * glm::translate(glm::mat4(1.f), {-0.12f, -0.68f, 0.f}) *
+                   glm::rotate(glm::mat4(1.f), leftLegAngle, glm::vec3{1.f, 0.f, 0.f}),
+               light, trouserTint);
+      emitPart(baseKey + 5, vilLeg,
+               vRoot * glm::translate(glm::mat4(1.f), {0.12f, -0.68f, 0.f}) *
+                   glm::rotate(glm::mat4(1.f), rightLegAngle, glm::vec3{1.f, 0.f, 0.f}),
+               light, trouserTint);
+      if (distSq < 52.f * 52.f) {
+        const glm::mat4 lArm = vRoot * glm::translate(glm::mat4(1.f), {-0.34f, -1.32f, 0.f}) *
+                               glm::rotate(glm::mat4(1.f), -armSwing, glm::vec3{1.f, 0.f, 0.f});
+        const glm::mat4 rArm = vRoot * glm::translate(glm::mat4(1.f), {0.34f, -1.32f, 0.f}) *
+                               glm::rotate(glm::mat4(1.f), armSwing, glm::vec3{1.f, 0.f, 0.f});
+        emitPart(baseKey + 6, vilArm, lArm, light, shirtTint);
+        emitPart(baseKey + 7, vilHand, lArm, light, skinTint);
+        emitPart(baseKey + 8, vilArm, rArm, light, shirtTint);
+        emitPart(baseKey + 9, vilHand, rArm, light, skinTint);
+      }
+      if (plRestPose && distSq < 80.f * 80.f)
+        instancesOut.push_back(EntityInstance{plRestPose, vRoot});
     } else {
       // WildBoar
       emitPart(baseKey + 0, boarBody, root, light, tint);
@@ -746,6 +1046,39 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
     emitPart(baseKey + 2, boatOar, leftOar, light, tint);
     if (boatRestPose)
       instancesOut.push_back(EntityInstance{boatRestPose, root});
+  }
+
+  // --- Transit Vehicles: Subways, Intercity Trains, Planes (tag = 5) ---
+  if (transit) {
+    std::vector<VehiclePose> nearVehicles;
+    transit->vehiclesNear(viewerXZ, 400.f, transitTime, nearVehicles);
+    for (const VehiclePose &vp : nearVehicles) {
+      const TransitRoute *rt = transit->route(vp.routeKey);
+      if (!rt)
+        continue;
+      for (int c = 0; c < vp.cars; c++) {
+        const glm::mat4 carM = TransitNetwork::carTransform(*rt, vp, c);
+        const glm::vec3 samplePos = glm::vec3(carM * glm::vec4(0.f, -1.5f, -vp.carLength * 0.5f, 1.f));
+        glm::vec4 light = entityVoxelLight(world, samplePos);
+        if (vp.kind == VehicleKind::Subway)
+          light = glm::max(light, glm::vec4{0.f, 0.55f, 0.52f, 0.45f}); // interior cabin lighting
+        std::shared_ptr<ChunkMesh> mesh;
+        if (vp.kind == VehicleKind::Subway)
+          mesh = subwayCar;
+        else if (vp.kind == VehicleKind::Train)
+          mesh = (c == 0) ? trainLead : trainCoach;
+        else
+          mesh = planeMesh;
+        if (!mesh)
+          continue;
+        // Stable unique motion-vector key per (routeKey, vehicle, car).
+        const uint64_t routeHash = (vp.routeKey ^ (vp.routeKey >> 29)) & 0xFFFFFFFFFFFFull;
+        const uint64_t key = (5ull << 56) | ((routeHash & 0xFFFFFFFFFFull) << 16) |
+                             ((static_cast<uint64_t>(vp.vehicle) & 0xFFull) << 8) | (static_cast<uint64_t>(c) & 0xFFull);
+        emitPart(key, mesh, carM, light, {1.f, 1.f, 1.f, 1.f});
+        instancesOut.push_back(EntityInstance{mesh, carM});
+      }
+    }
   }
 
   previousTransforms = std::move(nextHistory);

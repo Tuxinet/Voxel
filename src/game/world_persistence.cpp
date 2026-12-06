@@ -11,7 +11,7 @@ namespace lve {
 namespace {
 
 constexpr char MAGIC[4] = {'V', 'X', 'W', '1'};
-constexpr uint32_t FORMAT_VERSION = 4; // 4: 16-bit block states
+constexpr uint32_t FORMAT_VERSION = 5; // 4: 16-bit block states, 5: dayCount + dead residents
 
 template <typename T>
 void writePod(std::ostream &os, const T &v) {
@@ -232,6 +232,25 @@ bool saveWorldToDirectory(const std::string &worldDir, const WorldSaveData &data
     }
   }
 
+  // v5: dayCount + dead villagers + shop stock.
+  writePod(os, data.dayCount);
+  const uint32_t deadCount = static_cast<uint32_t>(data.deadResidents.size());
+  writePod(os, deadCount);
+  for (const auto &[key, deathDay] : data.deadResidents) {
+    writePod(os, key);
+    writePod(os, deathDay);
+  }
+  const uint32_t shopCount = static_cast<uint32_t>(data.shopStock.size());
+  writePod(os, shopCount);
+  for (const auto &[key, rec] : data.shopStock) {
+    writePod(os, key);
+    writePod(os, rec.lastRestockDay);
+    const uint16_t offerCount = static_cast<uint16_t>(std::min<size_t>(rec.used.size(), 64));
+    writePod(os, offerCount);
+    for (uint16_t i = 0; i < offerCount; i++)
+      writePod(os, rec.used[i]);
+  }
+
   os.flush();
   if (!os.good())
     return false;
@@ -428,6 +447,37 @@ bool loadWorldFromDirectory(const std::string &worldDir, WorldSaveData &out) {
       if (!readPod(is, b.pos.x) || !readPod(is, b.pos.y) || !readPod(is, b.pos.z) || !readPod(is, b.yaw))
         return false;
       out.garage.boats.push_back(b);
+    }
+  }
+
+  if (version >= 5) {
+    if (!readPod(is, out.dayCount))
+      return false;
+    uint32_t deadCount = 0;
+    if (!readPod(is, deadCount) || deadCount > 1'000'000u)
+      return false;
+    for (uint32_t i = 0; i < deadCount; i++) {
+      uint32_t key = 0;
+      int64_t deathDay = 0;
+      if (!readPod(is, key) || !readPod(is, deathDay))
+        return false;
+      out.deadResidents[key] = deathDay;
+    }
+    uint32_t shopCount = 0;
+    if (!readPod(is, shopCount) || shopCount > 1'000'000u)
+      return false;
+    for (uint32_t i = 0; i < shopCount; i++) {
+      uint64_t key = 0;
+      ShopStockRecord rec{};
+      uint16_t offerCount = 0;
+      if (!readPod(is, key) || !readPod(is, rec.lastRestockDay) || !readPod(is, offerCount) || offerCount > 64)
+        return false;
+      rec.used.resize(offerCount, 0);
+      for (uint16_t j = 0; j < offerCount; j++) {
+        if (!readPod(is, rec.used[j]))
+          return false;
+      }
+      out.shopStock[key] = std::move(rec);
     }
   }
 

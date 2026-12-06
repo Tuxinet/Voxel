@@ -5,6 +5,7 @@
 #include "dropped_items.hpp"
 #include "inventory.hpp"
 #include "player_vitals.hpp"
+#include "trade_registry.hpp"
 #include "world/server_world.hpp"
 
 // libs
@@ -37,12 +38,15 @@ struct WorldSaveData {
   int32_t seed = 1337;
   float timeOfDay = 10.f;
   uint64_t tickCount = 0;
+  int64_t dayCount = 0;
   std::vector<std::pair<glm::ivec3, BlockState>> edits;
   BlockEntityMap blockEntities;
   std::vector<DroppedItem> droppedItems;
   std::vector<BoatSnapshot> boats;
   std::unordered_map<std::string, SavedPlayerRecord> players;
   DimensionSaveData garage{};
+  std::unordered_map<uint32_t, int64_t> deadResidents;
+  std::unordered_map<uint64_t, ShopStockRecord> shopStock;
 };
 
 // Default world save directory: $VOXEL_WORLD_DIR, else $XDG_DATA_HOME/voxel/worlds/default,

@@ -250,6 +250,10 @@ void MobSim::trySpawn(ServerWorld &world, const std::vector<MobPlayerTarget> &pl
         }
         if (!underground)
           continue;
+        // Keep Ballefar out of city subway tunnels & basements (cave clearance = 40 blocks).
+        const ColumnInfo col = world.getGenerator().describeColumn(x, z);
+        if (col.shape.settled == 2 && static_cast<float>(CHUNK_SIZE_Y - y) > col.shape.baseHeight - 40.f)
+          continue;
         const glm::vec3 feet{static_cast<float>(x), y - 0.5f - SKIN, static_cast<float>(z)};
         if (collides(world, MobKind::Ballefar, feet))
           continue;

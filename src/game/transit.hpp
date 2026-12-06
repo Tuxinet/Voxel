@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -25,6 +26,23 @@ namespace lve {
 class WorldGenerator;
 
 enum class VehicleKind : uint8_t { Subway, Train, Plane };
+
+struct RiderState {
+  bool riding = false;
+  uint64_t routeKey = 0;
+  int32_t vehicle = 0;
+  int32_t car = 0;
+  glm::vec3 seatOffset{0.f}; // car-local space (-Y up, +Z forward, z in [-carLength, 0])
+};
+
+struct VehicleHit {
+  uint64_t routeKey = 0;
+  int32_t vehicle = 0;
+  int32_t car = 0;
+  VehicleKind kind = VehicleKind::Subway;
+  bool stopped = false;
+  float distance = 0.f;
+};
 
 struct TransitRoute {
   uint64_t key = 0;
@@ -97,7 +115,12 @@ public:
   // The subway routes of one city (key from cityRouteKey), used by villager commutes.
   static uint64_t subwayKey(const Settlement &city, int line);
   static VehiclePose pose(const TransitRoute &route, int vehicle, double t);
+  static float carHeight(VehicleKind kind);
+  static glm::vec3 toChunkLocalFeet(glm::vec3 upwardPos);
+  static glm::mat4 carTransform(const TransitRoute &route, const VehiclePose &pose, int car);
+  static glm::vec3 riderWorldFeet(const TransitRoute &route, const RiderState &rider, double t);
   void vehiclesNear(glm::vec2 pos, float radius, double t, std::vector<VehiclePose> &out);
+  std::optional<VehicleHit> raycastVehicles(glm::vec3 origin, glm::vec3 direction, float maxDistance, double t);
 
 private:
   void addCityRoutes(int rx, int rz);
