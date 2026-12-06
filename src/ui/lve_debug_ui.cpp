@@ -54,7 +54,7 @@ LveDebugUi::LveDebugUi(LveWindow &window, LveDevice &device, VkRenderPass render
   info.Device = device.device();
   info.QueueFamily = device.findPhysicalQueueFamilies().graphicsFamily;
   info.Queue = device.graphicsQueue(); // only the main thread uses the queue
-  info.DescriptorPoolSize = 64; // backend owns its pool: font atlas + hotbar icons
+  info.DescriptorPoolSize = 256; // backend owns its pool: font atlas + block/item icons
   info.MinImageCount = 2;
   info.ImageCount = std::max(imageCount, 2u);
   info.PipelineInfoMain.RenderPass = renderPass; // compatible with later swapchain render passes
