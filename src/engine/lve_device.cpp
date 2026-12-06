@@ -40,8 +40,13 @@ const NgxConfig &ngxConfig() {
     // Optional search path for SDK feature binaries (dev overlay when VOXEL_DLSS_DEV=1,
     // else rel); NGX also searches the driver's built-in libraries.
     const bool useDev = std::getenv("VOXEL_DLSS_DEV") != nullptr;
-    std::filesystem::path sdkBin = std::filesystem::absolute(
-        useDev ? "../external/dlss/lib/Linux_x86_64/dev" : "../external/dlss/lib/Linux_x86_64/rel", ec);
+#ifdef _WIN32
+    const char *sdkPlatformDir = "../external/dlss/lib/Windows_x86_64/";
+#else
+    const char *sdkPlatformDir = "../external/dlss/lib/Linux_x86_64/";
+#endif
+    std::filesystem::path sdkBin =
+        std::filesystem::absolute(std::string(sdkPlatformDir) + (useDev ? "dev" : "rel"), ec);
     if (!ec && std::filesystem::is_directory(sdkBin, ec)) {
       c.featureSearchPath = sdkBin.wstring();
       c.searchPaths[0] = c.featureSearchPath.c_str();
