@@ -59,18 +59,19 @@ struct Fog {
 };
 
 bool isUnderwater(LveWorld &world, glm::vec3 position) {
-  if (world.blockAtPosition(position) != BlockState::WATER)
+  const BlockState b = world.blockAtPosition(position);
+  if (!isWater(b))
     return false;
-  if (world.blockAtPosition(position + glm::vec3{0.f, -1.f, 0.f}) == BlockState::WATER)
+  if (isWater(world.blockAtPosition(position + glm::vec3{0.f, -1.f, 0.f})))
     return true;
-  const float surfaceY = std::round(position.y) - 0.5f + blockProperties(BlockState::WATER).surfaceDrop;
+  const float surfaceY = std::round(position.y) - 0.5f + blockProperties(b).surfaceDrop;
   return position.y > surfaceY;
 }
 
 float waterAbove(LveWorld &world, glm::vec3 position) {
   constexpr int MAX = 64;
   int blocks = 0;
-  while (blocks < MAX && world.blockAtPosition(position - glm::vec3{0.f, blocks + 1.f, 0.f}) == BlockState::WATER)
+  while (blocks < MAX && isWater(world.blockAtPosition(position - glm::vec3{0.f, blocks + 1.f, 0.f})))
     blocks++;
   return static_cast<float>(blocks);
 }
@@ -430,14 +431,14 @@ void FirstApp::run() {
         // Raycast including water so boats can be placed right on the water surface!
         auto hitWaterOrSolid = raycastBlocks(world, eye, player.lookDirection(), reach + 1.f, [](BlockState s) {
           const auto &bp = blockProperties(s);
-          return s == BlockState::WATER || bp.breakable || bp.interactable;
+          return isWater(s) || bp.breakable || bp.interactable;
         });
         if (hitWaterOrSolid) {
           const BlockState hitB = world.getBlock(hitWaterOrSolid->block.x, hitWaterOrSolid->block.y, hitWaterOrSolid->block.z);
           glm::vec3 spawnPos = glm::vec3(hitWaterOrSolid->block + hitWaterOrSolid->normal);
-          if (hitB == BlockState::WATER) {
+          if (isWater(hitB)) {
             spawnPos = glm::vec3(hitWaterOrSolid->block.x,
-                                 hitWaterOrSolid->block.y - 0.5f + blockProperties(BlockState::WATER).surfaceDrop + 0.1f,
+                                 hitWaterOrSolid->block.y - 0.5f + blockProperties(hitB).surfaceDrop + 0.1f,
                                  hitWaterOrSolid->block.z);
           } else {
             spawnPos.y += 0.45f; // sit on top of ground block
@@ -446,11 +447,35 @@ void FirstApp::run() {
           handled = true;
         }
       }
+      if (!handled && client.inventory().held().id == ItemId::BUCKET) {
+        // Scoop a water or lava source block directly under the crosshair.
+        auto hitFluid = raycastBlocks(world, eye, player.lookDirection(), reach + 0.5f, [](BlockState s) {
+          const auto &bp = blockProperties(s);
+          return isLiquid(s) || bp.breakable || bp.interactable;
+        });
+        if (hitFluid) {
+          const BlockState hitB = world.getBlock(hitFluid->block.x, hitFluid->block.y, hitFluid->block.z);
+          if (hitB == BlockState::WATER || hitB == BlockState::LAVA) {
+            client.sendUseBucket(hitFluid->block);
+            handled = true;
+          }
+        }
+      }
       if (!handled && rc->target && !rc->shiftHeld) {
         const BlockState hitBlock = world.getBlock(rc->target->block.x, rc->target->block.y, rc->target->block.z);
         if (blockProperties(hitBlock).interactable) {
           client.sendInteractBlock(rc->target->block);
           handled = true;
+        }
+      }
+      if (!handled && rc->target) {
+        const ItemId heldId = client.inventory().held().id;
+        if (heldId == ItemId::WATER_BUCKET || heldId == ItemId::LAVA_BUCKET) {
+          const glm::ivec3 cell = rc->target->block + rc->target->normal;
+          if (cell.y > 0 && cell.y < CHUNK_SIZE_Y - 1) {
+            client.sendUseBucket(cell);
+            handled = true;
+          }
         }
       }
       if (!handled) {
@@ -468,7 +493,7 @@ void FirstApp::run() {
         if (placing != BlockState::AIR) {
           const glm::ivec3 cell = rc->target->block + rc->target->normal;
           const BlockState existing = world.getBlock(cell.x, cell.y, cell.z);
-          const bool free = existing == BlockState::AIR || isFluid(existing) || isPlant(existing);
+          const bool free = existing == BlockState::AIR || isLiquid(existing) || isPlant(existing);
           const bool blocked = blockProperties(placing).solid &&
                                player.getMode() == PlayerController::Mode::Survival && player.overlapsBlock(cell);
           if (free && !blocked && cell.y > 0 && cell.y < CHUNK_SIZE_Y - 1)

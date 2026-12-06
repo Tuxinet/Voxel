@@ -35,7 +35,7 @@ void DroppedItemSim::update(float dt, ServerWorld &world) {
     d.pickupDelay = std::max(0.f, d.pickupDelay - dt);
 
     const BlockState inBlock = world.blockAtPosition(d.pos);
-    if (inBlock == BlockState::WATER) {
+    if (isWater(inBlock)) {
       d.vel.y = std::max(d.vel.y - 6.f * dt, -1.5f); // gently floats in water
       d.vel *= std::exp(-3.f * dt);
     } else {

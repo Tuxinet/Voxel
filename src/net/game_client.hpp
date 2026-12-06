@@ -108,6 +108,7 @@ public:
   void sendBoatInteract(uint32_t boatId);
   void sendBoatInput(float throttle, float steer, bool dismount);
   void sendAttackBoat(uint32_t boatId);
+  void sendUseBucket(glm::ivec3 pos);
 
 private:
   void send(Channel channel, const std::vector<uint8_t> &payload);

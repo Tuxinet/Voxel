@@ -169,7 +169,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   auto fluidColumnDepth = [&getBlock](int32_t cx, int32_t cy, int32_t cz, BlockState fluid) {
     constexpr int MAX_DEPTH = 63; // beyond this the fluid is opaque anyway (and it fits the vertex)
     int depth = 0;
-    while (depth < MAX_DEPTH && cy + depth < CHUNK_SIZE_Y && getBlock(cx, cy + depth, cz) == fluid)
+    while (depth < MAX_DEPTH && cy + depth < CHUNK_SIZE_Y && sameFluid(getBlock(cx, cy + depth, cz), fluid))
       depth++;
     return static_cast<float>(depth);
   };
@@ -342,7 +342,8 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
 
         // Slight per-block brightness variation (not for fluids: it would show as stripes).
         const bool fluid = props.absorption > 0.f;
-        const float jitter = fluid ? 1.f : 0.92f + 0.08f * blockNoise(x, y, z);
+        const bool liquidSurface = props.surfaceDrop > 0.f && !sameFluid(state, getBlock(x, y - 1, z));
+        const float jitter = (fluid || isLava(state)) ? 1.f : 0.92f + 0.08f * blockNoise(x, y, z);
         const glm::vec4 tint{glm::vec3(props.tint) * jitter, props.tint.a};
 
         for (size_t i = 0; i < FACES.size(); i++) {
@@ -350,9 +351,10 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           const BlockState neighbor = getBlock(x + f.dx, y + f.dy, z + f.dz);
           if (!shouldEmitFace(state, neighbor))
             continue;
-          // Only the exposed top face sinks; side faces against air at the surface would need
-          // shortening too, but a flat sea never has those.
-          const float drop = (f.face == Face::Top && neighbor != state) ? props.surfaceDrop : 0.f;
+          // Sink exposed fluid top faces and the top edge of exposed side faces so stepped
+          // flowing water and lava streams stay watertight.
+          const float topDrop = (liquidSurface && f.face == Face::Top) ? props.surfaceDrop : 0.f;
+          const bool dropSideTopEdge = liquidSurface && f.face != Face::Top && f.face != Face::Bottom;
           glm::vec4 faceTint = tint;
           if (props.biomeTint && (!props.biomeTintTopOnly || f.face == Face::Top))
             faceTint = glm::vec4(glm::vec3(tint) * generated->tintAt(x, z), tint.a);
@@ -374,12 +376,17 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           std::array<int, 4> aos;
           bool faceHasSkyLight = false;
           const int corners[4] = {0, 1, 2, 4};
+          glm::vec3 centre{0.f};
           for (int k = 0; k < 4; k++) {
             const LveModel::Vertex &src = faceVertices[i][corners[k]];
             const Corner c = cornerOf(src.position);
             faceHasSkyLight |= (c.light.x > 0.f);
             glm::vec3 position = src.position + offset;
-            position.y += drop; // +y is down
+            const float vDrop = (f.face == Face::Top)
+                                    ? topDrop
+                                    : ((dropSideTopEdge && src.position.y < 0.f) ? props.surfaceDrop : 0.f);
+            position.y += vDrop; // +y is down
+            centre += position;
             quad[k] = makeVertex(position, static_cast<uint32_t>(i), src.uv, tile, state, faceTint, c.light, c.ao,
                                  fluid ? 1.f : 0.f);
             aos[k] = c.ao;
@@ -397,19 +404,14 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
                                     fluidColumnDepth(x, y, z + sz, state) +
                                     fluidColumnDepth(x + sx, y, z + sz, state);
                 quad[k].fluidDepth = static_cast<uint8_t>(
-                    std::clamp(std::max(total / 4.f - drop, 0.f) * 4.f + 0.5f, 0.f, 255.f));
+                    std::clamp(std::max(total / 4.f - topDrop, 0.f) * 4.f + 0.5f, 0.f, 255.f));
               }
             }
-            glm::vec3 centre{0.f};
             auto &dstVerts = fluid ? fluidVertices : glassVertices;
             auto &dstCentres = fluid ? fluidCentres : glassCentres;
-            for (int k = 0; k < 4; k++) {
+            for (int k = 0; k < 4; k++)
               dstVerts.push_back(quad[k]);
-              centre += faceVertices[i][corners[k]].position;
-            }
-            centre = centre / 4.f + offset;
-            centre.y += drop;
-            dstCentres.push_back(centre);
+            dstCentres.push_back(centre / 4.f);
           } else {
             // Split the quad along the diagonal with the brighter AO so occlusion gradients
             // don't show the triangle seam ("anisotropy" fix).

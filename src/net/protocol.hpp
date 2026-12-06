@@ -41,6 +41,7 @@ enum class PacketType : uint8_t {
   C2S_BoatInteract = 22,
   C2S_BoatInput = 23,
   C2S_AttackBoat = 24,
+  C2S_UseBucket = 25,
 
   // Server -> Client
   S2C_Welcome = 100,

@@ -418,12 +418,12 @@ void PlayerController::printState(std::ostream &out) const {
 
 bool PlayerController::feetInWater() const {
   const glm::vec3 probe = feet - glm::vec3{0.f, 0.1f, 0.f};
-  return world.getBlock(blockIndex(probe.x), blockIndex(probe.y), blockIndex(probe.z)) == BlockState::WATER;
+  return isWater(world.getBlock(blockIndex(probe.x), blockIndex(probe.y), blockIndex(probe.z)));
 }
 
 bool PlayerController::bodyInWater() const {
   const glm::vec3 centre = feet - glm::vec3{0.f, HEIGHT / 2.f, 0.f};
-  return world.getBlock(blockIndex(centre.x), blockIndex(centre.y), blockIndex(centre.z)) == BlockState::WATER;
+  return isWater(world.getBlock(blockIndex(centre.x), blockIndex(centre.y), blockIndex(centre.z)));
 }
 
 bool PlayerController::overlapsBlock(glm::ivec3 block) const {

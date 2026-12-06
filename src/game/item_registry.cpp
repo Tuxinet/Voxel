@@ -281,7 +281,7 @@ const std::array<ItemDef, static_cast<size_t>(ItemId::ITEM_COUNT)> &registryTabl
     set(makeFood(ItemId::WILD_BERRY, "Wild Berries", item_tex::WILD_BERRY, 2.f, 1.2f));
     set(makeFood(ItemId::GOLDEN_APPLE, "Golden Apple", item_tex::GOLDEN_APPLE, 8.f, 14.4f));
 
-    // --- Vehicles ---
+    // --- Vehicles & Buckets ---
     {
       ItemDef boat{};
       boat.id = ItemId::OAK_BOAT;
@@ -292,6 +292,30 @@ const std::array<ItemDef, static_cast<size_t>(ItemId::ITEM_COUNT)> &registryTabl
       boat.iconTile = item_tex::OAK_BOAT;
       boat.fuelSeconds = 60.f;
       set(boat);
+
+      ItemDef bucket{};
+      bucket.id = ItemId::BUCKET;
+      bucket.name = "Bucket";
+      bucket.category = ItemCategory::Tool;
+      bucket.maxStack = 16;
+      bucket.iconFromBlocks = false;
+      bucket.iconTile = item_tex::BUCKET;
+      set(bucket);
+
+      ItemDef wBucket = bucket;
+      wBucket.id = ItemId::WATER_BUCKET;
+      wBucket.name = "Water Bucket";
+      wBucket.maxStack = 1;
+      wBucket.iconTile = item_tex::WATER_BUCKET;
+      set(wBucket);
+
+      ItemDef lBucket = bucket;
+      lBucket.id = ItemId::LAVA_BUCKET;
+      lBucket.name = "Lava Bucket";
+      lBucket.maxStack = 1;
+      lBucket.iconTile = item_tex::LAVA_BUCKET;
+      lBucket.fuelSeconds = 1000.f;
+      set(lBucket);
     }
 
     return t;

@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "game/block_entity.hpp"
+#include "game/block_physics.hpp"
 #include "game/boat_sim.hpp"
 #include "game/dropped_items.hpp"
 #include "game/inventory.hpp"
@@ -315,4 +316,98 @@ TEST_CASE("Oak Boat crafting, riding physics, breaking, and persistence", "[boat
   REQUIRE_FALSE(boats.hit(bid, false, dropPos, ejected)); // 1st survival hit damages
   REQUIRE(boats.hit(bid, false, dropPos, ejected));       // 2nd survival hit breaks
   REQUIRE(boats.count() == 0);
+}
+
+TEST_CASE("BlockPhysics: gravity sand/gravel, torch breaking, flowing water/lava, reactions, buckets", "[physics]") {
+  ServerWorld world(1337, 32);
+  BlockPhysics phys;
+  auto stepFor = [&](int ticks) {
+    std::vector<std::pair<glm::ivec3, BlockState>> edits;
+    std::vector<std::pair<glm::vec3, ItemStack>> drops;
+    for (int i = 0; i < ticks; i++)
+      phys.tick(0.05f, world, edits, drops);
+    return std::make_pair(edits, drops);
+  };
+
+  // Clear a test arena high in the sky (y = 30..45, -Y is up so y=42 is floor).
+  for (int x = -12; x <= 12; x++)
+    for (int z = -12; z <= 12; z++)
+      for (int y = 28; y <= 45; y++)
+        world.setBlock({x, y, z}, y == 42 ? BlockState::STONE : BlockState::AIR);
+
+  // 1. Sand falls onto solid floor.
+  world.setBlock({0, 38, 0}, BlockState::SAND);
+  phys.notifyAround(world, {0, 38, 0});
+  stepFor(40);
+  REQUIRE(world.getBlock(0, 38, 0) == BlockState::AIR);
+  REQUIRE(world.getBlock(0, 41, 0) == BlockState::SAND);
+
+  // 2. Gravel falling onto a torch breaks into an item drop.
+  world.setBlock({2, 41, 0}, BlockState::TORCH);
+  world.setBlock({2, 39, 0}, BlockState::GRAVEL);
+  phys.notifyAround(world, {2, 39, 0});
+  auto [gEdits, gDrops] = stepFor(30);
+  REQUIRE(world.getBlock(2, 39, 0) == BlockState::AIR);
+  REQUIRE(world.getBlock(2, 41, 0) == BlockState::TORCH);
+  REQUIRE(gDrops.size() == 1);
+  REQUIRE(gDrops[0].second.id == ItemId::GRAVEL);
+
+  // 3. Water spreads horizontally up to 7 blocks and dries cleanly when source is removed.
+  world.setBlock({-2, 41, 0}, BlockState::WATER);
+  phys.notifyAround(world, {-2, 41, 0});
+  stepFor(80);
+  REQUIRE(world.getBlock(-3, 41, 0) == BlockState::WATER_FLOW_1);
+  REQUIRE(world.getBlock(-9, 41, 0) == BlockState::WATER_FLOW_7);
+  REQUIRE(world.getBlock(-10, 41, 0) == BlockState::AIR);
+
+  world.setBlock({-2, 41, 0}, BlockState::AIR);
+  phys.notifyAround(world, {-2, 41, 0});
+  stepFor(120);
+  REQUIRE(world.getBlock(-3, 41, 0) == BlockState::AIR);
+  REQUIRE(world.getBlock(-9, 41, 0) == BlockState::AIR);
+
+  // 4. Infinite water spring: two adjacent sources around a cell fill it into a WATER source.
+  world.setBlock({0, 41, 5}, BlockState::WATER);
+  world.setBlock({2, 41, 5}, BlockState::WATER);
+  phys.notifyAround(world, {0, 41, 5});
+  phys.notifyAround(world, {2, 41, 5});
+  stepFor(40);
+  REQUIRE(world.getBlock(1, 41, 5) == BlockState::WATER);
+
+  // 5. Water + Lava reactions: source -> OBSIDIAN, flowing lava -> COBBLESTONE, lava onto water -> STONE.
+  world.setBlock({6, 41, 0}, BlockState::LAVA);
+  world.setBlock({7, 41, 0}, BlockState::WATER);
+  phys.notifyAround(world, {6, 41, 0});
+  stepFor(20);
+  REQUIRE(world.getBlock(6, 41, 0) == BlockState::OBSIDIAN);
+
+  world.setBlock({6, 41, -5}, BlockState::LAVA_FLOW_2);
+  world.setBlock({7, 41, -5}, BlockState::WATER);
+  phys.notifyAround(world, {6, 41, -5});
+  stepFor(20);
+  REQUIRE(world.getBlock(6, 41, -5) == BlockState::COBBLESTONE);
+
+  world.setBlock({6, 41, -8}, BlockState::WATER);
+  world.setBlock({6, 40, -8}, BlockState::LAVA);
+  phys.notifyAround(world, {6, 40, -8});
+  stepFor(20);
+  REQUIRE(world.getBlock(6, 41, -8) == BlockState::STONE);
+
+  // 6. Bucket crafting + Lava Bucket furnace fuel returns empty Bucket.
+  std::array<ItemStack, 9> grid{};
+  grid[0] = ItemStack::make(ItemId::IRON_INGOT, 1);
+  grid[2] = ItemStack::make(ItemId::IRON_INGOT, 1);
+  grid[4] = ItemStack::make(ItemId::IRON_INGOT, 1);
+  auto out = RecipeRegistry::instance().matchCrafting(grid.data(), 3, 3);
+  REQUIRE(out.has_value());
+  REQUIRE(out->id == ItemId::BUCKET);
+
+  FurnaceState f{};
+  f.input = ItemStack::make(ItemId::RAW_IRON, 1);
+  f.fuel = ItemStack::make(ItemId::LAVA_BUCKET, 1);
+  bool litChanged = false;
+  f.tick(0.1f, litChanged);
+  REQUIRE(f.isLit());
+  REQUIRE(f.fuel.id == ItemId::BUCKET);
+  REQUIRE(f.fuel.count == 1);
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game/block_entity.hpp"
+#include "game/block_physics.hpp"
 #include "game/boat_sim.hpp"
 #include "game/dropped_items.hpp"
 #include "game/inventory.hpp"
@@ -131,6 +132,7 @@ private:
   ServerConfig cfg;
   ServerWorld world;
   BlockEntityMap blockEntities;
+  BlockPhysics blockPhysics;
   DroppedItemSim droppedItems;
   MobSim mobs;
   BoatSim boats;

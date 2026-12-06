@@ -137,7 +137,7 @@ void MobSim::trySpawn(ServerWorld &world, const std::vector<glm::vec3> &playerPo
           continue;
         if (isSolid(world.getBlock(x, y - 1, z)) || isSolid(world.getBlock(x, y - 2, z)))
           continue;
-        if (isFluid(world.getBlock(x, y - 1, z)) || world.getBlock(x, y - 1, z) == BlockState::LAVA)
+        if (isLiquid(world.getBlock(x, y - 1, z)))
           continue;
         // Must be underground (something opaque above within 64 blocks).
         bool underground = false;
@@ -279,7 +279,7 @@ void MobSim::physics(Mob &mob, float dt, ServerWorld &world) {
   mob.velocity.z += (mob.wish.y - mob.velocity.z) * blend;
 
   const bool inWater =
-      world.getBlock(blockIndex(mob.feet.x), blockIndex(mob.feet.y - 0.4f), blockIndex(mob.feet.z)) == BlockState::WATER;
+      isWater(world.getBlock(blockIndex(mob.feet.x), blockIndex(mob.feet.y - 0.4f), blockIndex(mob.feet.z)));
   if (inWater) {
     mob.velocity.y = std::min(mob.velocity.y + 4.f * h, 2.f);
     mob.velocity.y = std::min(mob.velocity.y, -2.5f); // bob up in water

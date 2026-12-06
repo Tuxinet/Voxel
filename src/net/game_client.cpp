@@ -724,4 +724,13 @@ void GameClient::sendAttackBoat(uint32_t boatId) {
   send(Channel::Reliable, w.buf);
 }
 
+void GameClient::sendUseBucket(glm::ivec3 pos) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_UseBucket));
+  w.writeIVec3(pos);
+  send(Channel::Reliable, w.buf);
+}
+
 } // namespace lve

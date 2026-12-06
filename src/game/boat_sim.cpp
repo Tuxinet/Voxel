@@ -194,11 +194,12 @@ void BoatSim::update(float dt, ServerWorld &world) {
     bool inWater = false;
     float waterSurfaceY = b.snap.pos.y;
     for (int dy = -1; dy <= 1; dy++) {
-      if (world.getBlock(cx, cy + dy, cz) == BlockState::WATER) {
+      if (isWater(world.getBlock(cx, cy + dy, cz))) {
         int topW = cy + dy;
-        while (topW > 0 && world.getBlock(cx, topW - 1, cz) == BlockState::WATER)
+        while (topW > 0 && isWater(world.getBlock(cx, topW - 1, cz)))
           topW--;
-        waterSurfaceY = static_cast<float>(topW) - 0.5f + blockProperties(BlockState::WATER).surfaceDrop + 0.16f;
+        const BlockState topState = world.getBlock(cx, topW, cz);
+        waterSurfaceY = static_cast<float>(topW) - 0.5f + blockProperties(topState).surfaceDrop + 0.16f;
         inWater = true;
         break;
       }

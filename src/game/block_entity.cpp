@@ -30,11 +30,16 @@ bool FurnaceState::tick(float dt, bool &litChanged) {
   if (burnTime <= 0.f && canSmelt && !fuel.empty()) {
     const float fSec = RecipeRegistry::instance().fuelSeconds(fuel.id);
     if (fSec > 0.f) {
+      const bool wasLavaBucket = (fuel.id == ItemId::LAVA_BUCKET);
       burnTime = fSec;
       burnDuration = fSec;
-      fuel.count -= 1;
-      if (fuel.count == 0)
-        fuel.clear();
+      if (wasLavaBucket) {
+        fuel = ItemStack::make(ItemId::BUCKET, 1);
+      } else {
+        fuel.count -= 1;
+        if (fuel.count == 0)
+          fuel.clear();
+      }
       dirty = true;
     }
   }

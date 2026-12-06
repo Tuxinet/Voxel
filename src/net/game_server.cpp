@@ -632,8 +632,10 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     if (!world.breakBlock(pos, &broken, &edits))
       break;
 
-    for (const auto &[epos, estate] : edits)
+    for (const auto &[epos, estate] : edits) {
       broadcastBlockUpdate(epos, estate);
+      blockPhysics.notifyAround(world, epos);
+    }
 
     for (const auto &b : broken) {
       // Drop any contents stored in a Furnace or Chest at this position.
@@ -688,7 +690,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     if (placing == BlockState::AIR)
       break;
     const BlockState existing = world.getBlock(pos.x, pos.y, pos.z);
-    if (existing != BlockState::AIR && !isFluid(existing) && !isPlant(existing))
+    if (existing != BlockState::AIR && !isLiquid(existing) && !isPlant(existing))
       break;
 
     // Attach torches to walls when placed on a horizontal face, or stand on solid floor (never on ceilings).
@@ -718,6 +720,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
       sendSelfState(p);
     }
     broadcastBlockUpdate(pos, placing);
+    blockPhysics.notifyAround(world, pos);
     break;
   }
 
@@ -894,6 +897,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
       break;
     world.reset(newSeed);
     blockEntities.clear();
+    blockPhysics.clear();
     droppedItems.clear();
     mobs.clear();
     boats.clear();
@@ -1035,6 +1039,64 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     break;
   }
 
+  case PacketType::C2S_UseBucket: {
+    const glm::ivec3 pos = r.readIVec3();
+    if (!r.ok() || p.vitals.dead)
+      break;
+    if (pos.y <= 0 || pos.y >= CHUNK_SIZE_Y - 1)
+      break;
+    const glm::vec3 eye = p.feet - glm::vec3{0.f, EYE_HEIGHT, 0.f};
+    if (!p.creative && glm::distance(eye, glm::vec3(pos)) > MAX_INTERACT_REACH + 1.f)
+      break;
+
+    ItemStack &held = p.inventory.held();
+    if (held.empty())
+      break;
+
+    if (held.id == ItemId::BUCKET) {
+      const BlockState cur = world.getBlock(pos.x, pos.y, pos.z);
+      if (cur == BlockState::WATER || cur == BlockState::LAVA) {
+        world.setBlock(pos, BlockState::AIR);
+        broadcastBlockUpdate(pos, BlockState::AIR);
+        blockPhysics.notifyAround(world, pos);
+        if (!p.creative) {
+          const ItemId filled = (cur == BlockState::WATER) ? ItemId::WATER_BUCKET : ItemId::LAVA_BUCKET;
+          if (held.count == 1) {
+            held = ItemStack::make(filled, 1);
+          } else {
+            p.inventory.consumeHeld(1);
+            ItemStack rem = p.inventory.addItem(ItemStack::make(filled, 1));
+            if (!rem.empty()) {
+              droppedItems.spawn(rem, p.feet - glm::vec3{0.f, 0.9f, 0.f},
+                                 {randRange(rngState, -1.f, 1.f), -2.f, randRange(rngState, -1.f, 1.f)}, 0.4f);
+            }
+          }
+          sendSelfState(p);
+        }
+      }
+    } else if (held.id == ItemId::WATER_BUCKET || held.id == ItemId::LAVA_BUCKET) {
+      const BlockState cur = world.getBlock(pos.x, pos.y, pos.z);
+      if (cur == BlockState::AIR || isLiquid(cur) || isPlant(cur) || isTorch(cur)) {
+        if (!p.creative && (isTorch(cur) || isPlant(cur))) {
+          const ItemId dropId = isTorch(cur) ? ItemId::TORCH : itemForBlock(cur);
+          if (dropId != ItemId::NONE) {
+            droppedItems.spawn(ItemStack::make(dropId, 1), glm::vec3(pos),
+                               {randRange(rngState, -1.f, 1.f), -2.f, randRange(rngState, -1.f, 1.f)}, 0.25f);
+          }
+        }
+        const BlockState placed = (held.id == ItemId::WATER_BUCKET) ? BlockState::WATER : BlockState::LAVA;
+        world.setBlock(pos, placed);
+        broadcastBlockUpdate(pos, placed);
+        blockPhysics.notifyAround(world, pos);
+        if (!p.creative) {
+          held = ItemStack::make(ItemId::BUCKET, 1);
+          sendSelfState(p);
+        }
+      }
+    }
+    break;
+  }
+
   default:
     break;
   }
@@ -1160,7 +1222,7 @@ void GameServer::tickOnce(float dt) {
 
     const BlockState feetBlock = world.blockAtPosition(p.feet - glm::vec3{0.f, 0.3f, 0.f});
     const BlockState bodyBlock = world.blockAtPosition(p.feet - glm::vec3{0.f, 1.0f, 0.f});
-    const bool inLava = (feetBlock == BlockState::LAVA || bodyBlock == BlockState::LAVA);
+    const bool inLava = isLava(feetBlock) || isLava(bodyBlock);
 
     const float prevHealth = p.vitals.health;
     const float prevHunger = p.vitals.hunger;
@@ -1208,6 +1270,19 @@ void GameServer::tickOnce(float dt) {
         if (tickCount % 4 == 0)
           syncContainerViewers(pos);
       });
+
+  // Tick falling blocks (sand/gravel) and flowing water/lava + water-lava reactions.
+  {
+    std::vector<std::pair<glm::ivec3, BlockState>> physEdits;
+    std::vector<std::pair<glm::vec3, ItemStack>> physDrops;
+    blockPhysics.tick(dt, world, physEdits, physDrops);
+    for (const auto &[epos, estate] : physEdits)
+      broadcastBlockUpdate(epos, estate);
+    for (const auto &[dpos, dstack] : physDrops) {
+      droppedItems.spawn(dstack, dpos,
+                         {randRange(rngState, -1.2f, 1.2f), -2.5f, randRange(rngState, -1.2f, 1.2f)}, 0.25f);
+    }
+  }
 
   droppedItems.update(dt, world);
   mobs.update(dt, world, playerPositions, daylight);

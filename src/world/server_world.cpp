@@ -66,19 +66,10 @@ bool ServerWorld::breakBlock(glm::ivec3 pos, std::vector<BrokenBlock> *brokenOut
   if (brokenOut)
     brokenOut->push_back({pos, current});
 
-  // -Y is up: (0, -1, 0) is the block above.
-  static constexpr glm::ivec3 WATER_SOURCES[] = {{0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
-  BlockState replacement = BlockState::AIR;
-  for (const glm::ivec3 &offset : WATER_SOURCES) {
-    const glm::ivec3 n = pos + offset;
-    if (getBlock(n.x, n.y, n.z) == BlockState::WATER) {
-      replacement = BlockState::WATER;
-      break;
-    }
-  }
-  setBlock(pos, replacement);
+  // BlockPhysics handles water/lava flowing into newly opened spaces naturally.
+  setBlock(pos, BlockState::AIR);
   if (editsOut)
-    editsOut->emplace_back(pos, replacement);
+    editsOut->emplace_back(pos, BlockState::AIR);
 
   const glm::ivec3 above = pos + glm::ivec3{0, -1, 0};
   const BlockState aboveState = getBlock(above.x, above.y, above.z);

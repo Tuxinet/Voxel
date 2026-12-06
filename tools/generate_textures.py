@@ -1177,6 +1177,30 @@ def build_items():
         "S": (222, 186, 126),
     }))
 
+    # Buckets
+    bucket_mask = [
+        "................",
+        "................",
+        "....HHHHHHHH....",
+        "...HhhhhhhhhH...",
+        "..HHFFffffFFHH..",
+        "..HFFFFFFFFFFH..",
+        "..HhhhhhhhhhhH..",
+        "...HHHHHHHHHH...",
+        "...HhhHHHHDDH...",
+        "...HhhHHHHDDH...",
+        "....HhHHHHDD....",
+        "....HhHHHHDD....",
+        ".....HHDDDD.....",
+        "......DDDD......",
+        "................",
+        "................",
+    ]
+    iron_b = {"h": (244, 246, 250), "H": (196, 202, 210), "D": (122, 128, 138)}
+    add("BUCKET", draw_mask(bucket_mask, {**iron_b, "F": (96, 100, 108), "f": (72, 76, 84)}))
+    add("WATER_BUCKET", draw_mask(bucket_mask, {**iron_b, "F": (48, 132, 232), "f": (118, 192, 252)}))
+    add("LAVA_BUCKET", draw_mask(bucket_mask, {**iron_b, "F": (242, 112, 24), "f": (255, 224, 92)}))
+
     return items
 
 

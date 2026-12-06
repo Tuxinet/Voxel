@@ -40,6 +40,9 @@ enum BlockState : uint8_t {
   COAL_BLOCK, COPPER_BLOCK, IRON_BLOCK, GOLD_BLOCK, DIAMOND_BLOCK,
   HAY_BALE, WOOL_WHITE, CAMPFIRE,
   TORCH_WALL_PX, TORCH_WALL_NX, TORCH_WALL_PZ, TORCH_WALL_NZ,
+  // Flowing fluids (1..7 horizontal water spread, 8 falling; 1..3 lava spread, 4 falling)
+  WATER_FLOW_1, WATER_FLOW_2, WATER_FLOW_3, WATER_FLOW_4, WATER_FLOW_5, WATER_FLOW_6, WATER_FLOW_7, WATER_FALL,
+  LAVA_FLOW_1, LAVA_FLOW_2, LAVA_FLOW_3, LAVA_FALL,
   BLOCK_STATE_COUNT
 };
 static_assert(BLOCK_STATE_COUNT <= 250, "BlockState must fit comfortably inside uint8_t");
@@ -242,6 +245,7 @@ inline const BlockProperties &blockProperties(BlockState state) {
     lava.solid = false;
     lava.breakable = false;
     lava.hardness = -1.f;
+    lava.surfaceDrop = 0.125f;
     lava.emissive = true;
     lava.lightOpacity = 0;
     lava.lightEmission = {15, 9, 3};
@@ -355,12 +359,91 @@ inline const BlockProperties &blockProperties(BlockState state) {
     t[TORCH_WALL_PZ] = torch;
     t[TORCH_WALL_NZ] = torch;
 
+    // Flowing water levels (progressively lower surfaceDrop as stream spreads outward).
+    static constexpr float WATER_DROPS[7] = {0.22f, 0.34f, 0.46f, 0.58f, 0.70f, 0.80f, 0.88f};
+    for (int i = 0; i < 7; i++) {
+      BlockProperties wf = water;
+      wf.name = "Flowing Water";
+      wf.surfaceDrop = WATER_DROPS[i];
+      t[static_cast<size_t>(WATER_FLOW_1) + i] = wf;
+    }
+    {
+      BlockProperties wfall = water;
+      wfall.name = "Falling Water";
+      wfall.surfaceDrop = 0.f;
+      t[WATER_FALL] = wfall;
+    }
+
+    // Flowing lava levels (spreads 3 blocks horizontally in overworld).
+    static constexpr float LAVA_DROPS[3] = {0.30f, 0.52f, 0.74f};
+    for (int i = 0; i < 3; i++) {
+      BlockProperties lf = lava;
+      lf.name = "Flowing Lava";
+      lf.surfaceDrop = LAVA_DROPS[i];
+      t[static_cast<size_t>(LAVA_FLOW_1) + i] = lf;
+    }
+    {
+      BlockProperties lfall = lava;
+      lfall.name = "Falling Lava";
+      lfall.surfaceDrop = 0.f;
+      t[LAVA_FALL] = lfall;
+    }
+
     return t;
   }();
   return table[state];
 }
 
+inline bool isWater(BlockState state) {
+  return state == BlockState::WATER ||
+         (state >= BlockState::WATER_FLOW_1 && state <= BlockState::WATER_FALL);
+}
+inline bool isLava(BlockState state) {
+  return state == BlockState::LAVA ||
+         (state >= BlockState::LAVA_FLOW_1 && state <= BlockState::LAVA_FALL);
+}
+inline bool sameFluid(BlockState a, BlockState b) {
+  return (isWater(a) && isWater(b)) || (isLava(a) && isLava(b));
+}
 inline bool isFluid(BlockState state) { return blockProperties(state).absorption > 0.f; }
+inline bool isLiquid(BlockState state) { return isWater(state) || isLava(state); }
+inline bool hasGravity(BlockState state) {
+  return state == BlockState::SAND || state == BlockState::RED_SAND || state == BlockState::GRAVEL;
+}
+// Water flow level: 0 = source, 1..7 = horizontal flow, 8 = falling, -1 = not water.
+inline int waterLevel(BlockState state) {
+  if (state == BlockState::WATER)
+    return 0;
+  if (state >= BlockState::WATER_FLOW_1 && state <= BlockState::WATER_FLOW_7)
+    return 1 + (static_cast<int>(state) - static_cast<int>(BlockState::WATER_FLOW_1));
+  if (state == BlockState::WATER_FALL)
+    return 8;
+  return -1;
+}
+inline BlockState waterStateForLevel(int level) {
+  if (level <= 0)
+    return BlockState::WATER;
+  if (level <= 7)
+    return static_cast<BlockState>(static_cast<int>(BlockState::WATER_FLOW_1) + (level - 1));
+  return BlockState::WATER_FALL;
+}
+// Lava flow level: 0 = source, 1..3 = horizontal flow, 4 = falling, -1 = not lava.
+inline int lavaLevel(BlockState state) {
+  if (state == BlockState::LAVA)
+    return 0;
+  if (state >= BlockState::LAVA_FLOW_1 && state <= BlockState::LAVA_FLOW_3)
+    return 1 + (static_cast<int>(state) - static_cast<int>(BlockState::LAVA_FLOW_1));
+  if (state == BlockState::LAVA_FALL)
+    return 4;
+  return -1;
+}
+inline BlockState lavaStateForLevel(int level) {
+  if (level <= 0)
+    return BlockState::LAVA;
+  if (level <= 3)
+    return static_cast<BlockState>(static_cast<int>(BlockState::LAVA_FLOW_1) + (level - 1));
+  return BlockState::LAVA_FALL;
+}
 inline bool isPlant(BlockState state) { return blockProperties(state).shape == BlockShape::Cross; }
 inline bool isTorch(BlockState state) { return blockProperties(state).shape == BlockShape::Torch; }
 
@@ -396,16 +479,21 @@ inline void blockSelectionBounds(BlockState state, glm::vec3 &lo, glm::vec3 &hi)
 
 // Should `self` emit the face it shares with `neighbor`?
 inline bool shouldEmitFace(BlockState self, BlockState neighbor) {
+  if (sameFluid(self, neighbor))
+    return false; // no internal seams between source and flowing water/lava
   if (blockProperties(neighbor).shape != BlockShape::Cube)
     return true; // plants and torches don't cover anything
+  // Lowered lava surface next to full solid block? Wait: solid neighbor with surfaceDrop > 0 (lava)
+  // should NOT hide faces of adjacent solid blocks above its lowered surface.
+  if (isLava(neighbor) && !isLava(self))
+    return true;
   switch (blockProperties(neighbor).layer) {
   case RenderLayer::None:
     return true; // facing air
   case RenderLayer::Solid:
     return false; // hidden behind an opaque block
   default:
-    // Neighbor is see-through: show our face, except between two identical blocks
-    // (no internal water-water faces).
+    // Neighbor is see-through: show our face, except between two identical blocks.
     return self != neighbor;
   }
 }
