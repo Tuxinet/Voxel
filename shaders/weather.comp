@@ -16,7 +16,8 @@ layout(set = 1, binding = 1) uniform sampler2D sceneDepth; // render resolution
 layout(std430, set = 1, binding = 2) readonly buffer WeatherData {
   vec4 header;     // xy: rain map origin (world x, z), z: bolt segment count, w: rain map size
   vec4 boltColor;  // rgb: core radiance
-  vec4 segments[2 * 96]; // per segment: (a.xyz, width), (b.xyz, brightness)
+  vec4 groups[24]; // bounding sphere (xyz, radius) of each run of 16 segments
+  vec4 segments[2 * 384]; // per segment: (a.xyz, width), (b.xyz, brightness)
   float rainTop[]; // per column [x][z]: world y of the highest rain-stopping face (-Y is up)
 } weather;
 
@@ -96,28 +97,52 @@ void main() {
   }
 
   // --- Lightning bolts ---
+  // The channel is a white-hot core with a blue-violet corona. Air and rain between the bolt and
+  // the camera dim the core and scatter it into a wider, softer glow, so distant bolts in heavy
+  // rain look diffuse while close ones stay razor sharp.
   int count = int(weather.header.z);
   if (count > 0) {
-    float glow = 0.0;
-    for (int i = 0; i < count; i++) {
-      vec4 a = weather.segments[2 * i];
-      vec4 b = weather.segments[2 * i + 1];
-      vec3 ba = b.xyz - a.xyz;
-      vec3 w0 = a.xyz - cam;
-      float A = dot(ba, ba), B = dot(ba, dir), D = dot(ba, w0), E = dot(dir, w0);
-      float denom = A - B * B;
-      float s = denom > 1e-6 ? clamp((B * E - D) / denom, 0.0, 1.0) : 0.0;
-      vec3 q = a.xyz + s * ba;
-      float t = max(dot(q - cam, dir), 0.0);
-      if (t > sceneDist)
+    // Max, not sum, over segments: neighbouring segments share their endpoints, and summing
+    // would double the brightness at every kink.
+    float core = 0.0, glow = 0.0;
+    bool underwater = ubo.fogParams.z > 0.5;
+    float fogStart = ubo.fogParams.x, fogRange = max(ubo.fogParams.y - ubo.fogParams.x, 1.0);
+    int groupCount = (count + 15) / 16;
+    for (int g = 0; g < groupCount; g++) {
+      vec4 G = weather.groups[g];
+      vec3 oc = G.xyz - cam;
+      float tc = dot(oc, dir);
+      if (tc < -G.w || tc - G.w > sceneDist)
         continue;
-      float dist = length(q - (cam + t * dir));
-      float width = max(a.w, t * 0.0009); // stays at least ~1-2 px wide far away
-      float core = exp(-(dist * dist) / (width * width));
-      float halo = 0.02 * exp(-dist / (width * 4.0 + t * 0.002));
-      glow += (core + halo) * b.w;
+      float margin = G.w + 3.0 + max(tc, 0.0) * 0.03;
+      if (dot(oc, oc) - tc * tc > margin * margin)
+        continue;
+      int end = min(count, g * 16 + 16);
+      for (int i = g * 16; i < end; i++) {
+        vec4 a = weather.segments[2 * i];
+        vec4 b = weather.segments[2 * i + 1];
+        vec3 ba = b.xyz - a.xyz;
+        vec3 w0 = a.xyz - cam;
+        float A = dot(ba, ba), B = dot(ba, dir), D = dot(ba, w0), E = dot(dir, w0);
+        float denom = A - B * B;
+        float s = denom > 1e-6 ? clamp((B * E - D) / denom, 0.0, 1.0) : 0.0;
+        vec3 q = a.xyz + s * ba;
+        float t = max(dot(q - cam, dir), 0.0);
+        if (t > sceneDist)
+          continue;
+        float dist = length(q - (cam + t * dir));
+        float haze = underwater ? 1.0 : clamp((t - fogStart) / fogRange, 0.0, 1.0);
+        float scatter = 1.0 + 3.0 * haze + 1.5 * rain;
+        float width = max(a.w, t * 0.0007); // stays ~1 px wide far away
+        float x = dist / width;
+        float att = 1.0 - 0.88 * haze;
+        core = max(core, exp(-x * x) * b.w * att);
+        float coronaWidth = (width * 3.5 + t * 0.0015) * scatter;
+        // A wider scattered glow spreads the same light thinner, so its peak barely grows.
+        glow = max(glow, (0.22 * exp(-dist / (width * 2.5)) * att + 0.018 * (1.0 + 0.4 * haze) * exp(-dist / coronaWidth)) * b.w);
+      }
     }
-    color.rgb += weather.boltColor.rgb * glow;
+    color.rgb += weather.boltColor.rgb * core + weather.boltColor.rgb * vec3(0.62, 0.66, 1.0) * glow;
   }
 
   imageStore(hdrImage, pixel, color);

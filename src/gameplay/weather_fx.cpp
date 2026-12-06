@@ -44,51 +44,126 @@ float WeatherFx::strokeEnvelope(float age) {
   return std::min(e, 1.2f);
 }
 
-std::vector<WeatherFx::Segment> WeatherFx::makeBolt(glm::vec3 strike, uint32_t seed) {
-  uint32_t s = seed * 2654435761u + 1u;
-  std::vector<Segment> out;
-  // Main channel from the cloud base down to the strike: a jagged walk pulled towards the target.
-  const glm::vec3 top{strike.x + randomRange(s, -45.f, 45.f), CLOUD_BASE_Y, strike.z + randomRange(s, -45.f, 45.f)};
-  // Tortuous like the real thing: each short step kinks sideways by up to ~40 degrees (weakly
-  // correlated), on top of a slow large-scale meander.
-  constexpr int STEPS = 46;
-  const float stepLength = glm::length(strike - top) / STEPS;
-  const glm::vec2 meanderPhase{randomRange(s, 0.f, 6.28f), randomRange(s, 0.f, 6.28f)};
-  const float meanderSize = randomRange(s, 8.f, 22.f);
-  std::vector<glm::vec3> points;
-  glm::vec2 offset{0.f}, kink{0.f};
-  for (int i = 0; i <= STEPS; i++) {
-    const float t = static_cast<float>(i) / STEPS;
-    glm::vec3 p = glm::mix(top, strike, t);
-    const float freedom = std::sin(t * 3.14159265f); // pinned at both ends
-    kink = kink * 0.3f + glm::vec2{randomRange(s, -1.f, 1.f), randomRange(s, -1.f, 1.f)} * stepLength * 0.85f;
-    offset += kink;
-    offset *= 0.93f; // drift back towards the straight line so it still lands on target
-    const glm::vec2 meander = meanderSize * glm::vec2{std::sin(t * 5.1f + meanderPhase.x), std::sin(t * 4.3f + meanderPhase.y)};
-    p.x += (offset.x + meander.x) * freedom;
-    p.z += (offset.y + meander.y) * freedom;
-    p.y += randomRange(s, -0.3f, 0.3f) * stepLength * freedom;
-    points.push_back(p);
-  }
-  for (int i = 0; i < STEPS; i++)
-    out.push_back({glm::vec4{points[i], 0.14f}, glm::vec4{points[i + 1], 1.f}});
+namespace {
 
-  // Branches from the upper part of the channel, fading out sideways and down.
-  const int branches = 3 + static_cast<int>(nextRandom(s) % 4);
-  for (int b = 0; b < branches && out.size() < MAX_SEGMENTS - 12; b++) {
-    const int from = static_cast<int>(randomRange(s, 2.f, STEPS * 0.7f));
-    glm::vec3 p = points[from];
-    glm::vec3 dir = glm::normalize(glm::vec3{randomRange(s, -1.f, 1.f), randomRange(s, 0.6f, 1.4f), randomRange(s, -1.f, 1.f)});
-    const int length = 5 + static_cast<int>(nextRandom(s) % 8);
-    for (int i = 0; i < length; i++) {
-      const float fade = 1.f - static_cast<float>(i) / length;
-      dir = glm::normalize(dir + glm::vec3{randomRange(s, -0.9f, 0.9f), randomRange(s, 0.f, 0.5f), randomRange(s, -0.9f, 0.9f)});
-      const glm::vec3 next = p + dir * randomRange(s, 4.f, 8.f);
-      out.push_back({glm::vec4{p, 0.07f * fade + 0.03f}, glm::vec4{next, 0.45f * fade}});
-      p = next;
+// Jagged path from a to b: recursive midpoint displacement perpendicular to each piece,
+// proportional to its length, so the bolt kinks by a similar angle (~20-30 deg) at most scales
+// like a real channel; the two coarsest levels are calmer so the overall course stays readable.
+// Returns 2^levels + 1 points.
+std::vector<glm::vec3> fractalPath(glm::vec3 a, glm::vec3 b, int levels, float roughness, uint32_t &s) {
+  std::vector<glm::vec3> points{a, b};
+  for (int level = 0; level < levels; level++) {
+    std::vector<glm::vec3> next;
+    next.reserve(points.size() * 2);
+    for (size_t i = 0; i + 1 < points.size(); i++) {
+      const glm::vec3 p = points[i], q = points[i + 1];
+      const glm::vec3 d = q - p;
+      const float length = glm::length(d);
+      glm::vec3 r{randomRange(s, -1.f, 1.f), randomRange(s, -1.f, 1.f), randomRange(s, -1.f, 1.f)};
+      if (length > 1e-4f)
+        r -= d * (glm::dot(r, d) / (length * length)); // perpendicular part
+      next.push_back(p);
+      const float scale = level == 0 ? 0.45f : level == 1 ? 0.7f : 1.f;
+      next.push_back(0.5f * (p + q) + r * (length * roughness * scale));
+    }
+    next.push_back(points.back());
+    points = std::move(next);
+  }
+  return points;
+}
+
+} // namespace
+
+float WeatherFx::Bolt::envelope(float t, bool mainChannel) const {
+  // Return strokes: the first lights the whole tree; later ones (dart leaders) only retrace the
+  // main channel, which is why branches flash once while the trunk keeps flickering.
+  float e = 0.f;
+  for (size_t i = 0; i < strokes.size(); i++) {
+    const Stroke &k = strokes[i];
+    if (t < k.start || (!mainChannel && i > 0))
+      continue;
+    const float x = t - k.start;
+    e += k.amplitude * std::min(1.f, x / 0.004f) * std::exp(-x * k.decay);
+  }
+  return std::min(e, 1.3f);
+}
+
+WeatherFx::Bolt WeatherFx::makeBolt(glm::vec3 strike, uint32_t seed) {
+  uint32_t s = seed * 2654435761u + 1u;
+  Bolt bolt;
+  bolt.strike = strike;
+
+  // Main channel: from inside the cloud base, wandering sideways, down to the strike.
+  const glm::vec3 top{strike.x + randomRange(s, -60.f, 60.f), CLOUD_BASE_Y - 6.f, strike.z + randomRange(s, -60.f, 60.f)};
+  const std::vector<glm::vec3> trunk = fractalPath(top, strike, 7, 0.23f, s); // 128 segments
+  std::vector<float> trunkDistance{0.f};
+  for (size_t i = 1; i < trunk.size(); i++)
+    trunkDistance.push_back(trunkDistance.back() + glm::length(trunk[i] - trunk[i - 1]));
+  const float trunkLength = trunkDistance.back();
+
+  auto addPath = [&](const std::vector<glm::vec3> &path, float startDistance, float width, float brightness,
+                     float endBrightness, uint8_t order) {
+    float travelled = startDistance;
+    const size_t n = path.size() - 1;
+    for (size_t i = 0; i < n && bolt.segments.size() < MAX_SEGMENTS; i++) {
+      const float f = static_cast<float>(i) / n;
+      // Luminous "beads": the brightness varies along the channel.
+      const float bead = randomRange(s, 0.7f, 1.f);
+      float b = glm::mix(brightness, endBrightness, f) * bead;
+      // The top fades into the cloud base.
+      b *= std::clamp((path[i].y - (CLOUD_BASE_Y - 6.f)) / 18.f, 0.f, 1.f) * 0.85f + 0.15f;
+      bolt.segments.push_back({glm::vec4{path[i], glm::mix(width, width * 0.5f, f)}, glm::vec4{path[i + 1], b}});
+      bolt.arrival.push_back(std::min(travelled / trunkLength, 1.f));
+      bolt.branch.push_back(order);
+      travelled += glm::length(path[i + 1] - path[i]);
+    }
+  };
+  addPath(trunk, 0.f, 0.13f, 1.f, 1.f, 0);
+
+  // Branches: the stepped leader forks many times on the way down; the forks head down and out
+  // and die out before reaching the ground. Mostly from the upper part of the channel.
+  const int branchCount = 8 + static_cast<int>(nextRandom(s) % 8);
+  for (int b = 0; b < branchCount && bolt.segments.size() + 8 <= MAX_SEGMENTS; b++) {
+    const float along = std::pow(random01(s), 1.4f) * 0.85f;
+    const size_t from = std::min(trunk.size() - 2, static_cast<size_t>(along * (trunk.size() - 1)));
+    const glm::vec3 start = trunk[from];
+    // Branches head downwards (+Y) whatever the local kink of the trunk is doing.
+    const glm::vec3 local = glm::normalize(trunk[std::min(from + 8, trunk.size() - 1)] - start);
+    const glm::vec3 down = glm::normalize(local + glm::vec3{0.f, 1.6f, 0.f});
+    glm::vec3 out{randomRange(s, -1.f, 1.f), 0.f, randomRange(s, -1.f, 1.f)};
+    out = glm::normalize(out - down * glm::dot(out, down) + glm::vec3{1e-4f, 0.f, 0.f});
+    const float angle = glm::radians(randomRange(s, 18.f, 50.f));
+    const glm::vec3 dir = glm::normalize(down * std::cos(angle) + out * std::sin(angle));
+    const float length = randomRange(s, 15.f, 65.f) * (1.f - 0.55f * along);
+    const glm::vec3 end = start + dir * length;
+    const int levels = length > 40.f ? 5 : 4;
+    const std::vector<glm::vec3> path = fractalPath(start, end, levels, 0.32f, s);
+    addPath(path, trunkDistance[from], 0.07f, randomRange(s, 0.3f, 0.5f), 0.08f, 1);
+
+    // An occasional fork of the fork.
+    if (length > 35.f && random01(s) < 0.45f && bolt.segments.size() + 4 <= MAX_SEGMENTS) {
+      const size_t at = path.size() / 3 + nextRandom(s) % (path.size() / 3);
+      const glm::vec3 subDir =
+          glm::normalize(dir + glm::vec3{randomRange(s, -0.8f, 0.8f), randomRange(s, 0.3f, 0.8f), randomRange(s, -0.8f, 0.8f)});
+      const std::vector<glm::vec3> sub = fractalPath(path[at], path[at] + subDir * length * randomRange(s, 0.3f, 0.5f), 3, 0.32f, s);
+      addPath(sub, trunkDistance[from] + length * static_cast<float>(at) / (path.size() - 1), 0.05f, 0.18f, 0.04f, 2);
     }
   }
-  return out;
+
+  // Timing: the faint leader takes tens of ms to reach the ground, then 1-5 return strokes
+  // 35-100 ms apart, sometimes with a slowly decaying continuing current.
+  bolt.leaderTime = randomRange(s, 0.05f, 0.09f);
+  const int strokes = 1 + static_cast<int>(std::min(random01(s), random01(s)) * 5.f);
+  float t = 0.f;
+  for (int i = 0; i < strokes; i++) {
+    const float amplitude = i == 0 ? 1.f : randomRange(s, 0.45f, 0.9f);
+    bolt.strokes.push_back({t, amplitude, randomRange(s, 18.f, 32.f)});
+    if (random01(s) < 0.18f) // continuing current
+      bolt.strokes.push_back({t + 0.01f, amplitude * 0.22f, randomRange(s, 4.f, 7.f)});
+    t += randomRange(s, 0.035f, 0.1f);
+  }
+  bolt.lifetime = bolt.leaderTime + t + 0.45f;
+  return bolt;
 }
 
 void WeatherFx::update(float dt, GameClient &client, LveWorld &world, glm::vec3 camera, bool active,
@@ -109,12 +184,10 @@ void WeatherFx::update(float dt, GameClient &client, LveWorld &world, glm::vec3 
   for (const GameClient::LightningEvent &e : client.takeLightning()) {
     if (!active)
       continue;
-    Bolt bolt;
-    bolt.strike = e.strike;
+    Bolt bolt = makeBolt(e.strike, e.seed);
     bolt.distance = glm::length(e.strike - camera);
-    bolt.segments = makeBolt(e.strike, e.seed);
-    bolts.push_back(std::move(bolt));
     thunder.push_back({bolt.distance / SPEED_OF_SOUND, bolt.distance, e.seed});
+    bolts.push_back(std::move(bolt));
   }
 
   // Sheet lightning: flashes inside distant clouds, no visible channel.
@@ -135,22 +208,34 @@ void WeatherFx::update(float dt, GameClient &client, LveWorld &world, glm::vec3 
   skyFlash = 0.f;
   lightRadiance = glm::vec3{0.f};
   frameSegments.clear();
+  frameGroups.clear();
   float strongest = 0.f;
   for (auto it = bolts.begin(); it != bolts.end();) {
     it->age += dt;
-    if (it->age > 0.9f) {
+    if (it->age > it->lifetime) {
       it = bolts.erase(it);
       continue;
     }
-    const float envelope = strokeEnvelope(it->age);
-    // The channel stays faintly visible between strokes.
-    const float visible = std::max(envelope, 0.12f * (1.f - it->age / 0.9f));
-    for (const Segment &segment : it->segments) {
-      if (frameSegments.size() >= MAX_SEGMENTS)
-        break;
-      Segment out = segment;
-      out.b.w *= visible;
-      frameSegments.push_back(out);
+    const float t = it->age - it->leaderTime; // < 0 while the leader is still coming down
+    const float envelope = t < 0.f ? 0.f : it->envelope(t, true);
+    const float branchEnvelope = t < 0.f ? 0.f : it->envelope(t, false);
+    // Hot channel afterglow, fading over the bolt's life.
+    const float afterglow = 0.05f * std::max(0.f, 1.f - it->age / it->lifetime);
+    for (size_t i = 0; i < it->segments.size() && frameSegments.size() < MAX_SEGMENTS; i++) {
+      float level;
+      if (t < 0.f) {
+        // Stepped leader: dim, growing down; its tip is brightest.
+        const float front = it->age / it->leaderTime;
+        if (it->arrival[i] > front)
+          continue;
+        level = 0.05f + 0.25f * std::exp(-(front - it->arrival[i]) * 18.f);
+      } else {
+        level = std::max(it->branch[i] == 0 ? envelope : branchEnvelope, afterglow);
+      }
+      Segment out = it->segments[i];
+      out.b.w *= level;
+      if (out.b.w > 0.002f)
+        frameSegments.push_back(out);
     }
     const float sky = envelope * std::clamp(320.f / (it->distance + 80.f), 0.15f, 2.f);
     skyFlash += sky;
@@ -163,6 +248,19 @@ void WeatherFx::update(float dt, GameClient &client, LveWorld &world, glm::vec3 
       lightRadiance = FLASH_COLOUR * scene;
     }
     ++it;
+  }
+  // Culling groups for weather.comp.
+  for (size_t g = 0; g < frameSegments.size(); g += SEGMENT_GROUP) {
+    glm::vec3 lo{1e9f}, hi{-1e9f};
+    float width = 0.f;
+    for (size_t i = g; i < std::min(frameSegments.size(), g + SEGMENT_GROUP); i++) {
+      for (const glm::vec3 p : {glm::vec3{frameSegments[i].a}, glm::vec3{frameSegments[i].b}}) {
+        lo = glm::min(lo, p);
+        hi = glm::max(hi, p);
+      }
+      width = std::max(width, frameSegments[i].a.w);
+    }
+    frameGroups.push_back(glm::vec4{0.5f * (lo + hi), 0.5f * glm::length(hi - lo) + width});
   }
   if (sheetAge < 0.8f) {
     const float sheet = 0.6f * strokeEnvelope(sheetAge) * std::clamp(320.f / (sheetDistance + 80.f), 0.15f, 1.f);
