@@ -1,0 +1,81 @@
+#pragma once
+
+#include "game/dropped_items.hpp"
+#include "game/mob_sim.hpp"
+#include "gameplay/mob_system.hpp" // reuses EntityDraw, EntityInstance
+#include "net/protocol.hpp"
+#include "world/lve_world.hpp"
+
+// libs
+#include <glm/glm.hpp>
+
+// std
+#include <array>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
+
+namespace lve {
+
+// Renders all dynamic world entities from authoritative server snapshots via the existing
+// ChunkRenderSystem::renderEntities & RtScene pipelines:
+//  - BALLEFAR (underground mob with two-bone IK lighter + dynamic flame light)
+//  - WildBoar (surface wildlife)
+//  - Remote players (articulated avatars with distinct shirt colours)
+//  - 3D dropped items (spinning, bobbing miniature blocks/items on the ground)
+class EntityRenderer {
+public:
+  struct Light {
+    glm::vec3 position;
+    glm::vec3 radiance;
+  };
+
+  EntityRenderer(LveDevice &device, LveUploadQueue &uploadQueue);
+
+  void advanceClock(float dt) { clock += dt; }
+
+  // Raycast client-side against current mob snapshots so left-click picks the targeted mob id.
+  static std::optional<std::pair<uint32_t, float>> raycastMobs(const std::vector<MobSnapshot> &mobs, glm::vec3 origin,
+                                                               glm::vec3 direction, float maxDistance);
+
+  // Builds draw list (with per-entity motion vector history), RT instances, and dynamic lights.
+  void build(LveWorld &world, const std::vector<MobSnapshot> &mobs, const std::vector<RemotePlayerSnapshot> &players,
+             const std::vector<DroppedItem> &drops, std::vector<EntityDraw> &drawsOut,
+             std::vector<EntityInstance> &instancesOut, std::vector<Light> &lightsOut);
+
+private:
+  struct ArmPose {
+    glm::mat4 upper, fore, lighter;
+  };
+
+  ArmPose ballefarRightArmPose(float swing, float raise) const;
+  glm::mat4 mobRootTransform(const MobSnapshot &m) const;
+  std::shared_ptr<ChunkMesh> dropMeshFor(ItemId id);
+
+  LveDevice &device;
+  LveUploadQueue &uploadQueue;
+
+  // BALLEFAR parts
+  std::shared_ptr<ChunkMesh> bfBody, bfHead, bfLeftLeg, bfRightLeg, bfLeftArm, bfRightUpperArm, bfRightForearm,
+      bfRestPose, bfLighter, bfFlame;
+  glm::vec3 bfLeftLegPivot{0.f}, bfRightLegPivot{0.f}, bfLeftArmPivot{0.f}, bfRightArmPivot{0.f}, bfHeadPivot{0.f};
+
+  // WildBoar parts
+  std::shared_ptr<ChunkMesh> boarBody, boarHead, boarLeg, boarRestPose;
+  glm::vec3 boarHeadPivot{0.f};
+
+  // Remote player parts (tinted per player via EntityDraw::tint)
+  std::shared_ptr<ChunkMesh> plBody, plHead, plLeg, plArm, plRestPose;
+
+  // Cached 0.28-block miniature meshes for dropped items (keyed by ItemId).
+  std::map<ItemId, std::shared_ptr<ChunkMesh>> dropMeshes;
+
+  // Motion-vector previous-frame transform history (keyed by unique tagged entity key).
+  std::map<uint64_t, glm::mat4> previousTransforms;
+  float clock = 0.f;
+};
+
+} // namespace lve
