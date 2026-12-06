@@ -300,6 +300,12 @@ Minecraft-style. Each block type has an entry in `blockProperties()` (`block_typ
 with helpers (`block_props::cube(...)`, `plant(...)`): render layer, top/side/bottom tile, RGBA
 tint, `surfaceDrop`, `absorption` (fluids), `shape` (`Cube` or `Cross` = two crossed quads for
 plants), `solid` (collision), `breakable`, `biomeTint`. Adding a block = enum value + table entry.
+- **Block ids are 16 bits** (`enum BlockState : uint16_t`), capped at `MAX_BLOCK_STATES` = 2048 (11 bits)
+  because that's what the renderer carries: `ChunkVertex` stores bits 0-7 in `blockId` and bits 8-10
+  in bits 5-7 of `normalUv` (`setNormalUvBlock`; shaders `chunk_vertex.glsl`,
+  `rt_common.glsl::packedVertexBlock`), and the G-buffer normal target (RGBA8_UINT) stores bits 8-10
+  in `.x` bits 3-5 (`chunk_common.glsl::gbufferBlock`; never read `.y` directly). The network sends
+  states as u16 (`PROTOCOL_VERSION` 2) and saves since format v4 store u16 (v1-v3 load as u8).
 Plants never hide neighbouring faces, aren't solid, and break along with the block under them.
 
 - **Render layers**: Solid (opaque), Cutout (alpha-test: `chunk.frag` with specialization
@@ -556,9 +562,11 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
 
 - **Pipeline**: `WorldGenerator::generate(cx, cz)` (`world_generator.*`, Vulkan-free, one shared
   const instance owned by `LveWorld`) fills a `ChunkData` (`chunk_data.hpp`): the chunk's
-  32×256×32 blocks plus a one-block border of its neighbours (34×256×34 bytes ≈ 300 KB), so the
-  mesher culls faces at chunk edges with plain array reads. Immutable once made and shared as
-  `shared_ptr<const ChunkData>`.
+  32×256×32 blocks plus a one-block border of its neighbours, so the mesher culls faces at chunk
+  edges with plain array reads. Blocks are palette-compressed (`ChunkData::assign`: 1 byte per block
+  + a palette of ≤ 256 `BlockState`s, ≈ 300 KB; full u16 array if a chunk ever has more kinds); read
+  them with `get()`/`at()`/`decoded()`. The generator builds a plain `std::vector<BlockState>` and
+  calls `assign` at the end. Immutable once made and shared as `shared_ptr<const ChunkData>`.
 - `LveChunk::data()` generates on first use, under a per-chunk mutex: by a mesh job normally, or
   by the main thread (`LveWorld::getBlock`) if collision/raycasts reach an ungenerated chunk.
   Remeshes reuse it.

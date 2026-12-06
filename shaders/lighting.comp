@@ -41,7 +41,7 @@ void main() {
   vec4 light = texelFetch(gLight, pixel, 0);
   uvec4 normalBlock = texelFetch(gNormal, pixel, 0);
   vec3 n = gbufferNormal(normalBlock);
-  Material material = materials[normalBlock.y];
+  Material material = materials[gbufferBlock(normalBlock)];
 
   float shadow = sunShadow(worldPos, n, viewPos.z, light.x, vec2(pixel));
   vec3 color = shadeDiffuse(albedoAo.rgb, n, light, albedoAo.a, shadow) +

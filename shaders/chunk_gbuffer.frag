@@ -39,7 +39,7 @@ void main() {
   }
   outAlbedo = vec4(min(base.rgb, vec3(1.0)), fragAo);
   outLight = fragLight;
-  outNormal = uvec4(fragNormalIndex, fragBlock, encodeOctahedral(normalize(fragNormalWorld)));
+  outNormal = uvec4(fragNormalIndex | ((fragBlock >> 8) << 3), fragBlock & 255u, encodeOctahedral(normalize(fragNormalWorld)));
   // Subtract the current frame's projection jitter so motion vectors stay jitter-free.
   vec2 now = fragClip.xy / fragClip.w - ubo.jitter.xy, before = fragPreviousClip.xy / fragPreviousClip.w;
   outMotion = vec4((now - before) * 0.5, fragPreviousClip.w, 0.0);

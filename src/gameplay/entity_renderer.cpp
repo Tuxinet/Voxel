@@ -35,8 +35,7 @@ ChunkVertex packVertex(glm::vec3 p, uint32_t normal, glm::vec2 uv, glm::vec3 tin
   v.position[1] = glm::packHalf1x16(p.y);
   v.position[2] = glm::packHalf1x16(p.z);
   v.position[3] = glm::packHalf1x16(static_cast<float>(tile));
-  v.normalUv = static_cast<uint8_t>(normal | (uv.x > 0.5f ? 8u : 0u) | (uv.y > 0.5f ? 16u : 0u));
-  v.blockId = static_cast<uint8_t>(material);
+  v.setNormalUvBlock(normal, uv, static_cast<uint32_t>(material));
   v.ao = 3;
   v.light[0] = 255;
   for (int i = 0; i < 3; i++)

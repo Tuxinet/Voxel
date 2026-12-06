@@ -16,6 +16,8 @@ layout(set = 3, binding = 2) uniform sampler2DArray rtTextures;
 layout(std430, set = 3, binding = 3) readonly buffer LightGrid { uint lightGrid[]; };
 
 // Packed ChunkVertex, 5 words: xy halves, z + tile halves, normalUv|block|fluid|ao, light, tint/2.
+// Block id: low 8 bits in byte 1 of word 2, bits 8-10 in bits 5-7 of byte 0 (normalUv).
+uint packedVertexBlock(uint word) { return ((word >> 8) & 255u) | (((word >> 5) & 7u) << 8); }
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer VertexWords { uint words[]; };
 
 struct SurfaceHit {
@@ -68,7 +70,7 @@ int classifyCandidate(rayQueryEXT q, out vec3 pass, bool fromPlant) {
                           rayQueryGetIntersectionBarycentricsEXT(q, false), firstVertex);
   vec4 texel = textureLod(rtTextures, uvTile, 1.0);
   pass = vec3(1.0);
-  uint block = (v.words[firstVertex + 2u] >> 8) & 255u;
+  uint block = packedVertexBlock(v.words[firstVertex + 2u]);
   if (layer != 2u) {
     if (fromPlant && isPlantBlock(block))
       return 0;
@@ -191,7 +193,7 @@ bool traceClosest(vec3 origin, vec3 dir, float maxT, out SurfaceHit hit, out vec
   float tile = unpackHalf2x16(v.words[base + 1u]).y;
   hit.t = hitT;
   hit.position = origin + dir * hit.t;
-  hit.block = (packedWord >> 8) & 255u;
+  hit.block = packedVertexBlock(packedWord);
   // Object space -> world (chunks are only translated; mobs are rotated instances).
   hit.normal = normalize(mat3(rayQueryGetIntersectionObjectToWorldEXT(q, true)) * NORMALS[packedWord & 7u]);
   if (!isPlantBlock(hit.block) && dot(hit.normal, dir) > 0.0)

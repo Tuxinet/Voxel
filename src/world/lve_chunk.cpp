@@ -211,8 +211,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
     v.position[1] = glm::packHalf1x16(position.y);
     v.position[2] = glm::packHalf1x16(position.z);
     v.position[3] = glm::packHalf1x16(static_cast<float>(tile));
-    v.normalUv = static_cast<uint8_t>(normal | (uv.x > 0.5f ? 8u : 0u) | (uv.y > 0.5f ? 16u : 0u));
-    v.blockId = static_cast<uint8_t>(id);
+    v.setNormalUvBlock(normal, uv, static_cast<uint32_t>(id));
     v.fluidDepth = static_cast<uint8_t>(std::clamp(fluidDepth * 4.f + 0.5f, 0.f, 255.f));
     v.ao = static_cast<uint8_t>(ao);
     for (int i = 0; i < 4; i++) {

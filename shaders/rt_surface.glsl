@@ -9,7 +9,7 @@ bool primarySurface(ivec2 pixel, out vec3 position, out vec3 n, out uvec4 normal
   normalBlock = texelFetch(gNormal, pixel, 0);
   n = gbufferNormal(normalBlock);
   vec3 cameraPos = ubo.invView[3].xyz;
-  bool plant = isPlantBlock(normalBlock.y);
+  bool plant = isPlantBlock(gbufferBlock(normalBlock));
   // Crossed-quad plants store an upward shading normal (0,-1,0) that is NOT their vertical quad
   // normal: flipping it when the camera is below the plant turns them upside-down (unlit).
   // Hollow cutout cubes (leaves, glass) do have geometric normals and can be seen from inside.
@@ -22,7 +22,7 @@ bool primarySurface(ivec2 pixel, out vec3 position, out vec3 n, out uvec4 normal
     // Positions rebuilt from depth are off by up to a few hundredths of a block far away, enough
     // to start rays inside the block (black faces). Cube faces lie exactly on half-integer planes,
     // so snap onto the face plane along the normal (not torches/mobs: not on block faces).
-    if (materials[normalBlock.y].params.z < 0.5) {
+    if (materials[gbufferBlock(normalBlock)].params.z < 0.5) {
       vec3 axis = abs(n);
       vec3 snapped = round(position - 0.5) + 0.5;
       position = mix(position, snapped, axis);

@@ -32,7 +32,7 @@ void main() {
   vec3 light = push.source == 0 ? imageLoad(historyCur, pixel).rgb : imageLoad(filterB, pixel).rgb;
   vec4 albedoAo = texelFetch(gAlbedo, pixel, 0);
   uvec4 normalBlock = texelFetch(gNormal, pixel, 0);
-  Material material = materials[normalBlock.y];
+  Material material = materials[gbufferBlock(normalBlock)];
   vec3 color = albedoAo.rgb * light + albedoAo.rgb * material.emission.rgb * ubo.lightParams.y;
   color = applyFog(color, world, cameraPos, vec2(pixel));
 

@@ -13,8 +13,9 @@ bool isPlantBlock(uint block) { return materials[block].light.w > 0.5; }
 const vec3 NORMALS[6] = vec3[](vec3(0, -1, 0), vec3(0, 1, 0), vec3(-1, 0, 0), vec3(1, 0, 0), vec3(0, 0, 1),
                                vec3(0, 0, -1));
 
-// G-buffer normal (DeferredRenderer::NORMAL_FORMAT, RGBA8_UINT): x = normal index, y = block id;
-// index 7 = custom normal (mobs), octahedral-encoded in z, w.
+// G-buffer normal (DeferredRenderer::NORMAL_FORMAT, RGBA8_UINT): x bits 0-2 = normal index, x bits 3-5
+// = block id bits 8-10, y = block id bits 0-7; index 7 = custom normal (mobs), octahedral-encoded in z, w.
+uint gbufferBlock(uvec4 normalBlock) { return normalBlock.y | (((normalBlock.x >> 3) & 7u) << 8); }
 uvec2 encodeOctahedral(vec3 n) {
   n /= abs(n.x) + abs(n.y) + abs(n.z);
   vec2 e = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);

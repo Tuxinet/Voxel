@@ -11,7 +11,7 @@ namespace lve {
 namespace {
 
 constexpr char MAGIC[4] = {'V', 'X', 'W', '1'};
-constexpr uint32_t FORMAT_VERSION = 3;
+constexpr uint32_t FORMAT_VERSION = 4; // 4: 16-bit block states
 
 template <typename T>
 void writePod(std::ostream &os, const T &v) {
@@ -99,7 +99,7 @@ bool saveWorldToDirectory(const std::string &worldDir, const WorldSaveData &data
     writePod(os, pos.x);
     writePod(os, pos.y);
     writePod(os, pos.z);
-    const uint8_t b = static_cast<uint8_t>(state);
+    const uint16_t b = static_cast<uint16_t>(state);
     writePod(os, b);
   }
 
@@ -189,7 +189,7 @@ bool saveWorldToDirectory(const std::string &worldDir, const WorldSaveData &data
       writePod(os, pos.x);
       writePod(os, pos.y);
       writePod(os, pos.z);
-      const uint8_t b = static_cast<uint8_t>(state);
+      const uint16_t b = static_cast<uint16_t>(state);
       writePod(os, b);
     }
     const uint32_t gBe = static_cast<uint32_t>(data.garage.blockEntities.size());
@@ -255,6 +255,17 @@ bool loadWorldFromDirectory(const std::string &worldDir, WorldSaveData &out) {
   if (!readPod(is, version) || version < 1 || version > FORMAT_VERSION)
     return false;
 
+  // Block states: 1 byte before format 4, 2 bytes since.
+  auto readState = [&](uint16_t &state) {
+    if (version >= 4)
+      return static_cast<bool>(readPod(is, state));
+    uint8_t narrow = 0;
+    if (!readPod(is, narrow))
+      return false;
+    state = narrow;
+    return true;
+  };
+
   out = WorldSaveData{};
   if (!readPod(is, out.seed) || !readPod(is, out.timeOfDay) || !readPod(is, out.tickCount))
     return false;
@@ -265,10 +276,10 @@ bool loadWorldFromDirectory(const std::string &worldDir, WorldSaveData &out) {
   out.edits.reserve(editCount);
   for (uint32_t i = 0; i < editCount; i++) {
     glm::ivec3 pos{};
-    uint8_t b = 0;
-    if (!readPod(is, pos.x) || !readPod(is, pos.y) || !readPod(is, pos.z) || !readPod(is, b))
+    uint16_t b = 0;
+    if (!readPod(is, pos.x) || !readPod(is, pos.y) || !readPod(is, pos.z) || !readState(b))
       return false;
-    if (b < static_cast<uint8_t>(BlockState::BLOCK_STATE_COUNT))
+    if (b < static_cast<uint16_t>(BlockState::BLOCK_STATE_COUNT))
       out.edits.emplace_back(pos, static_cast<BlockState>(b));
   }
 
@@ -365,10 +376,10 @@ bool loadWorldFromDirectory(const std::string &worldDir, WorldSaveData &out) {
     out.garage.edits.reserve(gEdits);
     for (uint32_t i = 0; i < gEdits; i++) {
       glm::ivec3 pos{};
-      uint8_t b = 0;
-      if (!readPod(is, pos.x) || !readPod(is, pos.y) || !readPod(is, pos.z) || !readPod(is, b))
+      uint16_t b = 0;
+      if (!readPod(is, pos.x) || !readPod(is, pos.y) || !readPod(is, pos.z) || !readState(b))
         return false;
-      if (b < static_cast<uint8_t>(BlockState::BLOCK_STATE_COUNT))
+      if (b < static_cast<uint16_t>(BlockState::BLOCK_STATE_COUNT))
         out.garage.edits.emplace_back(pos, static_cast<BlockState>(b));
     }
 

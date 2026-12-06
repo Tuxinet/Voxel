@@ -1346,6 +1346,7 @@ std::shared_ptr<ChunkData> WorldGenerator::generateGarage(int chunkX, int chunkZ
   auto data = std::make_shared<ChunkData>();
   data->chunkX = chunkX;
   data->chunkZ = chunkZ;
+  std::vector<BlockState> out(ChunkData::BLOCK_COUNT, BlockState::AIR);
 
   constexpr int CELL = 20;
   const int gSeed = seed ^ 0x5B414C4C; // "BALL" salt so garage layout differs from overworld hashes
@@ -1385,7 +1386,7 @@ std::shared_ptr<ChunkData> WorldGenerator::generateGarage(int chunkX, int chunkZ
       // Keep spawn bay (0,0) clean of hazards & brightly lit for first arrival.
       const bool originBay = (gx == 0 && gz == 0);
 
-      BlockState *col = &data->blocks[ChunkData::index(px, 0, pz)];
+      BlockState *col = &out[ChunkData::index(px, 0, pz)];
       data->biomes[px * ChunkData::SIZE_Z + pz] = static_cast<uint8_t>(Biome::BallefarGarage);
       data->tints[px * ChunkData::SIZE_Z + pz] = {0.75f, 0.80f, 0.76f};
 
@@ -1619,6 +1620,7 @@ std::shared_ptr<ChunkData> WorldGenerator::generateGarage(int chunkX, int chunkZ
     }
   }
 
+  data->assign(out);
   generateMicros += static_cast<uint64_t>(
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
   generateCount++;
@@ -2172,11 +2174,12 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
   auto data = std::make_shared<ChunkData>();
   data->chunkX = chunkX;
   data->chunkZ = chunkZ;
+  std::vector<BlockState> out(ChunkData::BLOCK_COUNT, BlockState::AIR);
   constexpr int OFFSET = MARGIN - ChunkData::PAD;
   for (int px = 0; px < ChunkData::SIZE_X; px++) {
     for (int pz = 0; pz < ChunkData::SIZE_Z; pz++) {
       const BlockState *src = column(px + OFFSET, pz + OFFSET);
-      std::copy(src, src + CHUNK_SIZE_Y, &data->blocks[ChunkData::index(px, 0, pz)]);
+      std::copy(src, src + CHUNK_SIZE_Y, &out[ChunkData::index(px, 0, pz)]);
       const ColumnInfo &info = columns[(px + OFFSET) * WORK + (pz + OFFSET)];
       data->biomes[px * ChunkData::SIZE_Z + pz] = static_cast<uint8_t>(info.biome);
       data->tints[px * ChunkData::SIZE_Z + pz] = foliageTint(info.climate, info.biome);
@@ -2185,10 +2188,12 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
       for (int y = 126; y < 142; y++) {
         BlockState test;
         if (testStructureBlock(x, y, z, test))
-          data->blocks[ChunkData::index(px, y, pz)] = test;
+          out[ChunkData::index(px, y, pz)] = test;
       }
     }
   }
+
+  data->assign(out);
 
   generateMicros += static_cast<uint64_t>(
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());

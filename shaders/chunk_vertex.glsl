@@ -38,7 +38,7 @@ void main() {
   fragClip = gl_Position;
   fragPreviousClip = ubo.previousViewProjection * (push.previousModelMatrix * vec4(positionTile.xyz, 1.0));
 
-  uint block = packed.y;
+  uint block = packed.y | (((packed.x >> 5) & 7u) << 8); // 11-bit block id (ChunkVertex::setNormalUvBlock)
   Material material = materials[block];
 #ifdef ENTITY
   fragNormalIndex = 7u;

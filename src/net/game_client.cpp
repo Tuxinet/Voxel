@@ -249,8 +249,8 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
     const uint16_t count = r.readU16();
     for (uint16_t i = 0; i < count && r.ok(); i++) {
       const glm::ivec3 pos = r.readIVec3();
-      const uint8_t b = r.readU8();
-      if (r.ok() && b < static_cast<uint8_t>(BlockState::BLOCK_STATE_COUNT))
+      const uint16_t b = r.readU16();
+      if (r.ok() && b < static_cast<uint16_t>(BlockState::BLOCK_STATE_COUNT))
         pendingBlockUpdates.emplace_back(pos, static_cast<BlockState>(b));
     }
     break;
@@ -258,8 +258,8 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
 
   case PacketType::S2C_BlockUpdate: {
     const glm::ivec3 pos = r.readIVec3();
-    const uint8_t b = r.readU8();
-    if (r.ok() && b < static_cast<uint8_t>(BlockState::BLOCK_STATE_COUNT))
+    const uint16_t b = r.readU16();
+    if (r.ok() && b < static_cast<uint16_t>(BlockState::BLOCK_STATE_COUNT))
       pendingBlockUpdates.emplace_back(pos, static_cast<BlockState>(b));
     break;
   }

@@ -62,9 +62,9 @@ void main() {
   vec4 albedoAo = texelFetch(gAlbedo, pixel, 0);
   uvec4 normalBlock = texelFetch(gNormal, pixel, 0);
   vec3 n = gbufferNormal(normalBlock);
-  if (!isPlantBlock(normalBlock.y) && dot(n, cameraPos - world) < 0.0)
+  if (!isPlantBlock(gbufferBlock(normalBlock)) && dot(n, cameraPos - world) < 0.0)
     n = -n; // hollow cutout cubes seen from inside; plants always keep their upward normal
-  Material material = materials[normalBlock.y];
+  Material material = materials[gbufferBlock(normalBlock)];
 
   vec3 color = albedoAo.rgb * light + albedoAo.rgb * material.emission.rgb * ubo.lightParams.y;
   color = applyFog(color, world, cameraPos, 12, mistJitter);

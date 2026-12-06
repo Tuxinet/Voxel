@@ -20,8 +20,8 @@ namespace lve {
 // builds directly.
 struct ChunkVertex {
   uint16_t position[4]; // x, y, z (half floats), w = texture tile (half float, exact integer)
-  uint8_t normalUv;     // bits 0-2 normal index (see NORMALS), bit 3 u, bit 4 v
-  uint8_t blockId;      // BlockState: material table lookup (emission, fluid, ...)
+  uint8_t normalUv;     // bits 0-2 normal index (see NORMALS), bit 3 u, bit 4 v, bits 5-7 block id bits 8-10
+  uint8_t blockId;      // BlockState bits 0-7: material table lookup (emission, fluid, ...)
   uint8_t fluidDepth;   // fluids: blocks of fluid behind the vertex x 4 (0..63.75)
   uint8_t ao;           // ambient occlusion 0 (fully occluded) .. 3 (open)
   uint8_t light[4];     // smooth sky, block r, g, b light, 0..255 (= level / 15)
@@ -31,6 +31,12 @@ struct ChunkVertex {
   static constexpr std::array<glm::vec3, 6> NORMALS = {
       glm::vec3{0.f, -1.f, 0.f}, glm::vec3{0.f, 1.f, 0.f},  glm::vec3{-1.f, 0.f, 0.f},
       glm::vec3{1.f, 0.f, 0.f},  glm::vec3{0.f, 0.f, 1.f}, glm::vec3{0.f, 0.f, -1.f}};
+
+  // Packs normal index, uv corner and the 11-bit block id (shaders: chunkVertexBlock / rt_common).
+  void setNormalUvBlock(uint32_t normal, glm::vec2 uv, uint32_t block) {
+    normalUv = static_cast<uint8_t>(normal | (uv.x > 0.5f ? 8u : 0u) | (uv.y > 0.5f ? 16u : 0u) | ((block >> 8) & 7u) << 5);
+    blockId = static_cast<uint8_t>(block & 255u);
+  }
 
   static std::vector<VkVertexInputBindingDescription> bindingDescriptions();
   static std::vector<VkVertexInputAttributeDescription> attributeDescriptions();

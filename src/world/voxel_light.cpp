@@ -16,8 +16,8 @@ void LightVolume::compute() {
   // Per-block lookup tables (the property structs are big; this loop touches ~1M cells).
   static const auto tables = [] {
     struct Tables {
-      std::array<uint8_t, 256> opacity{};
-      std::array<uint16_t, 256> emission{};
+      std::array<uint8_t, BLOCK_STATE_COUNT> opacity{};
+      std::array<uint16_t, BLOCK_STATE_COUNT> emission{};
     } t;
     for (size_t s = 0; s < static_cast<size_t>(BlockState::BLOCK_STATE_COUNT); s++) {
       const BlockProperties &p = blockProperties(static_cast<BlockState>(s));
@@ -26,7 +26,7 @@ void LightVolume::compute() {
     }
     return t;
   }();
-  auto opacityAt = [&](size_t i) { return tables.opacity[static_cast<uint8_t>(blocks[i])]; };
+  auto opacityAt = [&](size_t i) { return tables.opacity[static_cast<size_t>(blocks[i])]; };
 
   // --- Sky light: straight down from the top until something blocks it. Above the first cell
   // (over all columns) that isn't plain full sky, nothing can change, so the spread below
@@ -91,7 +91,7 @@ void LightVolume::compute() {
   // --- Block light (RGB): spread from emitters.
   queue.clear();
   for (size_t i = 0; i < blocks.size(); i++) {
-    if (const uint16_t e = tables.emission[static_cast<uint8_t>(blocks[i])]) {
+    if (const uint16_t e = tables.emission[static_cast<size_t>(blocks[i])]) {
       block[i] = e;
       queue.push_back(static_cast<uint32_t>(i));
     }

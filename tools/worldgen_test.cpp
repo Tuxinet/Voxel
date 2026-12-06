@@ -20,7 +20,7 @@ int main(int argc, char **argv) {
     auto a = g.generate(cx, cz);
     ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); gens++;
     auto a2 = g.generate(cx, cz);
-    if (a->blocks != a2->blocks) { std::printf("NONDETERMINISTIC chunk %d,%d\n", cx, cz); return 1; }
+    if (a->decoded() != a2->decoded()) { std::printf("NONDETERMINISTIC chunk %d,%d\n", cx, cz); return 1; }
     // neighbours in +x and +z: compare every column both chunks have (their overlap incl. padding)
     for (auto [dx, dz] : {std::pair{1, 0}, std::pair{0, 1}, std::pair{1, 1}}) {
       auto b = g.generate(cx + dx, cz + dz); pairs++;
@@ -50,8 +50,8 @@ int main(int argc, char **argv) {
   for (int cx = -6; cx <= 6; cx += 2) for (int cz = -6; cz <= 6; cz += 2) {
     auto a = gg.generate(cx, cz);
     auto a2 = gg.generate(cx, cz);
-    if (a->blocks != a2->blocks) { std::printf("NONDETERMINISTIC garage chunk %d,%d\n", cx, cz); return 1; }
-    for (const BlockState s : a->blocks) {
+    if (a->decoded() != a2->decoded()) { std::printf("NONDETERMINISTIC garage chunk %d,%d\n", cx, cz); return 1; }
+    for (const BlockState s : a->decoded()) {
       if (s == BlockState::FLUORESCENT_LIGHT) garageLights++;
       if (s == BlockState::CARDBOARD_BOX) garageBoxes++;
     }

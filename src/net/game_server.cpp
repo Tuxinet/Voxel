@@ -423,7 +423,7 @@ void GameServer::broadcastBlockUpdate(Dimension d, glm::ivec3 pos, BlockState st
   ByteWriter w;
   w.writeU8(static_cast<uint8_t>(PacketType::S2C_BlockUpdate));
   w.writeIVec3(pos);
-  w.writeU8(static_cast<uint8_t>(state));
+  w.writeU16(static_cast<uint16_t>(state));
   broadcastToDimension(d, Channel::Reliable, w.buf);
 }
 
@@ -437,7 +437,7 @@ void GameServer::sendEditsToPlayer(const PlayerSession &p, Dimension d) {
     w.writeU16(static_cast<uint16_t>(cnt));
     for (size_t j = 0; j < cnt; j++) {
       w.writeIVec3(allEdits[i + j].first);
-      w.writeU8(static_cast<uint8_t>(allEdits[i + j].second));
+      w.writeU16(static_cast<uint16_t>(allEdits[i + j].second));
     }
     sendToPeer(p.peer, p.isLocal, Channel::Reliable, w.buf);
   }

@@ -16,8 +16,9 @@
 
 namespace lve {
 
-// Block types. The order must match the table in blockProperties(). Must stay <= 255 (uint8_t).
-enum BlockState : uint8_t {
+// Block types. The order must match the table in blockProperties(). 16 bits; at most
+// MAX_BLOCK_STATES (11 bits: chunk vertices and the G-buffer carry 8 + 3 bits of block id).
+enum BlockState : uint16_t {
   AIR, WATER, STONE, DIRT, GRASS, SAND, ICE, GLASS, LEAVES,
   // terrain
   LOG, BIRCH_LOG, AUTUMN_LEAVES, SNOWY_GRASS, SNOW, SNOWY_STONE, GRAVEL, RED_SAND, RED_ROCK, GREYSTONE,
@@ -55,7 +56,8 @@ enum BlockState : uint8_t {
   FIRE,
   BLOCK_STATE_COUNT
 };
-static_assert(BLOCK_STATE_COUNT <= 250, "BlockState must fit comfortably inside uint8_t");
+constexpr size_t MAX_BLOCK_STATES = 2048;
+static_assert(BLOCK_STATE_COUNT < MAX_BLOCK_STATES, "BlockState ids must fit in 11 bits (vertex + G-buffer encoding)");
 
 // How a block's faces are rendered. Each layer gets its own mesh per chunk and its own
 // pipeline, drawn in this order:

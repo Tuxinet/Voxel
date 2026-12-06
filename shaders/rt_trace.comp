@@ -28,7 +28,7 @@ void main() {
     return;
   }
   bool onMob = (normalBlock.x & 7u) == 7u;
-  bool onPlant = isPlantBlock(normalBlock.y);
+  bool onPlant = isPlantBlock(gbufferBlock(normalBlock));
 
   uint rng = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uint(ubo.lightParams.z) * 26699u;
   rng = pcg(rng);
