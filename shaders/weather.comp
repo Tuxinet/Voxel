@@ -1,0 +1,124 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// Rain streaks and lightning bolts, drawn into the display-resolution HDR image after shading,
+// translucent geometry and DLSS (so the upscaler never sees them), before exposure and bloom.
+//
+// Rain: a few cylindrical layers of falling streaks around the camera (screen-stable, with real
+// parallax), cut by the scene depth and by a height map of what stops rain (roofs, leaves).
+// Bolts: line segments with a hot core and a soft halo, depth tested against the scene.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "global_ubo.glsl"
+
+layout(set = 1, binding = 0, rgba16f) uniform image2D hdrImage;
+layout(set = 1, binding = 1) uniform sampler2D sceneDepth; // render resolution
+layout(std430, set = 1, binding = 2) readonly buffer WeatherData {
+  vec4 header;     // xy: rain map origin (world x, z), z: bolt segment count, w: rain map size
+  vec4 boltColor;  // rgb: core radiance
+  vec4 segments[2 * 96]; // per segment: (a.xyz, width), (b.xyz, brightness)
+  float rainTop[]; // per column [x][z]: world y of the highest rain-stopping face (-Y is up)
+} weather;
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float rainTopAt(vec2 xz) {
+  int size = int(weather.header.w);
+  ivec2 c = ivec2(round(xz)) - ivec2(weather.header.xy);
+  if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, ivec2(size))))
+    return 1e4; // outside the map: assume open sky
+  return weather.rainTop[c.x * size + c.y];
+}
+
+void main() {
+  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+  ivec2 size = imageSize(hdrImage);
+  if (any(greaterThanEqual(pixel, size)))
+    return;
+
+  vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+  // The display image is unjittered; the projection carries the DLSS jitter.
+  vec2 ndc = uv * 2.0 - 1.0 + ubo.jitter.xy;
+  float depth = textureLod(sceneDepth, uv, 0.0).r;
+  float sceneDist = 1e9;
+  if (depth < 1.0) {
+    vec4 vp = ubo.inverseProjection * vec4(ndc, depth, 1.0);
+    sceneDist = length(vp.xyz / vp.w);
+  }
+  vec4 far = ubo.inverseProjection * vec4(ndc, 1.0, 1.0);
+  vec3 dir = normalize((ubo.invView * vec4(far.xyz / far.w, 0.0)).xyz);
+  vec3 cam = ubo.invView[3].xyz;
+
+  vec4 color = imageLoad(hdrImage, pixel);
+
+  // --- Rain ---
+  float rain = ubo.weatherParams.x;
+  float horizontal = length(dir.xz);
+  if (rain > 0.005 && ubo.fogParams.z < 0.5 && horizontal > 0.03) {
+    float flash = ubo.weatherParams.z;
+    vec3 rainLight = ubo.ambientUp.rgb * 2.4 + ubo.skyHorizon.rgb * 0.35 + vec3(0.78, 0.84, 1.0) * flash * 0.5;
+    float angle = atan(dir.z, dir.x);
+    for (int i = 0; i < 6; i++) {
+      float r = 1.1 * pow(1.75, float(i)); // 1.1 .. 18 blocks
+      float t = r / horizontal;
+      if (t > sceneDist)
+        break; // layers are sorted by distance
+      vec3 p = cam + dir * t;
+      if (p.y >= rainTopAt(p.xz))
+        continue; // under a roof / below the ground
+      float cellWidth = 0.032 * r + 0.04;
+      float u = angle * r + (p.y - cam.y) * 0.1; // slight wind slant
+      float cell = floor(u / cellWidth);
+      float fx = fract(u / cellWidth);
+      float rnd = hash12(vec2(cell, float(i) * 17.31));
+      if (rnd > 0.3 + 0.6 * rain)
+        continue;
+      float rnd2 = hash12(vec2(cell + 11.7, float(i) * 5.13));
+      float centre = 0.2 + 0.6 * rnd2;
+      float halfWidth = 0.0009 * r / cellWidth; // ~1.5 px at 1080p-ish fov
+      float across = clamp(1.0 - abs(fx - centre) / max(halfWidth, 1e-4), 0.0, 1.0);
+      if (across <= 0.0)
+        continue;
+      float len = 0.35 + 0.1 * r;
+      float spacing = len * (2.2 + 2.5 * rnd2);
+      float v = (p.y - ubo.time * (13.0 + 2.0 * float(i))) / spacing + rnd * 9.0;
+      float along = fract(v) * spacing / len; // 0..1 along the streak while < 1
+      if (along >= 1.0)
+        continue;
+      float streak = smoothstep(0.0, 0.25, along) * (1.0 - along);
+      float alpha = across * streak * rain * 0.32 / (1.0 + 0.3 * float(i));
+      color.rgb = mix(color.rgb, rainLight, alpha);
+    }
+  }
+
+  // --- Lightning bolts ---
+  int count = int(weather.header.z);
+  if (count > 0) {
+    float glow = 0.0;
+    for (int i = 0; i < count; i++) {
+      vec4 a = weather.segments[2 * i];
+      vec4 b = weather.segments[2 * i + 1];
+      vec3 ba = b.xyz - a.xyz;
+      vec3 w0 = a.xyz - cam;
+      float A = dot(ba, ba), B = dot(ba, dir), D = dot(ba, w0), E = dot(dir, w0);
+      float denom = A - B * B;
+      float s = denom > 1e-6 ? clamp((B * E - D) / denom, 0.0, 1.0) : 0.0;
+      vec3 q = a.xyz + s * ba;
+      float t = max(dot(q - cam, dir), 0.0);
+      if (t > sceneDist)
+        continue;
+      float dist = length(q - (cam + t * dir));
+      float width = max(a.w, t * 0.0009); // stays at least ~1-2 px wide far away
+      float core = exp(-(dist * dist) / (width * width));
+      float halo = 0.02 * exp(-dist / (width * 4.0 + t * 0.002));
+      glow += (core + halo) * b.w;
+    }
+    color.rgb += weather.boltColor.rgb * glow;
+  }
+
+  imageStore(hdrImage, pixel, color);
+}

@@ -187,6 +187,8 @@ void LveDebugUi::buildOverlay(const DebugStats &stats) {
     ImGui::Text("Terrain ~%.0f (sea %d)%s", stats.column.shape.baseHeight, SEA_LEVEL,
                 stats.column.shape.islandMask > 0.f ? "  floating island above" : "");
     ImGui::Text("Speed %.2f blocks/s", glm::length(stats.velocity));
+    ImGui::Text("Weather %s  (rain %.2f, storm %.2f, thunder %.2f)", stats.weather, stats.rain, stats.storm,
+                stats.thunder);
     if (stats.underwater)
       ImGui::TextUnformatted("Underwater");
     if (stats.hasTarget)
@@ -327,6 +329,19 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
     if (settings.clouds) {
       ImGui::SliderFloat("Cloud coverage", &settings.cloudCoverage, 0.f, 1.f, "%.2f");
       ImGui::SliderFloat("Cloud speed", &settings.cloudSpeed, 0.f, 5.f, "%.2fx");
+    }
+    {
+      static const char *WEATHER_MODES[] = {"Auto (cycle)", "Clear", "Rain", "Thunderstorm"};
+      ImGui::BeginDisabled(!stats.weatherHost);
+      ImGui::Combo("Weather", &settings.weatherMode, WEATHER_MODES, IM_ARRAYSIZE(WEATHER_MODES));
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Lightning!"))
+        actions.strikeLightning = true;
+      ImGui::EndDisabled();
+      ImGui::Text("Now: %s (rain %.2f, storm %.2f)", stats.weather, stats.rain, stats.storm);
+      ImGui::BeginDisabled(!stats.audioAvailable);
+      ImGui::SliderFloat("Volume", &settings.audioVolume, 0.f, 1.f, "%.2f");
+      ImGui::EndDisabled();
     }
     ImGui::Checkbox("Valley mist", &settings.morningFog);
     ImGui::SameLine();

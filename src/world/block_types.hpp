@@ -51,6 +51,8 @@ enum BlockState : uint8_t {
   // Ballefars Garasje dimension blocks
   GARAGE_CONCRETE, GARAGE_FLOOR, CORRUGATED_METAL, CARDBOARD_BOX, FLUORESCENT_LIGHT, WASHING_MACHINE, OIL_DRUM,
   GARAGE_PORTAL,
+  // Lightning fire (weather): short-lived, spreads to leaves/plants, never saved
+  FIRE,
   BLOCK_STATE_COUNT
 };
 static_assert(BLOCK_STATE_COUNT <= 250, "BlockState must fit comfortably inside uint8_t");
@@ -450,9 +452,34 @@ inline const BlockProperties &blockProperties(BlockState state) {
     portal.emission = {1.55f, 0.62f, 0.12f};
     t[GARAGE_PORTAL] = portal;
 
+    // Fire from lightning strikes: crossed animated flames, emits light, burns out on its own.
+    BlockProperties fire = plant("Fire", tex::FIRE_0);
+    fire.top = fire.side = fire.bottom = {tex::FIRE_0, 4, 90};
+    fire.breakable = true;
+    fire.hardness = 0.f;
+    fire.emissive = true;
+    fire.lightEmission = {15, 10, 4};
+    fire.emission = {2.2f, 1.2f, 0.45f};
+    t[FIRE] = fire;
+
     return t;
   }();
   return table[state];
+}
+
+// Burns (turns into FIRE) next to fire. Logs and planks don't, so lightning can't take down
+// whole forests or houses.
+inline bool isFlammable(BlockState state) {
+  switch (state) {
+  case LEAVES:
+  case AUTUMN_LEAVES:
+  case SPRUCE_LEAVES:
+  case HAY_BALE:
+  case WOOL_WHITE:
+    return true;
+  default:
+    return blockProperties(state).shape == BlockShape::Cross && state != FIRE;
+  }
 }
 
 inline bool isWater(BlockState state) {

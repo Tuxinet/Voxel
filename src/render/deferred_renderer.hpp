@@ -78,6 +78,10 @@ public:
   void endForward(VkCommandBuffer cmd);
   // Runs DLSS-SR or DLSS-RR from render-res dlssColor into display-res hdr.
   void runDLSS(VkCommandBuffer cmd, VkDescriptorSet globalSet, glm::vec2 jitterOffset, float frameTimeMs, bool reset);
+  // Rain streaks + lightning bolts into display-res hdr (weather.comp), before postProcess.
+  // `data`: WeatherGpuData (WEATHER_DATA_BYTES). Skipped when nothing is visible.
+  static constexpr size_t WEATHER_DATA_BYTES = 32 + 96 * 32 + 64 * 64 * 4;
+  void weather(VkCommandBuffer cmd, VkDescriptorSet globalSet, int frameIndex, const void *data);
   void postProcess(VkCommandBuffer cmd, VkDescriptorSet globalSet, float deltaTime);
   // Inside the swapchain render pass.
   void composite(VkCommandBuffer cmd, float bloomStrength, int debugView);
@@ -118,6 +122,11 @@ private:
   Pass lightingPass, exposurePass, bloomDownPass, bloomUpPass, skyShPass, dlssMotionPass;
   VkDescriptorSet lightingSet = VK_NULL_HANDLE, exposureSet = VK_NULL_HANDLE, dlssMotionSet = VK_NULL_HANDLE;
   std::array<VkDescriptorSet, BLOOM_LEVELS> bloomDownSets{}, bloomUpSets{};
+  // Weather: per frame in flight a host-visible data buffer, and sets for both depth layouts
+  // ([0] after the forward pass, [1] after DLSS).
+  Pass weatherPass;
+  std::array<std::unique_ptr<LveBuffer>, 2> weatherBuffers;
+  std::array<std::array<VkDescriptorSet, 2>, 2> weatherSets{};
 
   // Ray tracing (only with an RtScene)
   bool rtEnabled = false;

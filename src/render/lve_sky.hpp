@@ -75,6 +75,25 @@ inline SkyState skyAt(float hours) {
   return s;
 }
 
+// Overcast/storm sky: greyer, darker sky and ambient, dimmer sun and moon (thick clouds also
+// shadow them), no stars or sunset colours. storm/clouds: WeatherFx levels (0..1).
+inline SkyState applyWeather(SkyState s, float storm, float clouds) {
+  if (storm <= 0.f && clouds <= 0.f)
+    return s;
+  const glm::vec3 luma{0.2126f, 0.7152f, 0.0722f};
+  auto grey = [&](glm::vec3 c, float brightness) { return glm::vec3{glm::dot(c, luma)} * glm::vec3{0.92f, 0.96f, 1.f} * brightness; };
+  s.zenith = glm::mix(s.zenith, grey(s.zenith, 0.5f), 0.9f * storm);
+  s.horizon = glm::mix(s.horizon, grey(s.horizon, 0.62f), 0.85f * storm);
+  s.ambientUp = glm::mix(s.ambientUp, grey(s.ambientUp, 0.55f), storm);
+  s.ambientDown *= 1.f - 0.4f * storm;
+  s.sunsetGlow *= 1.f - 0.85f * storm;
+  s.sunRadiance *= 1.f - 0.7f * storm;
+  s.moonRadiance *= 1.f - 0.7f * storm;
+  s.stars *= 1.f - std::max(storm, clouds);
+  s.twilight *= 1.f - 0.85f * storm;
+  return s;
+}
+
 // Moody enclosed indoor atmosphere for Ballefars Garasje: no sun/moon, dim dusty basement ambient.
 inline SkyState garageSky() {
   SkyState s{};

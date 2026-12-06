@@ -43,5 +43,7 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
   vec4 cloudParams;    // x: enabled (0/1), y: coverage (0..1), z: wind speed, w: shadow strength
   vec4 mistParams;     // x: active density (0 = off), y: wind speed, z: max mist height (blocks), w: unused
   vec4 mistMapBounds;  // xy: world XZ origin of texel (0,0), z: 1/worldSpan, w: valid (0/1)
+  vec4 weatherParams;  // x: rain 0..1, y: storm 0..1, z: lightning flash in the clouds/sky, w: 1 = main light is a bolt
+  vec4 lightningFlash; // xyz: flash centre (in the clouds), w: radius (blocks)
 }
 ubo;

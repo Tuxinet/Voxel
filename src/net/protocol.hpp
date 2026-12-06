@@ -44,6 +44,7 @@ enum class PacketType : uint8_t {
   C2S_UseBucket = 25,
   C2S_UseLighter = 26,
   C2S_AdminSwitchDimension = 27,
+  C2S_AdminSetWeather = 28,
 
   // Server -> Client
   S2C_Welcome = 100,
@@ -62,6 +63,8 @@ enum class PacketType : uint8_t {
   S2C_BoatSnapshots = 113,
   S2C_ChangeDimension = 114,
   S2C_PlayerKnockback = 115,
+  S2C_Weather = 116,   // u8 kind, u8 mode (game/weather.hpp)
+  S2C_Lightning = 117, // vec3 strike point (top of the struck block), u32 bolt seed
 };
 
 enum class OpenContainerKind : uint8_t { None = 0, PlayerInventory = 1, CraftingTable = 2, Furnace = 3, Chest = 4 };

@@ -437,6 +437,26 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
     break;
   }
 
+  case PacketType::S2C_Weather: {
+    const uint8_t kind = r.readU8();
+    const uint8_t mode = r.readU8();
+    if (r.ok() && kind < static_cast<uint8_t>(WeatherKind::Count) && mode < static_cast<uint8_t>(WeatherMode::Count)) {
+      weather = static_cast<WeatherKind>(kind);
+      weatherOverride = static_cast<WeatherMode>(mode);
+      receivedWeather = true;
+    }
+    break;
+  }
+
+  case PacketType::S2C_Lightning: {
+    LightningEvent e;
+    e.strike = r.readVec3();
+    e.seed = r.readU32();
+    if (r.ok() && pendingLightning.size() < 16)
+      pendingLightning.push_back(e);
+    break;
+  }
+
   case PacketType::S2C_Chat: {
     const std::string sender = r.readString();
     const std::string text = r.readString();
@@ -555,6 +575,12 @@ std::optional<GameClient::TeleportEvent> GameClient::takeTeleport() {
 std::optional<glm::vec3> GameClient::takeKnockback() {
   auto out = pendingKnockback;
   pendingKnockback.reset();
+  return out;
+}
+
+std::vector<GameClient::LightningEvent> GameClient::takeLightning() {
+  auto out = std::move(pendingLightning);
+  pendingLightning.clear();
   return out;
 }
 
@@ -733,6 +759,16 @@ void GameClient::sendAdminTeleport(int32_t x, int32_t z) {
   w.writeU8(static_cast<uint8_t>(PacketType::C2S_AdminTeleport));
   w.writeI32(x);
   w.writeI32(z);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendAdminSetWeather(WeatherMode mode, bool strikeNearby) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_AdminSetWeather));
+  w.writeU8(static_cast<uint8_t>(mode));
+  w.writeBool(strikeNearby);
   send(Channel::Reliable, w.buf);
 }
 

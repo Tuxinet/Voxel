@@ -36,6 +36,10 @@ struct Settings {
   float cloudCoverage = 0.50f; // 0 clear .. 1 overcast
   float cloudSpeed = 1.0f;     // wind drift multiplier
   bool cloudShadows = true;    // subtle drifting shadows cast onto terrain
+  // Weather (game/weather.hpp WeatherMode): 0 auto cycle, 1 clear, 2 rain, 3 thunderstorm.
+  // Applied by the host's server; VOXEL_WEATHER=auto|clear|rain|thunder.
+  int weatherMode = 0;
+  float audioVolume = 0.8f; // master volume (VOXEL_MUTE=1 disables audio entirely)
   bool morningFog = true;         // volumetric mist drifting through valleys and along rivers
   bool morningFogOnly = true;     // only active around dawn/morning (uncheck for all-day valley mist)
   float morningFogDensity = 1.0f; // density multiplier (0..2.5)

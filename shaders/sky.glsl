@@ -99,6 +99,8 @@ vec3 skyRadiance(vec3 dir, bool withDiscs) {
       }
     }
   }
+  // Lightning lights up the whole overcast sky for a moment (also reaches the SH ambient).
+  color += vec3(0.78, 0.84, 1.0) * ubo.weatherParams.z * 0.06;
   return color;
 }
 
@@ -243,8 +245,14 @@ vec4 marchClouds(vec3 origin, vec3 dir, int steps, float jitter, out float cloud
       float h = clamp((CLOUD_BOTTOM_Y - p.y) / (CLOUD_BOTTOM_Y - CLOUD_TOP_Y), 0.0, 1.0);
       vec3 ambient = mix(ambBottom, ambTop, smoothstep(0.0, 0.85, h)) * mix(0.60, 1.0, exp(-lightDepth * 0.014));
       vec3 lit = sunColor * directAtten * powder * phase + ambient;
+      // Storm clouds: dark, heavy undersides; lightning glows inside them around the flash.
+      lit *= mix(1.0, 0.38, ubo.weatherParams.y);
+      if (ubo.weatherParams.z > 0.0) {
+        float flashDist = length(p - ubo.lightningFlash.xyz) / max(ubo.lightningFlash.w, 1.0);
+        lit += vec3(0.78, 0.84, 1.0) * ubo.weatherParams.z * (2.6 * exp(-flashDist * 2.2) + 0.12);
+      }
 
-      float stepT = exp(-d * dt * 0.032);
+      float stepT = exp(-d * dt * 0.032 * (1.0 + 1.2 * ubo.weatherParams.y));
       scattered += transmittance * (1.0 - stepT) * lit;
       weightedT += transmittance * (1.0 - stepT) * t;
       weight += transmittance * (1.0 - stepT);

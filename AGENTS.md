@@ -520,6 +520,22 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   `GlobalUbo::mistParams` / `mistMapBounds` and F1 → World (`world.morning_fog`,
   `world.morning_fog_only`, `world.morning_fog_density`, `world.morning_fog_speed`; env
   `VOXEL_NO_MORNING_FOG`, `VOXEL_MORNING_FOG=0|1|always`).
+- **Weather & lightning** (`game/weather.hpp`, `gameplay/weather_fx.*`, `shaders/weather.comp`,
+  `audio/lve_audio.*`): the server owns a `WeatherCycle` (Clear → Cloudy → Rain → Thunder with
+  random durations, or forced by `WeatherMode`), sends `S2C_Weather` on join and with the 2 s time
+  sync, and during Thunder strikes `S2C_Lightning` every 3–11 s near a random overworld player.
+  Strikes are authoritative block edits: flammable blocks/air above solid → transient `FIRE` (not
+  saved; burns out to air, spreads less in rain, cap `MAX_FIRES`), grass → dirt, sand → glass.
+  The client `WeatherFx` eases levels (`clouds`, `storm`, `rain`, `thunder`), builds branching
+  bolts, flashes and sheet lightning, plays thunder delayed by distance/343, and keeps a 64×64
+  "highest rain-stopping face" map around the camera. Rendering: `applyWeather` greys/darkens the
+  `SkyState`; `cloudParams.y` rises towards full overcast; `sky.glsl` darkens storm clouds and
+  lights them around `lightningFlash`; a bolt brighter than the sun/moon becomes the main light
+  (`weatherParams.w = 1`, cloud shadows off) so raster/RT shadows come from it; `weather.comp`
+  draws rain streaks and bolt cores into the display-res HDR image after DLSS (never seen by the
+  upscaler). Audio is synthesised at startup with miniaudio (`external/miniaudio`); `VOXEL_MUTE`
+  disables it. F1 → World: Weather (`world.weather`, host only), "Lightning!", Volume
+  (`audio.volume`); env `VOXEL_WEATHER=auto|clear|rain|thunder`.
 - HDR units: noon sun ~3.35, night moon ~0.02; emissive = albedo × `emission` ×
   `Settings::emissiveIntensity`; block light × `blockLightIntensity`.
 - `FirstApp` (`fogFor`) picks fog each frame: above water, linear distance fog towards the sky

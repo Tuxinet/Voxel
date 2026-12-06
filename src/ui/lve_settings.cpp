@@ -29,6 +29,8 @@ template <typename S, typename F> void visitSettings(S &s, F &&f) {
   f("world.cloud_coverage", s.cloudCoverage);
   f("world.cloud_speed", s.cloudSpeed);
   f("world.cloud_shadows", s.cloudShadows);
+  f("world.weather", s.weatherMode);
+  f("audio.volume", s.audioVolume);
   f("world.morning_fog", s.morningFog);
   f("world.morning_fog_only", s.morningFogOnly);
   f("world.morning_fog_density", s.morningFogDensity);
@@ -124,6 +126,8 @@ void sanitize(Settings &s) {
   s.fogStartFraction = std::clamp(s.fogStartFraction, 0.f, 0.95f);
   s.cloudCoverage = std::clamp(s.cloudCoverage, 0.f, 1.f);
   s.cloudSpeed = std::clamp(s.cloudSpeed, 0.f, 10.f);
+  s.weatherMode = std::clamp(s.weatherMode, 0, 3);
+  s.audioVolume = std::clamp(s.audioVolume, 0.f, 1.f);
   s.morningFogDensity = std::clamp(s.morningFogDensity, 0.f, 2.5f);
   s.morningFogSpeed = std::clamp(s.morningFogSpeed, 0.f, 5.f);
   s.player.mouseSensitivity = std::clamp(s.player.mouseSensitivity, 0.0001f, 0.05f);
@@ -237,6 +241,10 @@ void applyEnvironmentOverrides(Settings &settings) {
     } else {
       settings.morningFog = std::atoi(mf) != 0;
     }
+  }
+  if (const char *w = std::getenv("VOXEL_WEATHER")) {
+    const std::string v = w;
+    settings.weatherMode = v == "clear" ? 1 : v == "rain" ? 2 : (v == "thunder" || v == "storm") ? 3 : 0;
   }
   if (const char *dlss = std::getenv("VOXEL_DLSS")) {
     const std::string m = dlss;

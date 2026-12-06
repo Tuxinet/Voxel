@@ -513,6 +513,31 @@ def make_lava():
     return img
 
 
+def make_fire(frame: int):
+    """Flame silhouette for crossed quads: transparent background, hot core, flickering tongues."""
+    rng = make_rng(f"fire{frame}")
+    img = new_tile()
+    px = img.load()
+    for x in range(16):
+        # Tongue height per column: a few peaks that move between frames.
+        h = 7 + 4.5 * math.sin(x * 0.9 + frame * 1.7) + 3.0 * math.sin(x * 2.3 - frame * 2.9) + rng.uniform(-1.2, 1.2)
+        h = max(3.0, min(15.5, h + 3.0 - abs(x - 7.5) * 0.35))
+        for y in range(16):
+            up = 15 - y  # 0 at the bottom
+            if up > h:
+                continue
+            t = up / max(h, 1.0)  # 0 bottom .. 1 tip
+            if t < 0.35:
+                col = (255, 236, 150)
+            elif t < 0.7:
+                col = (255, 160, 40)
+            else:
+                col = (222, 72, 18)
+            if t < 0.92 or rng.random() < 0.6:
+                px[x, y] = shade(col, 1.0, rng.randint(-10, 10))
+    return img
+
+
 def make_water():
     rng = make_rng("water")
     img = new_tile()
@@ -927,6 +952,11 @@ def build_blocks():
         ("OIL_DRUM_TOP", make_oil_drum(True)),
         ("OIL_DRUM_SIDE", make_oil_drum(False)),
         ("GARAGE_PORTAL", make_garage_portal()),
+        # Lightning fire, animated (4 consecutive frames)
+        ("FIRE_0", make_fire(0)),
+        ("FIRE_1", make_fire(1)),
+        ("FIRE_2", make_fire(2)),
+        ("FIRE_3", make_fire(3)),
     ]
     return tiles
 

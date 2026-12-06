@@ -6,6 +6,7 @@
 #include "game/inventory.hpp"
 #include "game/mob_sim.hpp"
 #include "game/player_vitals.hpp"
+#include "game/weather.hpp"
 #include "local_transport.hpp"
 #include "protocol.hpp"
 #include "udp_transport.hpp"
@@ -47,6 +48,9 @@ public:
   Dimension dimension() const { return currentDimension; }
   float worldTimeOfDay() const { return timeOfDay; }
   bool hasServerTime() const { return receivedTime; }
+  bool hasWeather() const { return receivedWeather; }
+  WeatherKind weatherKind() const { return weather; }
+  WeatherMode weatherMode() const { return weatherOverride; }
 
   // Authoritative local player replica.
   const Inventory &inventory() const { return inv; }
@@ -88,6 +92,11 @@ public:
   std::optional<TeleportEvent> takeTeleport();
   std::optional<glm::vec3> takeKnockback();
   std::vector<std::pair<glm::ivec3, BlockState>> takeBlockUpdates();
+  struct LightningEvent {
+    glm::vec3 strike{0.f}; // top of the struck block
+    uint32_t seed = 0;     // bolt shape
+  };
+  std::vector<LightningEvent> takeLightning();
 
   // Outgoing actions (Client -> Server).
   void sendMove(glm::vec3 feet, glm::vec3 rot, bool onGround, bool inWater, bool eyesUnderwater, bool sprinting,
@@ -110,6 +119,8 @@ public:
   void sendAdminSaveWorld();
   void sendAdminTeleport(int32_t x, int32_t z);
   void sendAdminSetTime(float tod, bool paused, float dayLenMinutes);
+  // Host only: weather override (Auto runs the cycle) and optionally a lightning strike nearby.
+  void sendAdminSetWeather(WeatherMode mode, bool strikeNearby);
   void sendPlaceBoat(glm::vec3 pos, float yaw);
   void sendBoatInteract(uint32_t boatId);
   void sendBoatInput(float throttle, float steer, bool dismount);
@@ -152,6 +163,10 @@ private:
   bool timePaused = false;
   float dayLengthMinutes = 20.f;
   bool receivedTime = false;
+  bool receivedWeather = false;
+  WeatherKind weather = WeatherKind::Clear;
+  WeatherMode weatherOverride = WeatherMode::Auto;
+  std::vector<LightningEvent> pendingLightning;
   bool creative = false;
   Inventory inv{};
   PlayerVitals vit{};
