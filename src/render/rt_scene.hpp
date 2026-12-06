@@ -48,13 +48,18 @@ struct ChunkBlas {
 class RtScene {
 public:
   static constexpr uint32_t MAX_INSTANCES = 4608; // render distance 32 = 65^2 chunks + margin
-  // Light grid: emitter blocks of the chunks within EMITTER_RADIUS of the camera's chunk, binned
-  // into CELL^3 cells, each listing the emitters within LIGHT_RANGE blocks of it.
-  static constexpr int EMITTER_RADIUS = 2;
-  static constexpr int CELL = 8;
+  // Light grid: emitter blocks binned into CELL^3 cells, each listing the emitters within
+  // LIGHT_RANGE blocks of it (surfaces with no listed emitter get no block light in the RT paths).
+  // It spans every loaded chunk: all exposed emitters within NEAR_EMITTER_RADIUS chunks of the
+  // camera, and beyond that only those under open sky (LveChunk::emitterSeesSky), since caves far
+  // away can't be seen into. Sparse: cells are allocated per COLUMN_CELLS^2-cell column that a
+  // light reaches, so memory follows the number of lights, not the render distance.
+  static constexpr int NEAR_EMITTER_RADIUS = 8;
+  static constexpr int CELL = 8;          // must match rt_common.glsl GRID_CELL
+  static constexpr int COLUMN_CELLS = 4;  // must match rt_common.glsl GRID_COLUMN_CELLS
   static constexpr float LIGHT_RANGE = 16.f; // must match rt_common.glsl
-  static constexpr uint32_t MAX_EMITTERS = 8192;
-  static constexpr uint32_t GRID_WORDS = 1u << 20; // buffer size in uints (4 MB)
+  static constexpr uint32_t MAX_EMITTERS = 65536;
+  static constexpr uint32_t GRID_WORDS = 1u << 22; // buffer size in uints (16 MB per frame in flight)
 
   RtScene(LveDevice &device, LveDeletionQueue &deletionQueue, VkDescriptorImageInfo blockTextures);
   ~RtScene();

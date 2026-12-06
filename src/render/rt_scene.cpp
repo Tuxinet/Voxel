@@ -435,90 +435,138 @@ void RtScene::buildLightGrid(const std::vector<std::shared_ptr<LveChunk>> &chunk
   if (chunks.empty())
     return;
   const LveChunk &centre = *chunks.front(); // the camera's chunk (closest-first order)
-  std::vector<LveChunk *> region;
+
+  // Lights: every exposed emitter within NEAR_EMITTER_RADIUS chunks (caves included, you can see
+  // into them up close), beyond that only emitters under open sky, out to the render distance.
+  // The signature covers the camera chunk and the selected emitters themselves, not every remesh.
+  std::vector<glm::vec4> lights;
+  glm::ivec2 minChunk{centre.m_pos_x, centre.m_pos_z}, maxChunk = minChunk;
   uint64_t signature = 1469598103934665603ull;
   auto mix = [&](uint64_t v) { signature = (signature ^ v) * 1099511628211ull; };
   mix(static_cast<uint32_t>(centre.m_pos_x));
   mix(static_cast<uint32_t>(centre.m_pos_z));
   for (const auto &chunk : chunks) {
-    if (std::abs(chunk->m_pos_x - centre.m_pos_x) > EMITTER_RADIUS ||
-        std::abs(chunk->m_pos_z - centre.m_pos_z) > EMITTER_RADIUS)
+    minChunk = glm::min(minChunk, glm::ivec2{chunk->m_pos_x, chunk->m_pos_z});
+    maxChunk = glm::max(maxChunk, glm::ivec2{chunk->m_pos_x, chunk->m_pos_z});
+    const auto list = chunk->getEmitters();
+    if (!list || list->empty())
       continue;
-    region.push_back(chunk.get());
-    mix(chunk->modelGeneration);
+    const bool near = std::abs(chunk->m_pos_x - centre.m_pos_x) <= NEAR_EMITTER_RADIUS &&
+                      std::abs(chunk->m_pos_z - centre.m_pos_z) <= NEAR_EMITTER_RADIUS;
+    const glm::vec3 origin = chunk->transform.translation;
+    bool any = false;
+    for (const glm::i16vec4 &e : *list) {
+      if (!near && !LveChunk::emitterSeesSky(e))
+        continue;
+      if (lights.size() >= MAX_EMITTERS)
+        continue;
+      if (!any) {
+        mix(static_cast<uint32_t>(chunk->m_pos_x));
+        mix(static_cast<uint32_t>(chunk->m_pos_z));
+        any = true;
+      }
+      uint64_t packed;
+      std::memcpy(&packed, &e, sizeof(packed));
+      mix(packed);
+      lights.push_back(
+          glm::vec4{origin + glm::vec3(e.x, e.y, e.z), static_cast<float>(LveChunk::emitterBlock(e))});
+    }
   }
+  mix(static_cast<uint32_t>(minChunk.x));
+  mix(static_cast<uint32_t>(minChunk.y));
+  mix(static_cast<uint32_t>(maxChunk.x));
+  mix(static_cast<uint32_t>(maxChunk.y));
   if (signature == lightGridSignature && !lightGrid.empty())
     return;
   lightGridSignature = signature;
 
-  std::vector<glm::vec4> lights;
-  for (LveChunk *chunk : region) {
-    const auto list = chunk->getEmitters();
-    if (!list)
-      continue;
-    const glm::vec3 origin = chunk->transform.translation;
-    for (const glm::i16vec4 &e : *list)
-      if (lights.size() < MAX_EMITTERS)
-        lights.push_back(glm::vec4{origin + glm::vec3(e.x, e.y, e.z), static_cast<float>(e.w)});
-  }
+  // Sparse grid over the loaded area (+ LIGHT_RANGE; blocks are centred on integers, so it starts
+  // half a block early): a table of COLUMN_CELLS x COLUMN_CELLS-cell columns, each 0 (no light
+  // reaches it) or the offset of its full-height block of cells. Layout in rt_common.glsl.
+  const int pad = static_cast<int>(LIGHT_RANGE);
+  const glm::ivec3 gridOrigin{minChunk.x * CHUNK_SIZE_X - 1 - pad, -1, minChunk.y * CHUNK_SIZE_Z - 1 - pad};
+  const int columnBlocks = COLUMN_CELLS * CELL;
+  const glm::ivec2 columns{((maxChunk.x - minChunk.x + 1) * CHUNK_SIZE_X + 2 + 2 * pad + columnBlocks - 1) / columnBlocks,
+                           ((maxChunk.y - minChunk.y + 1) * CHUNK_SIZE_Z + 2 + 2 * pad + columnBlocks - 1) / columnBlocks};
+  const int cellsY = (CHUNK_SIZE_Y + 2 + CELL - 1) / CELL;
+  const glm::ivec3 cellDims{columns.x * COLUMN_CELLS, cellsY, columns.y * COLUMN_CELLS};
+  const size_t cellsPerColumn = static_cast<size_t>(COLUMN_CELLS) * cellsY * COLUMN_CELLS;
+  const size_t header = 8, tableOffset = header, blocksOffset = tableOffset + static_cast<size_t>(columns.x) * columns.y;
+  auto columnOf = [&](glm::ivec3 c) { return static_cast<size_t>(c.x / COLUMN_CELLS) * columns.y + c.z / COLUMN_CELLS; };
+  auto cellInColumn = [&](glm::ivec3 c) {
+    return (static_cast<size_t>(c.x % COLUMN_CELLS) * cellsY + c.y) * COLUMN_CELLS + c.z % COLUMN_CELLS;
+  };
 
-  // Grid over the region (blocks are centred on integers, so it starts half a block early).
-  const glm::ivec3 gridOrigin{(centre.m_pos_x - EMITTER_RADIUS) * CHUNK_SIZE_X - 1, -1,
-                              (centre.m_pos_z - EMITTER_RADIUS) * CHUNK_SIZE_Z - 1};
-  const int spanXZ = (2 * EMITTER_RADIUS + 1) * CHUNK_SIZE_X + 2;
-  const glm::ivec3 cells{(spanXZ + CELL - 1) / CELL, (CHUNK_SIZE_Y + 2 + CELL - 1) / CELL, (spanXZ + CELL - 1) / CELL};
-  const size_t cellCount = static_cast<size_t>(cells.x) * cells.y * cells.z;
-  auto cellIndex = [&](glm::ivec3 c) { return (static_cast<size_t>(c.x) * cells.y + c.y) * cells.z + c.z; };
-
-  // Two passes (count, then fill) over the cells each light reaches.
-  std::vector<uint32_t> counts(cellCount, 0);
   auto forEachCell = [&](const glm::vec4 &light, auto &&visit) {
     const glm::vec3 p = glm::vec3(light) - glm::vec3(gridOrigin);
     const glm::ivec3 lo = glm::max(glm::ivec3(glm::floor((p - LIGHT_RANGE) / static_cast<float>(CELL))), glm::ivec3(0));
     const glm::ivec3 hi =
-        glm::min(glm::ivec3(glm::floor((p + LIGHT_RANGE) / static_cast<float>(CELL))), cells - glm::ivec3(1));
+        glm::min(glm::ivec3(glm::floor((p + LIGHT_RANGE) / static_cast<float>(CELL))), cellDims - glm::ivec3(1));
     for (int x = lo.x; x <= hi.x; x++)
       for (int y = lo.y; y <= hi.y; y++)
         for (int z = lo.z; z <= hi.z; z++) {
           const glm::vec3 boxLo = glm::vec3(x, y, z) * static_cast<float>(CELL);
           const glm::vec3 closest = glm::clamp(p, boxLo, boxLo + static_cast<float>(CELL));
           if (glm::dot(closest - p, closest - p) < LIGHT_RANGE * LIGHT_RANGE)
-            visit(cellIndex({x, y, z}));
+            visit(glm::ivec3{x, y, z});
         }
   };
-  for (const glm::vec4 &light : lights)
-    forEachCell(light, [&](size_t cell) { counts[cell]++; });
 
-  const size_t header = 8, cellsOffset = header, listOffset = cellsOffset + 2 * cellCount;
-  size_t total = 0;
-  for (uint32_t c : counts)
-    total += c;
-  size_t emitterOffset = listOffset + total;
-  if (emitterOffset + 4 * lights.size() > GRID_WORDS) { // too dense: drop lights, keep it valid
-    lights.clear();
-    std::fill(counts.begin(), counts.end(), 0);
-    total = 0;
-    emitterOffset = listOffset;
+  // Pass 1: allocate columns and count, keeping only as many (nearest-first) lights as fit.
+  std::vector<int32_t> columnBlock(static_cast<size_t>(columns.x) * columns.y, -1);
+  std::vector<uint32_t> counts;
+  size_t usedColumns = 0, total = 0, kept = 0;
+  std::vector<glm::ivec3> lightCells;
+  std::vector<size_t> newColumns;
+  for (; kept < lights.size(); kept++) {
+    lightCells.clear();
+    newColumns.clear();
+    forEachCell(lights[kept], [&](glm::ivec3 c) {
+      lightCells.push_back(c);
+      const size_t col = columnOf(c);
+      if (columnBlock[col] < 0 && std::find(newColumns.begin(), newColumns.end(), col) == newColumns.end())
+        newColumns.push_back(col);
+    });
+    const size_t words = blocksOffset + (usedColumns + newColumns.size()) * 2 * cellsPerColumn + total +
+                         lightCells.size() + 4 * (kept + 1);
+    if (words > GRID_WORDS)
+      break;
+    for (size_t col : newColumns)
+      columnBlock[col] = static_cast<int32_t>(usedColumns++);
+    counts.resize(usedColumns * cellsPerColumn, 0);
+    for (const glm::ivec3 &c : lightCells)
+      counts[columnBlock[columnOf(c)] * cellsPerColumn + cellInColumn(c)]++;
+    total += lightCells.size();
   }
+  lights.resize(kept);
+
+  // Pass 2: write header, column table, cell (start, count) blocks, index lists, emitters.
+  const size_t listOffset = blocksOffset + usedColumns * 2 * cellsPerColumn;
+  const size_t emitterOffset = listOffset + total;
   lightGrid.assign(emitterOffset + 4 * lights.size(), 0);
   lightGrid[0] = static_cast<uint32_t>(gridOrigin.x);
   lightGrid[1] = static_cast<uint32_t>(gridOrigin.y);
   lightGrid[2] = static_cast<uint32_t>(gridOrigin.z);
-  lightGrid[3] = static_cast<uint32_t>(cells.x);
-  lightGrid[4] = static_cast<uint32_t>(cells.y);
-  lightGrid[5] = static_cast<uint32_t>(cells.z);
+  lightGrid[3] = static_cast<uint32_t>(columns.x);
+  lightGrid[4] = static_cast<uint32_t>(cellsY);
+  lightGrid[5] = static_cast<uint32_t>(columns.y);
   lightGrid[6] = static_cast<uint32_t>(emitterOffset);
   lightGrid[7] = static_cast<uint32_t>(lights.size());
-  std::vector<uint32_t> cursor(cellCount);
+  for (size_t col = 0; col < columnBlock.size(); col++)
+    if (columnBlock[col] >= 0)
+      lightGrid[tableOffset + col] = static_cast<uint32_t>(blocksOffset + columnBlock[col] * 2 * cellsPerColumn);
+  std::vector<uint32_t> cursor(counts.size());
   uint32_t start = static_cast<uint32_t>(listOffset);
-  for (size_t c = 0; c < cellCount; c++) {
-    lightGrid[cellsOffset + 2 * c] = start;
-    lightGrid[cellsOffset + 2 * c + 1] = counts[c];
+  for (size_t c = 0; c < counts.size(); c++) {
+    lightGrid[blocksOffset + 2 * c] = start;
+    lightGrid[blocksOffset + 2 * c + 1] = counts[c];
     cursor[c] = start;
     start += counts[c];
   }
   for (uint32_t i = 0; i < lights.size(); i++) {
-    forEachCell(lights[i], [&](size_t cell) { lightGrid[cursor[cell]++] = i; });
+    forEachCell(lights[i], [&](glm::ivec3 c) {
+      lightGrid[cursor[columnBlock[columnOf(c)] * cellsPerColumn + cellInColumn(c)]++] = i;
+    });
     std::memcpy(&lightGrid[emitterOffset + 4 * i], &lights[i], sizeof(glm::vec4));
   }
   emitters = static_cast<uint32_t>(lights.size());
