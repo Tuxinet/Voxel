@@ -133,7 +133,7 @@ glm::vec3 blockLightAt(LveWorld &world, glm::ivec3 cell) {
       const glm::ivec3 p{chunk->m_pos_x * CHUNK_SIZE_X + e.x, e.y, chunk->m_pos_z * CHUNK_SIZE_Z + e.z};
       const int d = std::abs(p.x - cell.x) + std::abs(p.y - cell.y) + std::abs(p.z - cell.z);
       if (d < 15)
-        block = glm::max(block, glm::vec3(blockProperties(static_cast<BlockState>(e.w)).lightEmission) *
+        block = glm::max(block, glm::vec3(blockProperties(LveChunk::emitterBlock(e)).lightEmission) *
                                     static_cast<float>(15 - d) / 225.f);
     }
   }

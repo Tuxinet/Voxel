@@ -245,12 +245,18 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           // Only emitters that can shine out (a see-through neighbour of another kind): a buried
           // lava lake is just its surface.
           bool exposed = false;
+          uint8_t sky = light.lightAt(x, y, z).sky;
           for (const FaceInfo &f : FACES) {
             const BlockState n = getBlock(x + f.dx, y + f.dy, z + f.dz);
-            exposed |= n != state && blockProperties(n).lightOpacity < 15;
+            if (blockProperties(n).lightOpacity < 15) {
+              exposed |= n != state;
+              sky = std::max(sky, light.lightAt(x + f.dx, y + f.dy, z + f.dz).sky);
+            }
           }
           if (exposed)
-            emitters->push_back(glm::i16vec4{x - global_x, y, z - global_z, static_cast<int16_t>(state)});
+            emitters->push_back(glm::i16vec4{x - global_x, y, z - global_z,
+                                             static_cast<int16_t>(static_cast<int16_t>(state) |
+                                                                  (sky > 0 ? EMITTER_SEES_SKY : 0))});
         }
         minY = std::min(minY, y);
         maxY = std::max(maxY, y);

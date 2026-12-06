@@ -36,19 +36,7 @@ float targetOf(vec4 light, vec3 position, vec3 n) {
 }
 
 // The light grid cell containing a point: its slice of the index list.
-bool gridCell(vec3 position, out uint start, out uint count) {
-  ivec3 origin = ivec3(lightGrid[0], lightGrid[1], lightGrid[2]);
-  ivec3 cells = ivec3(lightGrid[3], lightGrid[4], lightGrid[5]);
-  ivec3 cell = ivec3(floor((position - vec3(origin)) / float(GRID_CELL)));
-  start = 0u;
-  count = 0u;
-  if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, cells)))
-    return false;
-  uint cellIndex = uint((cell.x * cells.y + cell.y) * cells.z + cell.z);
-  start = lightGrid[8u + 2u * cellIndex];
-  count = lightGrid[9u + 2u * cellIndex];
-  return count > 0u;
-}
+bool gridCell(vec3 position, out uint start, out uint count) { return lightGridCell(position, start, count); }
 
 vec4 gridLight(uint start, uint i) {
   uint base = lightGrid[6] + 4u * lightGrid[start + i];

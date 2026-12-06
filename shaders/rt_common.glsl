@@ -268,15 +268,37 @@ const float EMITTER_INTENSITY = 7.0; // point-light intensity per unit of lightE
 const float LIGHT_RANGE = 16.0;      // RtScene::LIGHT_RANGE; lights fade to 0 there
 const int GRID_CELL = 8;             // RtScene::CELL
 
-vec3 emitterLight(vec3 position, vec3 n, inout uint rng, bool fromPlant) {
+const int GRID_COLUMN_CELLS = 4;     // RtScene::COLUMN_CELLS
+
+// The light grid cell containing a point: its slice of the index list. Sparse layout
+// (RtScene::buildLightGrid): header [0..2] origin, [3] columns along x, [4] cells along y,
+// [5] columns along z, [6] emitter data offset, [7] emitter count; then one word per column of
+// GRID_COLUMN_CELLS^2 cells (0 = no light reaches it, else the offset of its cells as (start,
+// count) pairs, ordered x, y, z).
+bool lightGridCell(vec3 position, out uint start, out uint count) {
+  start = 0u;
+  count = 0u;
   ivec3 origin = ivec3(lightGrid[0], lightGrid[1], lightGrid[2]);
-  ivec3 cells = ivec3(lightGrid[3], lightGrid[4], lightGrid[5]);
+  ivec3 dims = ivec3(lightGrid[3], lightGrid[4], lightGrid[5]);
   ivec3 cell = ivec3(floor((position - vec3(origin)) / float(GRID_CELL)));
-  if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, cells)))
-    return vec3(0.0);
-  uint cellIndex = uint((cell.x * cells.y + cell.y) * cells.z + cell.z);
-  uint start = lightGrid[8u + 2u * cellIndex], count = lightGrid[9u + 2u * cellIndex];
-  if (count == 0u)
+  if (any(lessThan(cell, ivec3(0))) || cell.y >= dims.y)
+    return false;
+  ivec2 column = cell.xz / GRID_COLUMN_CELLS;
+  if (column.x >= dims.x || column.y >= dims.z)
+    return false;
+  uint block = lightGrid[8u + uint(column.x * dims.z + column.y)];
+  if (block == 0u)
+    return false;
+  ivec2 local = cell.xz - column * GRID_COLUMN_CELLS;
+  uint index = block + 2u * uint((local.x * dims.y + cell.y) * GRID_COLUMN_CELLS + local.y);
+  start = lightGrid[index];
+  count = lightGrid[index + 1u];
+  return count > 0u;
+}
+
+vec3 emitterLight(vec3 position, vec3 n, inout uint rng, bool fromPlant) {
+  uint start, count;
+  if (!lightGridCell(position, start, count))
     return vec3(0.0);
   uint emitterOffset = lightGrid[6];
 

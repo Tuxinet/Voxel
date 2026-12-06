@@ -133,9 +133,14 @@ public:
     return m_models[static_cast<size_t>(layer)];
   }
 
-  // Light-emitting blocks of the current mesh (chunk-local x, y, z, block id): point lights for
-  // ray-traced block light. Same locking as getModel(); may be null.
+  // Light-emitting blocks of the current mesh (chunk-local x, y, z, block id | EMITTER_SEES_SKY):
+  // point lights for ray-traced block light. Same locking as getModel(); may be null.
   using Emitters = std::vector<glm::i16vec4>;
+  // Set in `w` when the emitter (or an open neighbour) gets any voxel sky light, i.e. it's on the
+  // surface rather than in a cave; distant lights are only used for RT when this is set.
+  static constexpr int16_t EMITTER_SEES_SKY = 0x100;
+  static BlockState emitterBlock(const glm::i16vec4 &e) { return static_cast<BlockState>(e.w & 0xFF); }
+  static bool emitterSeesSky(const glm::i16vec4 &e) { return (e.w & EMITTER_SEES_SKY) != 0; }
   std::shared_ptr<const Emitters> getEmitters() {
     std::lock_guard<std::mutex> lock(m_modelMutex);
     return m_emitters;
