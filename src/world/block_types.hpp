@@ -1,7 +1,7 @@
 #pragma once
 
-// Block registry: types, render layers and per-type properties. Vulkan-free so the world
-// generator (and offline tools) can use it; mesh geometry lives in lve_block.hpp.
+// Block registry: types, render layers, mining rules and per-type properties. Vulkan-free so the
+// world generator, headless server and offline tools can use it; mesh geometry lives in lve_block.hpp.
 
 #include "block_textures.hpp"
 
@@ -16,7 +16,7 @@
 
 namespace lve {
 
-// Block types. The order must match the table in blockProperties().
+// Block types. The order must match the table in blockProperties(). Must stay <= 255 (uint8_t).
 enum BlockState : uint8_t {
   AIR, WATER, STONE, DIRT, GRASS, SAND, ICE, GLASS, LEAVES,
   // terrain
@@ -31,10 +31,17 @@ enum BlockState : uint8_t {
   // building blocks (player placed)
   PLANKS, TORCH, STAINED_GLASS_RED, STAINED_GLASS_YELLOW, STAINED_GLASS_GREEN, STAINED_GLASS_BLUE,
   STAINED_GLASS_PURPLE,
-  // never in the world: material of mob geometry
+  // never in the world: material of mob/entity geometry
   ENTITY,
+  // --- Survival expansion blocks ---
+  BEDROCK, COBBLESTONE, MOSSY_COBBLESTONE, STONE_BRICKS, SANDSTONE, CLAY, BRICKS, OBSIDIAN,
+  COPPER_ORE, SPRUCE_LOG, SPRUCE_LEAVES, BIRCH_PLANKS, SPRUCE_PLANKS,
+  CRAFTING_TABLE, FURNACE, FURNACE_LIT, CHEST,
+  COAL_BLOCK, COPPER_BLOCK, IRON_BLOCK, GOLD_BLOCK, DIAMOND_BLOCK,
+  HAY_BALE, WOOL_WHITE, CAMPFIRE,
   BLOCK_STATE_COUNT
 };
+static_assert(BLOCK_STATE_COUNT <= 250, "BlockState must fit comfortably inside uint8_t");
 
 // How a block's faces are rendered. Each layer gets its own mesh per chunk and its own
 // pipeline, drawn in this order:
@@ -45,11 +52,12 @@ enum BlockState : uint8_t {
 enum class RenderLayer : uint8_t { None, Solid, Cutout, Translucent };
 constexpr size_t RENDER_LAYER_COUNT = 4;
 
-// Geometry: a full cube (faces culled against neighbours), or two crossed quads (plants;
-// always drawn, never hide neighbouring faces).
-// Cube: full block. Cross: two crossed quads (plants). Torch: a thin upright stick. Entity: not a
-// block (mob geometry uses it as its material id).
+// Geometry: Cube (full block), Cross (two crossed quads for plants), Torch (thin upright stick),
+// Entity (not a block; mob/entity geometry uses it as its material id).
 enum class BlockShape : uint8_t { Cube, Cross, Torch, Entity };
+
+// Preferred mining/combat tool categories shared with ItemRegistry.
+enum class ToolCategory : uint8_t { None, Pickaxe, Axe, Shovel, Hoe, Sword };
 
 // A tile in textures/blocks.png (see block_textures.hpp). Animated textures are `frames`
 // consecutive tiles, each shown for `frameMs` milliseconds.
@@ -60,11 +68,14 @@ struct BlockTexture {
 };
 
 struct BlockProperties {
+  const char *name = "Block";
   RenderLayer layer = RenderLayer::None;
   BlockTexture top{0};
   BlockTexture side{0};
   BlockTexture bottom{0};
-  glm::vec4 tint{1.f}; // multiplied with the texture; alpha controls translucency
+  BlockTexture front{0};
+  bool hasFront = false; // when true, Face::Nose uses `front` instead of `side`
+  glm::vec4 tint{1.f};   // multiplied with the texture; alpha controls translucency
   // How far the top face sinks when the block above is different (liquids sit below the
   // block grid, Minecraft-style). 0 for full blocks.
   float surfaceDrop = 0.f;
@@ -75,6 +86,7 @@ struct BlockProperties {
   BlockShape shape = BlockShape::Cube;
   bool solid = true;       // collides with the player
   bool breakable = true;   // can be targeted and broken
+  bool interactable = false; // right-click opens a workstation/container UI
   bool biomeTint = false;  // tint.rgb is multiplied by the biome's grass/foliage colour
   bool biomeTintTopOnly = false; // ...on the top face only (grass: its sides are mostly dirt)
   bool emissive = false;   // glows (see emission)
@@ -87,11 +99,19 @@ struct BlockProperties {
   // Stained glass: tint.a is the opacity of the pane (the texture only adds the frame), and
   // ray-traced light passing through it is filtered by the tint.
   bool stained = false;
+
+  // Survival mining properties.
+  float hardness = 1.0f; // base seconds to break by hand; < 0 = unbreakable, 0 = instant
+  ToolCategory preferredTool = ToolCategory::None;
+  // Minimum tool tier required to harvest drops (0 = hand, 1 = wood, 2 = stone, 3 = copper/iron, 4 = diamond).
+  uint8_t minHarvestTier = 0;
 };
 
 namespace block_props {
-inline BlockProperties cube(uint32_t top, uint32_t side, uint32_t bottom, RenderLayer layer = RenderLayer::Solid) {
+inline BlockProperties cube(const char *name, uint32_t top, uint32_t side, uint32_t bottom,
+                            RenderLayer layer = RenderLayer::Solid) {
   BlockProperties p;
+  p.name = name;
   p.layer = layer;
   p.lightOpacity = layer == RenderLayer::Solid ? 15 : 1; // see-through blocks dim light a little
   p.top = {top};
@@ -99,12 +119,15 @@ inline BlockProperties cube(uint32_t top, uint32_t side, uint32_t bottom, Render
   p.bottom = {bottom};
   return p;
 }
-inline BlockProperties cube(uint32_t all, RenderLayer layer = RenderLayer::Solid) { return cube(all, all, all, layer); }
-inline BlockProperties plant(uint32_t tile, bool biomeTint = false) {
-  BlockProperties p = cube(tile, RenderLayer::Cutout);
+inline BlockProperties cube(const char *name, uint32_t all, RenderLayer layer = RenderLayer::Solid) {
+  return cube(name, all, all, all, layer);
+}
+inline BlockProperties plant(const char *name, uint32_t tile, bool biomeTint = false) {
+  BlockProperties p = cube(name, tile, RenderLayer::Cutout);
   p.shape = BlockShape::Cross;
   p.solid = false;
   p.lightOpacity = 0;
+  p.hardness = 0.05f;
   p.biomeTint = biomeTint;
   if (biomeTint)
     p.tint = {0.06f, 0.36f, 0.09f, 1.f}; // linear colour (shading is linear; output is sRGB)
@@ -118,6 +141,18 @@ inline BlockProperties biomeTinted(BlockProperties p) {
   p.biomeTint = true;
   return p;
 }
+inline BlockProperties withFront(BlockProperties p, uint32_t frontTile) {
+  p.front = {frontTile};
+  p.hasFront = true;
+  return p;
+}
+inline BlockProperties mine(BlockProperties p, float hardness, ToolCategory tool = ToolCategory::None,
+                            uint8_t minTier = 0) {
+  p.hardness = hardness;
+  p.preferredTool = tool;
+  p.minHarvestTier = minTier;
+  return p;
+}
 } // namespace block_props
 
 inline const BlockProperties &blockProperties(BlockState state) {
@@ -125,33 +160,39 @@ inline const BlockProperties &blockProperties(BlockState state) {
   static const std::array<BlockProperties, BLOCK_STATE_COUNT> table = [] {
     std::array<BlockProperties, BLOCK_STATE_COUNT> t{};
     t[AIR] = BlockProperties{};
+    t[AIR].name = "Air";
     t[AIR].solid = false;
     t[AIR].breakable = false;
+    t[AIR].hardness = -1.f;
     t[AIR].lightOpacity = 0;
 
-    BlockProperties water = cube(tex::WATER, RenderLayer::Translucent);
+    BlockProperties water = cube("Water", tex::WATER, RenderLayer::Translucent);
     water.tint = {0.12f, 0.32f, 0.55f, 1.f};
     water.surfaceDrop = 0.125f;
     water.absorption = 0.3f;
     water.solid = false;
     water.breakable = false;
+    water.hardness = -1.f;
     water.lightOpacity = 2;
     t[WATER] = water;
 
-    t[STONE] = cube(tex::STONE);
-    t[DIRT] = cube(tex::DIRT);
-    t[GRASS] = biomeTinted(cube(tex::GRASS_TOP, tex::GRASS_SIDE, tex::DIRT));
+    t[STONE] = mine(cube("Stone", tex::STONE), 2.2f, ToolCategory::Pickaxe, 1);
+    t[DIRT] = mine(cube("Dirt", tex::DIRT), 0.65f, ToolCategory::Shovel, 0);
+    t[GRASS] = mine(biomeTinted(cube("Grass Block", tex::GRASS_TOP, tex::GRASS_SIDE, tex::DIRT)), 0.75f,
+                    ToolCategory::Shovel, 0);
     t[GRASS].biomeTintTopOnly = true;
-    t[SAND] = cube(tex::SAND);
-    t[ICE] = with(cube(tex::ICE, RenderLayer::Translucent), {0.9f, 0.95f, 1.f, 0.5f});
-    t[GLASS] = cube(tex::GLASS, RenderLayer::Cutout);
+    t[SAND] = mine(cube("Sand", tex::SAND), 0.6f, ToolCategory::Shovel, 0);
+    t[ICE] = mine(with(cube("Ice", tex::ICE, RenderLayer::Translucent), {0.9f, 0.95f, 1.f, 0.5f}), 0.7f,
+                  ToolCategory::Pickaxe, 0);
+    t[GLASS] = mine(cube("Glass", tex::GLASS, RenderLayer::Cutout), 0.4f, ToolCategory::None, 0);
     t[GLASS].lightOpacity = 0;
 
-    t[PLANKS] = cube(tex::PLANKS);
+    t[PLANKS] = mine(cube("Oak Planks", tex::PLANKS), 1.8f, ToolCategory::Axe, 0);
 
-    BlockProperties torch = cube(tex::LAVA, tex::LOG_SIDE, tex::LOG_TOP, RenderLayer::Cutout);
+    BlockProperties torch = cube("Torch", tex::LAVA, tex::LOG_SIDE, tex::LOG_TOP, RenderLayer::Cutout);
     torch.shape = BlockShape::Torch;
     torch.solid = false;
+    torch.hardness = 0.05f;
     torch.lightOpacity = 0;
     torch.emissive = true;
     torch.lightEmission = {15, 11, 6};
@@ -159,84 +200,155 @@ inline const BlockProperties &blockProperties(BlockState state) {
     t[TORCH] = torch;
 
     // Linear tints (sRGB-ish saturated colours), alpha = pane opacity.
-    auto stained = [](glm::vec3 colour) {
-      BlockProperties p = with(cube(tex::GLASS, RenderLayer::Translucent), glm::vec4{colour, 0.55f});
+    auto stained = [](const char *name, glm::vec3 colour) {
+      BlockProperties p = mine(with(cube(name, tex::GLASS, RenderLayer::Translucent), glm::vec4{colour, 0.55f}), 0.4f);
       p.stained = true;
       p.lightOpacity = 0;
       return p;
     };
-    t[STAINED_GLASS_RED] = stained({0.85f, 0.04f, 0.03f});
-    t[STAINED_GLASS_YELLOW] = stained({0.9f, 0.7f, 0.02f});
-    t[STAINED_GLASS_GREEN] = stained({0.08f, 0.7f, 0.06f});
-    t[STAINED_GLASS_BLUE] = stained({0.04f, 0.15f, 0.9f});
-    t[STAINED_GLASS_PURPLE] = stained({0.5f, 0.05f, 0.8f});
+    t[STAINED_GLASS_RED] = stained("Red Stained Glass", {0.85f, 0.04f, 0.03f});
+    t[STAINED_GLASS_YELLOW] = stained("Yellow Stained Glass", {0.9f, 0.7f, 0.02f});
+    t[STAINED_GLASS_GREEN] = stained("Green Stained Glass", {0.08f, 0.7f, 0.06f});
+    t[STAINED_GLASS_BLUE] = stained("Blue Stained Glass", {0.04f, 0.15f, 0.9f});
+    t[STAINED_GLASS_PURPLE] = stained("Purple Stained Glass", {0.5f, 0.05f, 0.8f});
 
     BlockProperties entity{}; // layer None: never meshed or collided with
+    entity.name = "Entity";
     entity.shape = BlockShape::Entity;
     entity.solid = false;
     entity.breakable = false;
+    entity.hardness = -1.f;
     entity.lightOpacity = 0;
     t[ENTITY] = entity;
-    t[LEAVES] = biomeTinted(cube(tex::LEAVES, RenderLayer::Cutout));
 
-    t[LOG] = cube(tex::LOG_TOP, tex::LOG_SIDE, tex::LOG_TOP);
-    t[BIRCH_LOG] = cube(tex::BIRCH_TOP, tex::BIRCH_SIDE, tex::BIRCH_TOP);
-    t[AUTUMN_LEAVES] = cube(tex::AUTUMN_LEAVES, RenderLayer::Cutout);
-    t[SNOWY_GRASS] = cube(tex::SNOW, tex::SNOW_DIRT_SIDE, tex::DIRT);
-    t[SNOW] = cube(tex::SNOW);
-    t[SNOWY_STONE] = cube(tex::SNOW, tex::SNOW_STONE_SIDE, tex::STONE);
-    t[GRAVEL] = cube(tex::GRAVEL);
-    t[RED_SAND] = cube(tex::RED_SAND, tex::RED_SAND_SIDE, tex::RED_ROCK);
-    t[RED_ROCK] = cube(tex::RED_ROCK);
-    t[GREYSTONE] = cube(tex::GREYSTONE);
-    t[CACTUS] = cube(tex::CACTUS_TOP, tex::CACTUS_SIDE, tex::CACTUS_TOP);
-    t[MUSHROOM_CAP_RED] = cube(tex::MUSHROOM_CAP_RED);
-    t[MUSHROOM_CAP_TAN] = cube(tex::MUSHROOM_CAP_TAN);
-    t[MUSHROOM_STEM] = cube(tex::BIRCH_TOP, tex::BIRCH_SIDE, tex::BIRCH_TOP);
+    t[LEAVES] = mine(biomeTinted(cube("Oak Leaves", tex::LEAVES, RenderLayer::Cutout)), 0.3f, ToolCategory::Hoe, 0);
+    t[LOG] = mine(cube("Oak Log", tex::LOG_TOP, tex::LOG_SIDE, tex::LOG_TOP), 2.0f, ToolCategory::Axe, 0);
+    t[BIRCH_LOG] = mine(cube("Birch Log", tex::BIRCH_TOP, tex::BIRCH_SIDE, tex::BIRCH_TOP), 2.0f, ToolCategory::Axe, 0);
+    t[AUTUMN_LEAVES] = mine(cube("Autumn Leaves", tex::AUTUMN_LEAVES, RenderLayer::Cutout), 0.3f, ToolCategory::Hoe, 0);
+    t[SNOWY_GRASS] = mine(cube("Snowy Grass", tex::SNOW, tex::SNOW_DIRT_SIDE, tex::DIRT), 0.75f, ToolCategory::Shovel, 0);
+    t[SNOW] = mine(cube("Snow Block", tex::SNOW), 0.5f, ToolCategory::Shovel, 0);
+    t[SNOWY_STONE] = mine(cube("Snowy Stone", tex::SNOW, tex::SNOW_STONE_SIDE, tex::STONE), 2.2f, ToolCategory::Pickaxe, 1);
+    t[GRAVEL] = mine(cube("Gravel", tex::GRAVEL), 0.75f, ToolCategory::Shovel, 0);
+    t[RED_SAND] = mine(cube("Red Sand", tex::RED_SAND, tex::RED_SAND_SIDE, tex::RED_ROCK), 0.65f, ToolCategory::Shovel, 0);
+    t[RED_ROCK] = mine(cube("Red Rock", tex::RED_ROCK), 2.4f, ToolCategory::Pickaxe, 1);
+    t[GREYSTONE] = mine(cube("Deepslate", tex::GREYSTONE), 3.0f, ToolCategory::Pickaxe, 1);
+    t[CACTUS] = mine(cube("Cactus", tex::CACTUS_TOP, tex::CACTUS_SIDE, tex::CACTUS_TOP), 0.5f, ToolCategory::None, 0);
+    t[MUSHROOM_CAP_RED] = mine(cube("Red Mushroom Cap", tex::MUSHROOM_CAP_RED), 0.5f, ToolCategory::Axe, 0);
+    t[MUSHROOM_CAP_TAN] = mine(cube("Brown Mushroom Cap", tex::MUSHROOM_CAP_TAN), 0.5f, ToolCategory::Axe, 0);
+    t[MUSHROOM_STEM] = mine(cube("Mushroom Stem", tex::BIRCH_TOP, tex::BIRCH_SIDE, tex::BIRCH_TOP), 0.5f, ToolCategory::Axe, 0);
 
-    BlockProperties lava = cube(tex::LAVA);
+    BlockProperties lava = cube("Lava", tex::LAVA);
     lava.solid = false;
     lava.breakable = false;
+    lava.hardness = -1.f;
     lava.emissive = true;
     lava.lightOpacity = 0;
     lava.lightEmission = {15, 9, 3};
     lava.emission = {1.2f, 1.0f, 0.8f};
     t[LAVA] = lava;
 
-    t[COAL_ORE] = cube(tex::COAL_ORE);
-    t[IRON_ORE] = cube(tex::IRON_ORE);
-    t[GOLD_ORE] = cube(tex::GOLD_ORE);
-    t[DIAMOND_ORE] = cube(tex::DIAMOND_ORE);
-    t[EMERALD_ORE] = cube(tex::EMERALD_ORE);
-    t[RUBY_ORE] = cube(tex::RUBY_ORE);
+    t[COAL_ORE] = mine(cube("Coal Ore", tex::COAL_ORE), 3.0f, ToolCategory::Pickaxe, 1);
+    t[IRON_ORE] = mine(cube("Iron Ore", tex::IRON_ORE), 3.6f, ToolCategory::Pickaxe, 2);
+    t[GOLD_ORE] = mine(cube("Gold Ore", tex::GOLD_ORE), 4.0f, ToolCategory::Pickaxe, 3);
+    t[DIAMOND_ORE] = mine(cube("Diamond Ore", tex::DIAMOND_ORE), 4.8f, ToolCategory::Pickaxe, 3);
+    t[EMERALD_ORE] = mine(cube("Emerald Ore", tex::EMERALD_ORE), 4.8f, ToolCategory::Pickaxe, 3);
+    t[RUBY_ORE] = mine(cube("Ruby Ore", tex::RUBY_ORE), 4.8f, ToolCategory::Pickaxe, 3);
 
-    t[TALL_GRASS] = plant(tex::TUFT_B, true);
-    t[SHORT_GRASS] = plant(tex::TUFT_A, true);
-    t[FERN] = plant(tex::TUFT_C, true);
-    t[DRY_GRASS] = plant(tex::DRY_GRASS);
-    t[DEAD_BUSH] = plant(tex::DEAD_BUSH);
-    t[FLOWER_RED] = plant(tex::FLOWER_RED);
-    t[FLOWER_YELLOW] = plant(tex::FLOWER_YELLOW);
-    t[FLOWER_BLUE] = plant(tex::FLOWER_BLUE);
-    t[FLOWER_WHITE] = plant(tex::FLOWER_WHITE);
-    t[LAVENDER] = plant(tex::LAVENDER);
-    t[MUSHROOM_RED] = plant(tex::MUSHROOM_RED);
-    t[MUSHROOM_BROWN] = plant(tex::MUSHROOM_BROWN);
-    t[PEBBLES] = plant(tex::PEBBLES);
-    t[MOSSY_PEBBLES] = plant(tex::MOSSY_PEBBLES);
-    t[WHEAT] = plant(tex::WHEAT);
+    t[TALL_GRASS] = plant("Tall Grass", tex::TUFT_B, true);
+    t[SHORT_GRASS] = plant("Short Grass", tex::TUFT_A, true);
+    t[FERN] = plant("Fern", tex::TUFT_C, true);
+    t[DRY_GRASS] = plant("Dry Grass", tex::DRY_GRASS);
+    t[DEAD_BUSH] = plant("Dead Bush", tex::DEAD_BUSH);
+    t[FLOWER_RED] = plant("Red Poppy", tex::FLOWER_RED);
+    t[FLOWER_YELLOW] = plant("Dandelion", tex::FLOWER_YELLOW);
+    t[FLOWER_BLUE] = plant("Cornflower", tex::FLOWER_BLUE);
+    t[FLOWER_WHITE] = plant("Oxeye Daisy", tex::FLOWER_WHITE);
+    t[LAVENDER] = plant("Lavender", tex::LAVENDER);
+    t[MUSHROOM_RED] = plant("Red Mushroom", tex::MUSHROOM_RED);
+    t[MUSHROOM_BROWN] = plant("Brown Mushroom", tex::MUSHROOM_BROWN);
+    t[PEBBLES] = plant("Pebbles", tex::PEBBLES);
+    t[MOSSY_PEBBLES] = plant("Mossy Pebbles", tex::MOSSY_PEBBLES);
+    t[WHEAT] = plant("Wild Wheat", tex::WHEAT);
 
-    BlockProperties crystal = with(cube(tex::ICE), {0.5f, 0.16f, 1.f, 1.f});
+    BlockProperties crystal = mine(with(cube("Glow Crystal", tex::ICE), {0.5f, 0.16f, 1.f, 1.f}), 1.5f, ToolCategory::Pickaxe, 1);
     crystal.emissive = true;
     crystal.lightEmission = {10, 5, 14};
     crystal.emission = {0.5f, 0.5f, 0.5f};
     t[GLOW_CRYSTAL] = crystal;
 
-    BlockProperties glowMushroom = with(plant(tex::MUSHROOM_BROWN), {0.08f, 0.85f, 1.f, 1.f});
+    BlockProperties glowMushroom = with(plant("Glow Mushroom", tex::MUSHROOM_BROWN), {0.08f, 0.85f, 1.f, 1.f});
     glowMushroom.emissive = true;
     glowMushroom.lightEmission = {3, 11, 12};
     glowMushroom.emission = {0.8f, 0.8f, 0.8f};
     t[GLOW_MUSHROOM] = glowMushroom;
+
+    // --- Survival expansion blocks ---
+    BlockProperties bedrock = cube("Bedrock", tex::BEDROCK);
+    bedrock.breakable = false;
+    bedrock.hardness = -1.f;
+    t[BEDROCK] = bedrock;
+
+    t[COBBLESTONE] = mine(cube("Cobblestone", tex::COBBLESTONE), 2.4f, ToolCategory::Pickaxe, 1);
+    t[MOSSY_COBBLESTONE] = mine(cube("Mossy Cobblestone", tex::MOSSY_COBBLESTONE), 2.4f, ToolCategory::Pickaxe, 1);
+    t[STONE_BRICKS] = mine(cube("Stone Bricks", tex::STONE_BRICKS), 2.4f, ToolCategory::Pickaxe, 1);
+    t[SANDSTONE] = mine(cube("Sandstone", tex::SANDSTONE_TOP, tex::SANDSTONE_SIDE, tex::SANDSTONE_TOP), 1.6f,
+                        ToolCategory::Pickaxe, 1);
+    t[CLAY] = mine(cube("Clay", tex::CLAY), 0.75f, ToolCategory::Shovel, 0);
+    t[BRICKS] = mine(cube("Bricks", tex::BRICKS), 2.6f, ToolCategory::Pickaxe, 1);
+    t[OBSIDIAN] = mine(cube("Obsidian", tex::OBSIDIAN), 14.0f, ToolCategory::Pickaxe, 4);
+    t[COPPER_ORE] = mine(cube("Copper Ore", tex::COPPER_ORE), 3.2f, ToolCategory::Pickaxe, 2);
+
+    t[SPRUCE_LOG] = mine(cube("Spruce Log", tex::SPRUCE_LOG_TOP, tex::SPRUCE_LOG_SIDE, tex::SPRUCE_LOG_TOP), 2.0f,
+                         ToolCategory::Axe, 0);
+    t[SPRUCE_LEAVES] = mine(cube("Spruce Leaves", tex::SPRUCE_LEAVES, RenderLayer::Cutout), 0.3f, ToolCategory::Hoe, 0);
+    t[BIRCH_PLANKS] = mine(cube("Birch Planks", tex::BIRCH_PLANKS), 1.8f, ToolCategory::Axe, 0);
+    t[SPRUCE_PLANKS] = mine(cube("Spruce Planks", tex::SPRUCE_PLANKS), 1.8f, ToolCategory::Axe, 0);
+
+    BlockProperties craftingTable = mine(
+        withFront(cube("Crafting Table", tex::CRAFTING_TABLE_TOP, tex::CRAFTING_TABLE_SIDE, tex::PLANKS),
+                  tex::CRAFTING_TABLE_FRONT),
+        2.0f, ToolCategory::Axe, 0);
+    craftingTable.interactable = true;
+    t[CRAFTING_TABLE] = craftingTable;
+
+    BlockProperties furnace = mine(
+        withFront(cube("Furnace", tex::FURNACE_TOP, tex::FURNACE_SIDE, tex::FURNACE_TOP), tex::FURNACE_FRONT),
+        3.0f, ToolCategory::Pickaxe, 1);
+    furnace.interactable = true;
+    t[FURNACE] = furnace;
+
+    BlockProperties furnaceLit = mine(
+        withFront(cube("Lit Furnace", tex::FURNACE_TOP, tex::FURNACE_SIDE, tex::FURNACE_TOP), tex::FURNACE_FRONT_LIT),
+        3.0f, ToolCategory::Pickaxe, 1);
+    furnaceLit.interactable = true;
+    furnaceLit.emissive = true;
+    furnaceLit.lightEmission = {15, 9, 4};
+    furnaceLit.emission = {0.9f, 0.55f, 0.25f};
+    t[FURNACE_LIT] = furnaceLit;
+
+    BlockProperties chest =
+        mine(withFront(cube("Chest", tex::CHEST_TOP, tex::CHEST_SIDE, tex::CHEST_TOP), tex::CHEST_FRONT), 2.2f,
+             ToolCategory::Axe, 0);
+    chest.interactable = true;
+    t[CHEST] = chest;
+
+    t[COAL_BLOCK] = mine(cube("Coal Block", tex::COAL_BLOCK), 3.6f, ToolCategory::Pickaxe, 1);
+    t[COPPER_BLOCK] = mine(cube("Copper Block", tex::COPPER_BLOCK), 3.8f, ToolCategory::Pickaxe, 2);
+    t[IRON_BLOCK] = mine(cube("Iron Block", tex::IRON_BLOCK), 4.2f, ToolCategory::Pickaxe, 2);
+    t[GOLD_BLOCK] = mine(cube("Gold Block", tex::GOLD_BLOCK), 4.0f, ToolCategory::Pickaxe, 3);
+    t[DIAMOND_BLOCK] = mine(cube("Diamond Block", tex::DIAMOND_BLOCK), 5.0f, ToolCategory::Pickaxe, 3);
+
+    t[HAY_BALE] = mine(cube("Hay Bale", tex::HAY_BALE_TOP, tex::HAY_BALE_SIDE, tex::HAY_BALE_TOP), 0.7f,
+                       ToolCategory::Hoe, 0);
+    t[WOOL_WHITE] = mine(cube("White Wool", tex::WOOL_WHITE), 0.8f, ToolCategory::None, 0);
+
+    BlockProperties campfire =
+        mine(cube("Campfire", tex::CAMPFIRE_TOP, tex::LOG_SIDE, tex::LOG_TOP), 1.5f, ToolCategory::Axe, 0);
+    campfire.emissive = true;
+    campfire.lightEmission = {15, 10, 4};
+    campfire.emission = {1.3f, 0.8f, 0.35f};
+    t[CAMPFIRE] = campfire;
+
     return t;
   }();
   return table[state];

@@ -66,6 +66,8 @@ const BlockTexture &textureForFace(const BlockProperties &props, Face face) {
     return props.top;
   if (face == Face::Bottom)
     return props.bottom;
+  if (face == Face::Nose && props.hasFront)
+    return props.front;
   return props.side;
 }
 
