@@ -448,6 +448,18 @@ void townhouseFloor(const Building &, int storey, const Emitter &e) {
 }
 } // namespace
 
+glm::ivec2 buildingStairs(const Building &b) {
+  if (!b.procedural)
+    return {b.plot.x0 + 1, b.plot.z0 + 1}; // village houses: the stair along the -Z wall starts here
+  const Frame f = frameOf(b);
+  return f.world(1, f.d() - 1);
+}
+
+glm::ivec2 buildingDoorstep(const Building &b) {
+  static constexpr int OUT_X[4] = {0, 0, -1, 1}, OUT_Z[4] = {-1, 1, 0, 0};
+  return {b.door.x + OUT_X[b.facing & 3], b.door.z + OUT_Z[b.facing & 3]};
+}
+
 void cityInterior(const Settlement &s, const Building &b, int storey,
                   const std::function<void(int, int, int, BlockState)> &emit,
                   const std::function<void(const Spot &)> &spot) {
@@ -548,8 +560,8 @@ std::vector<glm::ivec2> SettlementIndex::cityNeighbours(int rx, int rz) const {
   if (!self)
     return out;
   std::vector<std::pair<float, glm::ivec2>> found;
-  for (int dx = -1; dx <= 1; dx++)
-    for (int dz = -1; dz <= 1; dz++) {
+  for (int dx = -2; dx <= 2; dx++)
+    for (int dz = -2; dz <= 2; dz++) {
       if (dx == 0 && dz == 0)
         continue;
       if (const CitySite *o = citySite(rx + dx, rz + dz))
@@ -662,7 +674,7 @@ std::shared_ptr<const RailLine> SettlementIndex::planRail(int ax, int az, int bx
 void SettlementIndex::railLines(const IRect &area, std::vector<std::shared_ptr<const RailLine>> &out) const {
   out.clear();
   auto fd = [](int a) { return static_cast<int>(std::floor(static_cast<double>(a) / CITY_REGION)); };
-  const int rx0 = fd(area.x0) - 1, rx1 = fd(area.x1) + 1, rz0 = fd(area.z0) - 1, rz1 = fd(area.z1) + 1;
+  const int rx0 = fd(area.x0) - 2, rx1 = fd(area.x1) + 2, rz0 = fd(area.z0) - 2, rz1 = fd(area.z1) + 2;
   for (int rx = rx0; rx <= rx1; rx++)
     for (int rz = rz0; rz <= rz1; rz++) {
       if (!citySite(rx, rz))
@@ -681,8 +693,8 @@ void SettlementIndex::railLinesOfCity(int rx, int rz, std::vector<std::shared_pt
     return;
   // Linked if either city picks the other as one of its nearest neighbours.
   std::vector<glm::ivec2> partners = cityNeighbours(rx, rz);
-  for (int dx = -1; dx <= 1; dx++)
-    for (int dz = -1; dz <= 1; dz++) {
+  for (int dx = -2; dx <= 2; dx++)
+    for (int dz = -2; dz <= 2; dz++) {
       if ((dx == 0 && dz == 0) || !citySite(rx + dx, rz + dz))
         continue;
       const glm::ivec2 o{rx + dx, rz + dz};
@@ -755,8 +767,8 @@ std::shared_ptr<const Settlement> SettlementIndex::planCity(int rx, int rz, cons
     }
   }
   // Partners that picked us also get a station.
-  for (int dx = -1; dx <= 1; dx++)
-    for (int dz = -1; dz <= 1; dz++) {
+  for (int dx = -2; dx <= 2; dx++)
+    for (int dz = -2; dz <= 2; dz++) {
       if (dx == 0 && dz == 0)
         continue;
       const CitySite *o = citySite(rx + dx, rz + dz);
@@ -917,13 +929,18 @@ std::shared_ptr<const Settlement> SettlementIndex::planCity(int rx, int rz, cons
 
   // --- Subway: line A along x (z = centre), line B along z (x = centre), both directions on two
   // tracks (offset +-2), stations every 256 with stairs up to the avenue's sidewalks.
-  for (int lineIndex = 0; lineIndex < 2; lineIndex++) {
-    const bool alongX = lineIndex == 0;
+  // Three lines each way under the avenues at -256, 0, +256: a station every 256 blocks in both
+  // directions. Lines along x sit 10 blocks above those along z, so crossings never collide.
+  for (int lineIndex = 0; lineIndex < 6; lineIndex++) {
+    const bool alongX = lineIndex % 2 == 0;
+    const int lineOffset = (lineIndex / 2 - 1) * 2 * AVENUE_STEP;
+    s.subwayAxes.push_back({alongX, lineOffset});
     const int rail = L - (alongX ? STATION_DEPTH_A : STATION_DEPTH_B);
     TransitLine t;
     t.kind = TransitLine::Kind::Subway;
     t.id = s.seed + static_cast<uint32_t>(lineIndex);
     auto P = [&](int along, int across) {
+      across += lineOffset;
       return alongX ? glm::vec3{static_cast<float>(c.x + along), static_cast<float>(rail), static_cast<float>(c.y + across)}
                     : glm::vec3{static_cast<float>(c.x + across), static_cast<float>(rail), static_cast<float>(c.y + along)};
     };

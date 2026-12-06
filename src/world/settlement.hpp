@@ -167,6 +167,9 @@ struct Settlement {
   IRect airport;                  // runway area (empty rect if none)
   std::vector<IRect> runways;
   std::vector<TransitLine> subway; // tunnels under the avenues
+  // Per subway line: runs along x (true) or z, and its centre line's offset from the city centre
+  // across the line (the avenue it runs under). Stations: line i owns stations[5 * i .. 5 * i + 4].
+  std::vector<std::pair<bool, int>> subwayAxes;
   // Subway station boxes (world rect, platform floor height) and entrance stair shafts.
   struct Station {
     IRect box;
@@ -267,6 +270,10 @@ void cityInterior(const Settlement &s, const Building &b, int storey,
 // Storey floor heights of a city building (ground floor first).
 int cityStoreyBase(const Building &b, int storey);
 int cityStoreyCount(const Building &b);
+// Column (x, z) where people go up and down between storeys (the stairwell).
+glm::ivec2 buildingStairs(const Building &b);
+// The cell just outside a building's door (where routes to and from it start).
+glm::ivec2 buildingDoorstep(const Building &b);
 
 // Writes the settlements' streets and buildings into a generator work volume (heights upward:
 // column(lx, lz)[CHUNK_SIZE_Y - height]).

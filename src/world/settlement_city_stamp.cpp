@@ -389,14 +389,18 @@ void stampSubway(const Volume &vol, const Settlement &s) {
   const int L = s.level;
   for (size_t li = 0; li < s.subway.size(); li++) {
     const TransitLine &t = s.subway[li];
-    const bool alongX = li == 0;
+    const bool alongX = s.subwayAxes[li].first;
+    const int lineOffset = s.subwayAxes[li].second;
     const int rail = static_cast<int>(t.points[0].y);
     const int end = 4 * 128;
-    const IRect lineRect = alongX ? IRect{s.centre.x - end - 21, s.centre.y - 8, s.centre.x + end + 20, s.centre.y + 8}
-                                  : IRect{s.centre.x - 8, s.centre.y - end - 21, s.centre.x + 8, s.centre.y + end + 20};
+    // Line-local frame: `along` from the city centre, `across` from the line's centre line.
+    const int cx = alongX ? s.centre.x : s.centre.x + lineOffset;
+    const int cz = alongX ? s.centre.y + lineOffset : s.centre.y;
+    const IRect lineRect = alongX ? IRect{cx - end - 21, cz - 8, cx + end + 20, cz + 8}
+                                  : IRect{cx - 8, cz - end - 21, cx + 8, cz + end + 20};
     vol.forRect(lineRect, [&](int x, int z) {
-      const int along = alongX ? x - s.centre.x : z - s.centre.y;
-      const int across = alongX ? z - s.centre.y : x - s.centre.x;
+      const int along = alongX ? x - cx : z - cz;
+      const int across = alongX ? z - cz : x - cx;
       const int a = std::abs(across);
       // Station?
       int stationAlong = 1 << 20;
