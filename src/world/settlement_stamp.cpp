@@ -292,6 +292,10 @@ void stampSettlements(const std::vector<std::shared_ptr<const Settlement>> &sett
   const Volume vol{volume, workSize, x0, z0};
   const IRect area{x0, z0, x0 + workSize - 1, z0 + workSize - 1};
   for (const auto &s : settlements) {
+    if (s->kind == SettlementKind::City) {
+      stampCity(*s, volume, workSize, x0, z0);
+      continue;
+    }
     for (const Road &r : s->roads)
       if (r.rect().overlaps(area))
         stampRoad(vol, *s, r);

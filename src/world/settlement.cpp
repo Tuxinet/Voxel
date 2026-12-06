@@ -324,8 +324,11 @@ void furnishSmithy(Building &b) {
 } // namespace
 
 const char *buildingTypeName(BuildingType type) {
-  static constexpr const char *NAMES[] = {"House",  "Farm",   "Smithy", "Bakery",
-                                          "General store", "Chapel", "Town hall", "Well"};
+  static constexpr const char *NAMES[] = {
+      "House",  "Farm",        "Smithy",   "Bakery",    "General store", "Chapel",       "Town hall",
+      "Well",   "Apartments",  "Townhouse", "Office tower", "Shop",       "Market hall",  "Cinema",
+      "School", "Warehouse",   "Factory",  "Park",      "Plaza",         "Train station", "Airport terminal",
+      "Hangar", "Control tower"};
   static_assert(std::size(NAMES) == static_cast<size_t>(BuildingType::Count));
   return NAMES[static_cast<int>(type)];
 }
@@ -381,6 +384,23 @@ std::shared_ptr<const Settlement> SettlementIndex::villageInRegion(int rx, int r
 
 void SettlementIndex::overlapping(const IRect &area, std::vector<std::shared_ptr<const Settlement>> &out) const {
   out.clear();
+  // Cities (only their own region can reach this far).
+  {
+    const int cx0 = floorDivide(area.x0, CITY_REGION), cx1 = floorDivide(area.x1, CITY_REGION);
+    const int cz0 = floorDivide(area.z0, CITY_REGION), cz1 = floorDivide(area.z1, CITY_REGION);
+    for (int rx = cx0; rx <= cx1; rx++)
+      for (int rz = cz0; rz <= cz1; rz++) {
+        const CitySite *site = citySite(rx, rz);
+        if (!site)
+          continue;
+        const IRect reach{site->centre.x - CITY_REACH, site->centre.y - CITY_REACH, site->centre.x + CITY_REACH,
+                          site->centre.y + CITY_REACH};
+        if (!reach.overlaps(area))
+          continue;
+        if (auto city = cityInRegion(rx, rz); city && city->bounds.overlaps(area))
+          out.push_back(std::move(city));
+      }
+  }
   const int rx0 = floorDivide(area.x0, VILLAGE_REGION), rx1 = floorDivide(area.x1, VILLAGE_REGION);
   const int rz0 = floorDivide(area.z0, VILLAGE_REGION), rz1 = floorDivide(area.z1, VILLAGE_REGION);
   for (int rx = rx0; rx <= rx1; rx++)
@@ -389,8 +409,27 @@ void SettlementIndex::overlapping(const IRect &area, std::vector<std::shared_ptr
         out.push_back(std::move(v));
 }
 
-SettlementGrade SettlementIndex::gradeAt(int x, int z) const {
+SettlementGrade SettlementIndex::gradeAt(int x, int z, const TerrainShape &natural) const {
   SettlementGrade g;
+  // Cities: the core, airport and stations are flat at street level (natural water stays water:
+  // rivers become canals with quays, the sea a waterfront); a 64-block skirt blends back.
+  if (const CitySite *site = citySite(floorDivide(x, CITY_REGION), floorDivide(z, CITY_REGION));
+      site && std::abs(x - site->centre.x) <= CITY_REACH && std::abs(z - site->centre.y) <= CITY_REACH) {
+    const auto city = cityInRegion(floorDivide(x, CITY_REGION), floorDivide(z, CITY_REGION));
+    if (city && city->bounds.contains(x, z)) {
+      int d = city->core.distance(x, z);
+      d = std::min(d, city->airport.width() > 0 ? city->airport.distance(x, z) : d);
+      for (const auto &t : city->terminals)
+        d = std::min(d, t.platform.distance(x, z));
+      g.settled = d <= 8 ? 2 : 0;
+      const bool water = natural.baseHeight < SEA_LEVEL - 0.5f || natural.riverness > 0.35f;
+      if (!water) {
+        g.weight = 1.f - smooth(0.f, 64.f, static_cast<float>(d));
+        g.height = static_cast<float>(city->level) + 0.5f;
+      }
+      return g;
+    }
+  }
   const auto village = villageInRegion(floorDivide(x, VILLAGE_REGION), floorDivide(z, VILLAGE_REGION));
   if (!village || !village->bounds.contains(x, z))
     return g;

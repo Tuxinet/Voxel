@@ -90,6 +90,53 @@ int main(int argc, char **argv) {
     }
   }
 
+  // Cities: chunk pairs at the centre (plaza, towers, both subway lines), a subway station with
+  // stairs, the intercity station / track start, and the airport terminal.
+  {
+    std::shared_ptr<const Settlement> city;
+    for (int rx = -2; rx <= 2 && !city; rx++)
+      for (int rz = -2; rz <= 2 && !city; rz++)
+        city = g.settlements().cityInRegion(rx, rz);
+    if (!city) {
+      std::printf("no city within 2 regions to test\n");
+    } else {
+      std::vector<glm::ivec2> spots = {city->centre, city->centre + glm::ivec2{256 + 25, 0}};
+      for (const auto &t : city->terminals)
+        spots.push_back(t.trackStart);
+      for (const Building &b : city->buildings)
+        if (b.type == BuildingType::Terminal)
+          spots.push_back({b.plot.x0, b.plot.z0});
+      long cMismatches = 0, cCompared = 0;
+      int cPairs = 0;
+      for (const glm::ivec2 spot : spots) {
+        const int scx = static_cast<int>(std::floor(spot.x / 32.0)), scz = static_cast<int>(std::floor(spot.y / 32.0));
+        for (int cx = scx - 2; cx <= scx + 1; cx++)
+          for (int cz = scz - 2; cz <= scz + 1; cz++) {
+            auto a = g.generate(cx, cz);
+            for (auto [dx, dz] : {std::pair{1, 0}, std::pair{0, 1}, std::pair{1, 1}}) {
+              auto b = g.generate(cx + dx, cz + dz);
+              cPairs++;
+              for (int x = a->originX(); x < a->originX() + ChunkData::SIZE_X; x++)
+                for (int z = a->originZ(); z < a->originZ() + ChunkData::SIZE_Z; z++) {
+                  if (!b->contains(x, z))
+                    continue;
+                  for (int y = 0; y < CHUNK_SIZE_Y; y++) {
+                    cCompared++;
+                    if (a->get(x, y, z) != b->get(x, y, z) && cMismatches++ < 5)
+                      std::printf("city mismatch at %d,%d,%d: %d vs %d\n", x, y, z, static_cast<int>(a->get(x, y, z)),
+                                  static_cast<int>(b->get(x, y, z)));
+                  }
+                }
+            }
+          }
+      }
+      std::printf("city at %d,%d (%zu buildings): %d chunk pairs, %ld blocks compared, %ld mismatches\n",
+                  city->centre.x, city->centre.y, city->buildings.size(), cPairs, cCompared, cMismatches);
+      if (cMismatches)
+        return 1;
+    }
+  }
+
   // Also verify Ballefars Garasje dimension determinism & chunk-border consistency.
   const WorldGenerator gg(argc > 1 ? std::atoi(argv[1]) : 1337, Dimension::BallefarGarage);
   long gMismatches = 0, gCompared = 0, garageLights = 0, garageBoxes = 0;

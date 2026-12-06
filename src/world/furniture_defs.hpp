@@ -149,7 +149,7 @@ inline const std::array<Kind, FURNITURE_COUNT> &kinds() {
                     {0, 14, 13, 16, 16, 16, tex::MARBLE},
                     {0, 14, 3, 3, 16, 13, tex::MARBLE},
                     {13, 14, 3, 16, 16, 13, tex::MARBLE},
-                    {7, 16, 13, 9, 16, 15, tex::STEEL}}};
+                    {7.5f, 14, 13, 8.5f, 16, 14.5f, tex::STEEL}}};
     at(F::TOILET) = {"Toilet",
                      {{4, 0, 2, 12, 7, 12, tex::APPLIANCE},
                       {3, 7, 11, 13, 14, 15, tex::APPLIANCE},
@@ -218,6 +218,8 @@ inline const std::vector<ShapeBox> &blockBoxes(BlockState state) {
         const BlockState state = furnitureState(static_cast<Furniture>(k), facing);
         auto &boxes = out[static_cast<size_t>(k) * 4 + facing];
         for (const furniture_detail::Box16 &b : furniture_detail::kinds()[static_cast<size_t>(k)].boxes) {
+          if (b.x0 >= b.x1 || b.y0 >= b.y1 || b.z0 >= b.z1)
+            continue; // flat boxes make degenerate triangles (NaN normals in ray tracing)
           // North frame: x right, z towards the back (+Z); front faces -Z.
           auto rotate = [facing](float x, float z) -> glm::vec2 {
             switch (facing) {

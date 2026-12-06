@@ -27,6 +27,8 @@ int main(int argc, char **argv) {
   const int size = argc > 2 ? std::atoi(argv[2]) : 4096;
   const int scale = argc > 3 ? std::atoi(argv[3]) : 8;
   const std::string out = argc > 4 ? argv[4] : "world_preview.ppm";
+  // Optional map centre (default: the origin).
+  const int centreX = argc > 6 ? std::atoi(argv[5]) : 0, centreZ = argc > 6 ? std::atoi(argv[6]) : 0;
   const int pixels = size / scale;
 
   const WorldGenerator generator{seed};
@@ -40,8 +42,8 @@ int main(int argc, char **argv) {
 
   for (int py = 0; py < pixels; py++) {
     for (int px = 0; px < pixels; px++) {
-      const int x = (px - pixels / 2) * scale;
-      const int z = (py - pixels / 2) * scale;
+      const int x = centreX + (px - pixels / 2) * scale;
+      const int z = centreZ + (py - pixels / 2) * scale;
       const ColumnInfo info = generator.describeColumn(x, z);
       const int b = static_cast<int>(info.biome);
       counts[b]++;
@@ -85,11 +87,12 @@ int main(int argc, char **argv) {
 
   // Settlements: streets grey, building plots dark brown, listed nearest first.
   std::vector<std::shared_ptr<const Settlement>> villages;
-  generator.settlements().overlapping({-size / 2, -size / 2, size / 2, size / 2}, villages);
+  generator.settlements().overlapping({centreX - size / 2, centreZ - size / 2, centreX + size / 2, centreZ + size / 2},
+                                      villages);
   auto paint = [&](const IRect &r, glm::vec3 c) {
     for (int x = r.x0; x <= r.x1; x += std::max(1, scale / 2))
       for (int z = r.z0; z <= r.z1; z += std::max(1, scale / 2)) {
-        const int px = x / scale + pixels / 2, py = z / scale + pixels / 2;
+        const int px = (x - centreX) / scale + pixels / 2, py = (z - centreZ) / scale + pixels / 2;
         if (px < 0 || py < 0 || px >= pixels || py >= pixels)
           continue;
         unsigned char *p = &image[(static_cast<size_t>(py) * pixels + px) * 3];
@@ -98,11 +101,50 @@ int main(int argc, char **argv) {
       }
   };
   for (const auto &v : villages) {
+    if (v->airport.width() > 0)
+      paint(v->airport, {0.62f, 0.66f, 0.50f});
+    for (const IRect &r : v->runways)
+      paint(r, {0.25f, 0.25f, 0.27f});
     for (const Road &r : v->roads)
       paint(r.rect(), {0.55f, 0.55f, 0.55f});
-    for (const Building &b : v->buildings)
-      paint(b.plot, {0.36f, 0.20f, 0.10f});
+    for (const Building &b : v->buildings) {
+      glm::vec3 c{0.36f, 0.20f, 0.10f};
+      switch (b.type) {
+      case BuildingType::Park:
+        c = {0.20f, 0.55f, 0.20f};
+        break;
+      case BuildingType::Tower:
+        c = {0.30f, 0.45f, 0.70f};
+        break;
+      case BuildingType::Shop:
+      case BuildingType::MarketHall:
+      case BuildingType::Cinema:
+        c = {0.85f, 0.55f, 0.20f};
+        break;
+      case BuildingType::Warehouse:
+      case BuildingType::Factory:
+        c = {0.45f, 0.45f, 0.50f};
+        break;
+      case BuildingType::Plaza:
+        c = {0.95f, 0.95f, 0.90f};
+        break;
+      default:
+        break;
+      }
+      paint(b.plot, c);
+    }
+    for (const auto &t : v->terminals)
+      paint(t.platform, {0.70f, 0.10f, 0.10f});
   }
+  std::vector<std::shared_ptr<const RailLine>> rails;
+  generator.settlements().railLines({centreX - size / 2, centreZ - size / 2, centreX + size / 2, centreZ + size / 2}, rails);
+  for (const auto &line : rails)
+    for (size_t i = 1; i < line->line.points.size(); i++) {
+      const glm::vec3 a = line->line.points[i - 1], b = line->line.points[i];
+      paint(IRect{static_cast<int>(std::min(a.x, b.x)) - 2, static_cast<int>(std::min(a.z, b.z)) - 2,
+                  static_cast<int>(std::max(a.x, b.x)) + 2, static_cast<int>(std::max(a.z, b.z)) + 2},
+            {0.75f, 0.10f, 0.10f});
+    }
   std::sort(villages.begin(), villages.end(), [](const auto &a, const auto &b) {
     return glm::length(glm::vec2(a->centre)) < glm::length(glm::vec2(b->centre));
   });

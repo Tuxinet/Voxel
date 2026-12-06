@@ -1014,7 +1014,7 @@ TerrainShape WorldGenerator::baseShapeAt(const Climate &c, int x, int z) const {
   TerrainShape s{};
   s.lakeEdge = 1e9f;
   s.lakeLevel = -1;
-  s.settled = false;
+  s.settled = 0;
   const float fx = static_cast<float>(x), fz = static_cast<float>(z);
   const float C = c.continentalness;
 
@@ -1213,7 +1213,7 @@ TerrainShape WorldGenerator::shapeAt(const Climate &c, int x, int z) const {
   TerrainShape s = naturalShapeAt(c, x, z);
   if (dimension != Dimension::Overworld)
     return s;
-  const SettlementGrade g = settlementIndex->gradeAt(x, z);
+  const SettlementGrade g = settlementIndex->gradeAt(x, z, s);
   if (g.weight > 0.f) {
     s.baseHeight = mix(s.baseHeight, g.height, g.weight);
     s.amplitude *= 1.f - g.weight;
@@ -1748,11 +1748,11 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
         const int top = topHeight[lx * WORK + lz];
         const bool dry = top > SEA_LEVEL + 1;
         // Most caves stay well below the surface; rare entrances open them to the sky.
-        const bool settled = columns[lx * WORK + lz].shape.settled;
+        const uint8_t settled = columns[lx * WORK + lz].shape.settled;
         const bool entrance = dry && !settled && columns[lx * WORK + lz].shape.lakeEdge > 8.f &&
                               caveEntranceNoise.GetNoise(static_cast<float>(x), static_cast<float>(z)) > 0.55f;
         // Under settlements caves stay deeper (no collapsing floors under houses).
-        const int ceiling = entrance ? top + 1 : top - (settled ? 16 : (dry ? 8 : 12));
+        const int ceiling = entrance ? top + 1 : top - (settled >= 2 ? 40 : settled ? 16 : (dry ? 8 : 12));
 
         const int ix = floorDiv(x - cnx0, CAVE_CELL), iz = floorDiv(z - cnz0, CAVE_CELL);
         const float tx = static_cast<float>(x - cnx0 - ix * CAVE_CELL) / CAVE_CELL;
@@ -2036,6 +2036,11 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
     settlementIndex->overlapping({x0, z0, x0 + WORK - 1, z0 + WORK - 1}, near);
     if (!near.empty())
       stampSettlements(near, work.data(), WORK, x0, z0);
+    // Intercity rail between cities (viaducts, cuttings, tunnels, track on ballast).
+    std::vector<std::shared_ptr<const RailLine>> rails;
+    settlementIndex->railLines({x0, z0, x0 + WORK - 1, z0 + WORK - 1}, rails);
+    if (!rails.empty())
+      stampRailLines(rails, work.data(), WORK, x0, z0);
   }
 
   // --- 4. Plants (per column) and features (trees etc., possibly crossing chunk borders).
@@ -2162,14 +2167,33 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
   // every chunk; clusters have radius <= 2, within the work margin.
   {
     auto solidRock = [](BlockState s) {
-      return s != BlockState::LAVA && s != BlockState::GLOW_CRYSTAL && blockProperties(s).layer == RenderLayer::Solid;
+      // Natural rock only: nothing grows on track ballast, tunnel linings, floors or mineshaft wood.
+      switch (s) {
+      case BlockState::LAVA:
+      case BlockState::GLOW_CRYSTAL:
+      case BlockState::GRAVEL:
+      case BlockState::STONE_BRICKS:
+      case BlockState::METRO_TILE:
+      case BlockState::CONCRETE:
+      case BlockState::CONCRETE_YELLOW:
+      case BlockState::TILE_FLOOR:
+      case BlockState::PLANKS:
+      case BlockState::LOG:
+        return false;
+      default:
+        return blockProperties(s).layer == RenderLayer::Solid && !isFurniture(s);
+      }
     };
     auto open = [](BlockState s) { return s == BlockState::AIR || s == BlockState::GLOW_CRYSTAL; };
     auto deepEnough = [&](int lx, int lz, int y) {
       const int ground = groundY[lx * WORK + lz];
-      // Settled columns: a floor under a roof isn't a cave (caves there start >= 16 below anyway).
-      const int depth = columns[lx * WORK + lz].shape.settled ? 20 : 8;
-      return ground >= 0 && y > ground + depth && CHUNK_SIZE_Y - y > LAVA_LEVEL + 1;
+      // Also measured from the terrain's own top (before buildings were stamped), so floors of
+      // houses and towers never count as caves.
+      const int height = CHUNK_SIZE_Y - y;
+      // Under settlements, nothing above their cave clearance (subway tunnels aren't caves).
+      const uint8_t settled = columns[lx * WORK + lz].shape.settled;
+      const int clearance = settled >= 2 ? 40 : settled ? 16 : 8;
+      return ground >= 0 && y > ground + 8 && height < topHeight[lx * WORK + lz] - clearance && height > LAVA_LEVEL + 1;
     };
     // A cell where a crystal can grow: open, deep, and touching rock.
     auto attachable = [&](int lx, int y, int lz) {

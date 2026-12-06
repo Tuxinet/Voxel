@@ -105,6 +105,8 @@ set(VOXEL_CORE_SOURCES
   ${PROJECT_SOURCE_DIR}/src/world/server_world.cpp
   ${PROJECT_SOURCE_DIR}/src/world/settlement.cpp
   ${PROJECT_SOURCE_DIR}/src/world/settlement_stamp.cpp
+  ${PROJECT_SOURCE_DIR}/src/world/settlement_city.cpp
+  ${PROJECT_SOURCE_DIR}/src/world/settlement_city_stamp.cpp
   ${VOXEL_GAME_SOURCES}
   ${VOXEL_NET_SOURCES}
 )

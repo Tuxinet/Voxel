@@ -77,7 +77,7 @@ struct TerrainShape {
   float valley;      // 1 in a river valley, 0 away from rivers
   float lakeEdge;    // distance (blocks) beyond the nearest lake's shore; < 0 inside, large if none
   int lakeLevel;     // water surface height of that lake (valid if lakeEdge < LAKE_WATER_EDGE), else -1
-  bool settled;      // in or next to a settlement's plots/streets: no trees, plants, ravines, shallow caves
+  uint8_t settled;   // 1 village / 2 city plots & streets (+ margin): no trees, plants, ravines, shallow caves
 };
 
 // Lakes: columns with lakeEdge below this get water up to lakeLevel.

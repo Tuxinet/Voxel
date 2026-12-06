@@ -18,6 +18,7 @@
 // std
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -27,6 +28,7 @@
 namespace lve {
 
 class WorldGenerator;
+struct TerrainShape;
 
 // Inclusive integer rectangle in world x/z.
 struct IRect {
@@ -50,6 +52,7 @@ enum class SettlementKind : uint8_t { Village, City };
 enum class SettlementStyle : uint8_t { Oak, Spruce, Sandstone, Savanna, Snowy };
 
 enum class BuildingType : uint8_t {
+  // Villages
   House,
   Farm,
   Smithy,
@@ -58,9 +61,44 @@ enum class BuildingType : uint8_t {
   Chapel,
   TownHall,
   Well,
+  // Cities
+  Apartment,     // apartment block: units off a corridor on every floor
+  Townhouse,     // narrow 2-3 storey house
+  Tower,         // downtown office tower with a lobby
+  Shop,          // shop on the ground floor (Building::shop), apartments above
+  MarketHall,
+  Cinema,
+  School,
+  Warehouse,
+  Factory,
+  Park,
+  Plaza,         // paved square with a monument
+  TrainStation,  // intercity station (RailLine ends here)
+  Terminal,      // airport terminal
+  Hangar,
+  ControlTower,
   Count
 };
 const char *buildingTypeName(BuildingType type);
+
+// What a shop trades (Phase 5 trade tables); villages' bakery/store/smithy map onto these.
+enum class ShopKind : uint8_t {
+  None,
+  Bakery,
+  Butcher,
+  Greengrocer,
+  Toolsmith,
+  Armorer,
+  Clothing,
+  Bookstore,
+  Florist,
+  Jeweler,
+  Hardware,
+  Cafe,
+  GeneralStore,
+  Count
+};
+const char *shopKindName(ShopKind kind);
 
 // Where villagers sleep, work, sit or stand (Phase 4 reads these; the stamp places the furniture).
 enum class SpotKind : uint8_t { Bed, Work, Seat, Counter };
@@ -72,25 +110,45 @@ struct Spot {
 
 struct Building {
   BuildingType type = BuildingType::House;
+  ShopKind shop = ShopKind::None;
   IRect plot;       // footprint including walls
   int floor = 0;    // height of the floor block (people stand on it, feet at floor + 1)
   int facing = 0;   // side with the door: 0 N (-Z), 1 S (+Z), 2 W (-X), 3 E (+X)
   int storeys = 1;
+  int height = 0;   // city buildings: height of the roof slab (stamped up to here)
   uint32_t seed = 0;
+  bool procedural = false; // city buildings: interior generated per floor (cityInterior), not stored
   glm::ivec3 door{0}; // world x, height of the door's bottom half, z
   // Interior furniture (world x, height, z) and the spots it creates.
   std::vector<std::pair<glm::ivec3, BlockState>> interior;
   std::vector<Spot> spots;
 };
 
-// Axis-aligned street segment from a to b (inclusive), 2 * halfWidth + 1 wide.
+enum class RoadKind : uint8_t { Lane, Street, Avenue };
+
+// Axis-aligned street segment from a to b (inclusive), 2 * halfWidth + 1 wide. City streets have a
+// fixed surface height (bridges where the ground is lower); village lanes follow the ground.
 struct Road {
   glm::ivec2 a, b;
   int halfWidth = 1;
+  RoadKind kind = RoadKind::Lane;
+  int surface = -1; // height of the road surface block, -1 = follow the ground
   IRect rect() const {
     return {std::min(a.x, b.x) - halfWidth, std::min(a.y, b.y) - halfWidth, std::max(a.x, b.x) + halfWidth,
             std::max(a.y, b.y) + halfWidth};
   }
+};
+
+// A rail line (subway or intercity): an axis-aligned polyline of track at given heights (the
+// height of the rail block; trains ride on it), with stops (distance along the line).
+struct TransitLine {
+  enum class Kind : uint8_t { Subway, Intercity };
+  Kind kind = Kind::Subway;
+  uint32_t id = 0;
+  std::vector<glm::vec3> points; // x, rail height, z (axis-aligned between consecutive points)
+  std::vector<float> stops;      // distances along the line where trains stop
+  float length() const;
+  glm::vec3 at(float distance, glm::vec3 *direction = nullptr) const;
 };
 
 struct Settlement {
@@ -102,6 +160,29 @@ struct Settlement {
   std::vector<Building> buildings;
   std::vector<Road> roads;
   std::vector<glm::ivec2> lamps; // street lamp columns (next to roads)
+
+  // Cities only.
+  int level = 0;                  // street level: height of the road/floor surface blocks
+  IRect core;                     // the street grid; graded flat
+  IRect airport;                  // runway area (empty rect if none)
+  std::vector<IRect> runways;
+  std::vector<TransitLine> subway; // tunnels under the avenues
+  // Subway station boxes (world rect, platform floor height) and entrance stair shafts.
+  struct Station {
+    IRect box;
+    int floor;
+    std::vector<IRect> stairs; // shafts from the platform up to the sidewalk
+    glm::ivec2 exit;           // sidewalk cell at the top of the first stair
+  };
+  std::vector<Station> stations;
+  // Intercity stations: platform rect, track height and the outward direction (0 N,1 S,2 W,3 E).
+  struct RailTerminal {
+    IRect platform;
+    int track;
+    int direction;
+    glm::ivec2 trackStart; // where the track leaves the station
+  };
+  std::vector<RailTerminal> terminals;
 
   // Spatial index: buildings and roads per 16x16 cell over `bounds`.
   static constexpr int CELL = 16;
@@ -116,7 +197,18 @@ struct Settlement {
 struct SettlementGrade {
   float height = 0.f; // target base height (graded plots)
   float weight = 0.f; // 0 = natural terrain .. 1 = fully graded
-  bool settled = false; // keep trees, plants, waterfalls, caves near the surface and ravines out
+  // Keep trees, plants, waterfalls, caves near the surface and ravines out: 1 village, 2 city
+  // (caves stay below the subway).
+  uint8_t settled = 0;
+};
+
+// An intercity rail line between two cities' stations, with its track height profile.
+struct RailLine {
+  TransitLine line;          // points: station A ... corner ... station B (heights = track)
+  IRect bounds;              // the track (+ margin)
+  std::vector<float> profile; // track height every RAIL_STEP blocks along the line
+  static constexpr int RAIL_STEP = 16;
+  float heightAt(float distance) const;
 };
 
 // Owned by a WorldGenerator; thread-safe. Plans settlements on demand and caches them.
@@ -124,28 +216,67 @@ class SettlementIndex {
 public:
   static constexpr int VILLAGE_REGION = 640;
   static constexpr int VILLAGE_MARGIN = 165; // village centres stay this far inside their region
+  static constexpr int CITY_REGION = 16384;  // at most one city per region (extremely rare)
+  static constexpr int CITY_MARGIN = 2200;   // city centres stay this far inside their region
+  static constexpr int CITY_HALF = 518;      // core: the avenue grid spans centre +- this
+  static constexpr int CITY_REACH = 1000;    // nothing of a city is further than this from its centre
 
   explicit SettlementIndex(const WorldGenerator &generator) : generator{generator} {}
 
   // The village planned for a region (null if none).
   std::shared_ptr<const Settlement> villageInRegion(int rx, int rz) const;
+  // A city region's site (centre and street level), without planning the layout; nullopt if none.
+  struct CitySite {
+    glm::ivec2 centre;
+    int level;
+  };
+  const CitySite *citySite(int rx, int rz) const;
+  // The city planned for a region (null if none).
+  std::shared_ptr<const Settlement> cityInRegion(int rx, int rz) const;
   // All settlements whose bounds overlap the rectangle.
   void overlapping(const IRect &area, std::vector<std::shared_ptr<const Settlement>> &out) const;
-  // Grading and "settled" flag for a column (cheap; called per lattice node and column).
-  SettlementGrade gradeAt(int x, int z) const;
+  // Intercity rail lines whose track passes through the rectangle.
+  void railLines(const IRect &area, std::vector<std::shared_ptr<const RailLine>> &out) const;
+  // All intercity lines starting or ending at the city of region (rx, rz).
+  void railLinesOfCity(int rx, int rz, std::vector<std::shared_ptr<const RailLine>> &out) const;
+  // Grading and "settled" flag for a column (cheap; called per lattice node and column), given
+  // the column's natural shape (water stays water).
+  SettlementGrade gradeAt(int x, int z, const TerrainShape &natural) const;
 
 private:
   std::shared_ptr<const Settlement> planVillage(int rx, int rz) const;
+  std::shared_ptr<const Settlement> planCity(int rx, int rz, const CitySite &site) const;
+  std::shared_ptr<const RailLine> planRail(int ax, int az, int bx, int bz) const;
+  // The 1-2 cities each city connects to (neighbouring regions), in a stable order.
+  std::vector<glm::ivec2> cityNeighbours(int rx, int rz) const;
 
   const WorldGenerator &generator;
   mutable std::mutex mutex;
   mutable std::unordered_map<int64_t, std::shared_ptr<const Settlement>> villages; // null = none
+  mutable std::unordered_map<int64_t, std::unique_ptr<CitySite>> sites;          // null = none
+  mutable std::unordered_map<int64_t, std::shared_ptr<const Settlement>> cities;
+  mutable std::unordered_map<int64_t, std::shared_ptr<const RailLine>> rails; // key: ordered pair
 };
 
+// Procedural interior of a city building's floor: calls emit(x, height, z, state) for each block
+// (furniture, interior walls, stairs) and spot(Spot) for villager spots. `storey` 0 = ground.
+// Shared by the stamp and the planner (which collects the spots), so both agree.
+void cityInterior(const Settlement &s, const Building &b, int storey,
+                  const std::function<void(int, int, int, BlockState)> &emit,
+                  const std::function<void(const Spot &)> &spot);
+// Storey floor heights of a city building (ground floor first).
+int cityStoreyBase(const Building &b, int storey);
+int cityStoreyCount(const Building &b);
+
 // Writes the settlements' streets and buildings into a generator work volume (heights upward:
-// column(lx, lz)[CHUNK_SIZE_Y - height]). `groundY` is updated where buildings replace ground.
+// column(lx, lz)[CHUNK_SIZE_Y - height]).
 void stampSettlements(const std::vector<std::shared_ptr<const Settlement>> &settlements, BlockState *volume,
                       int workSize, int x0, int z0);
+// Same for intercity rail track (viaducts, cuttings, tunnels, track).
+void stampRailLines(const std::vector<std::shared_ptr<const RailLine>> &lines, BlockState *volume, int workSize,
+                    int x0, int z0);
+// City pieces (settlement_city_stamp.cpp).
+void stampCity(const Settlement &s, BlockState *volume, int workSize, int x0, int z0);
 
 // --- template definitions ---
 template <typename F> void Settlement::forBuildingsNear(int x, int z, int radius, F &&f) const {
