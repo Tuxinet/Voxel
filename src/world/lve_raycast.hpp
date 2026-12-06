@@ -1,6 +1,6 @@
 #pragma once
 
-#include "lve_world.hpp"
+#include "block_types.hpp"
 
 // libs
 #include <glm/glm.hpp>
@@ -21,8 +21,8 @@ struct BlockHit {
 // Voxel ray march (Amanatides & Woo): visits every block the ray passes through, in order, and
 // returns the first one `isTarget` accepts within `maxDistance`. Blocks are unit cubes centred on
 // integer coordinates, so we march in a grid shifted by +0.5.
-template <typename Predicate>
-std::optional<BlockHit> raycastBlocks(LveWorld &world, glm::vec3 origin, glm::vec3 direction, float maxDistance,
+template <typename World, typename Predicate>
+std::optional<BlockHit> raycastBlocks(World &world, glm::vec3 origin, glm::vec3 direction, float maxDistance,
                                       Predicate isTarget) {
   direction = glm::normalize(direction);
   const glm::vec3 p = origin + glm::vec3{0.5f};

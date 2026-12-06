@@ -15,6 +15,7 @@
 #include <shared_mutex>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace lve {
 
@@ -78,6 +79,26 @@ public:
     for (const auto &[key, bucket] : buckets)
       total += bucket.size();
     return total;
+  }
+
+  std::vector<std::pair<glm::ivec3, BlockState>> snapshotAll() const {
+    std::shared_lock lock(mutex);
+    std::vector<std::pair<glm::ivec3, BlockState>> out;
+    size_t total = 0;
+    for (const auto &[key, bucket] : buckets)
+      total += bucket.size();
+    out.reserve(total);
+    for (const auto &[key, bucket] : buckets) {
+      for (const auto &[pos, state] : bucket)
+        out.emplace_back(pos, state);
+    }
+    return out;
+  }
+
+  void applyBatch(const std::vector<std::pair<glm::ivec3, BlockState>> &batch) {
+    std::unique_lock lock(mutex);
+    for (const auto &[pos, state] : batch)
+      buckets[bucketOf(pos.x, pos.z)][pos] = state;
   }
 
 private:

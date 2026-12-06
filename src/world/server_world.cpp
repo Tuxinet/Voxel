@@ -1,0 +1,128 @@
+#include "server_world.hpp"
+
+// std
+#include <algorithm>
+#include <cmath>
+
+namespace lve {
+
+ServerWorld::ServerWorld(int seed, size_t maxCachedChunks)
+    : maxChunks{std::max<size_t>(maxCachedChunks, 16)}, generator{std::make_shared<WorldGenerator>(seed)} {}
+
+int32_t ServerWorld::chunkCoordX(int32_t x) {
+  return static_cast<int32_t>(std::floor(static_cast<double>(x) / CHUNK_SIZE_X));
+}
+
+int32_t ServerWorld::chunkCoordZ(int32_t z) {
+  return static_cast<int32_t>(std::floor(static_cast<double>(z) / CHUNK_SIZE_Z));
+}
+
+const ChunkData &ServerWorld::getOrGenerateChunk(int32_t cx, int32_t cz) {
+  const ChunkKey key{cx, cz};
+  if (auto it = cacheMap.find(key); it != cacheMap.end()) {
+    lruList.splice(lruList.begin(), lruList, it->second);
+    return *it->second->data;
+  }
+
+  auto data = generator->generate(cx, cz);
+  lruList.push_front(CacheEntry{key, std::move(data)});
+  cacheMap[key] = lruList.begin();
+
+  while (cacheMap.size() > maxChunks) {
+    const ChunkKey evicted = lruList.back().key;
+    cacheMap.erase(evicted);
+    lruList.pop_back();
+  }
+  return *lruList.front().data;
+}
+
+BlockState ServerWorld::getBlock(int32_t x, int32_t y, int32_t z) {
+  if (y < 0 || y >= CHUNK_SIZE_Y)
+    return BlockState::AIR;
+  if (BlockState edited; edits.get({x, y, z}, edited))
+    return edited;
+  return getOrGenerateChunk(chunkCoordX(x), chunkCoordZ(z)).get(x, y, z);
+}
+
+BlockState ServerWorld::blockAtPosition(glm::vec3 position) {
+  return getBlock(static_cast<int32_t>(std::round(position.x)), static_cast<int32_t>(std::round(position.y)),
+                  static_cast<int32_t>(std::round(position.z)));
+}
+
+void ServerWorld::setBlock(glm::ivec3 pos, BlockState state) {
+  if (pos.y < 0 || pos.y >= CHUNK_SIZE_Y)
+    return;
+  edits.set(pos, state);
+}
+
+bool ServerWorld::breakBlock(glm::ivec3 pos, std::vector<BrokenBlock> *brokenOut,
+                             std::vector<std::pair<glm::ivec3, BlockState>> *editsOut) {
+  if (pos.y < 0 || pos.y >= CHUNK_SIZE_Y - 1)
+    return false;
+  const BlockState current = getBlock(pos.x, pos.y, pos.z);
+  if (!blockProperties(current).breakable)
+    return false;
+
+  if (brokenOut)
+    brokenOut->push_back({pos, current});
+
+  // -Y is up: (0, -1, 0) is the block above.
+  static constexpr glm::ivec3 WATER_SOURCES[] = {{0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
+  BlockState replacement = BlockState::AIR;
+  for (const glm::ivec3 &offset : WATER_SOURCES) {
+    const glm::ivec3 n = pos + offset;
+    if (getBlock(n.x, n.y, n.z) == BlockState::WATER) {
+      replacement = BlockState::WATER;
+      break;
+    }
+  }
+  setBlock(pos, replacement);
+  if (editsOut)
+    editsOut->emplace_back(pos, replacement);
+
+  const glm::ivec3 above = pos + glm::ivec3{0, -1, 0};
+  const BlockState aboveState = getBlock(above.x, above.y, above.z);
+  if (isPlant(aboveState)) {
+    if (brokenOut)
+      brokenOut->push_back({above, aboveState});
+    setBlock(above, BlockState::AIR);
+    if (editsOut)
+      editsOut->emplace_back(above, BlockState::AIR);
+  }
+  return true;
+}
+
+void ServerWorld::reset(int seed) {
+  cacheMap.clear();
+  lruList.clear();
+  edits.clear();
+  generator = std::make_shared<WorldGenerator>(seed);
+}
+
+glm::ivec2 ServerWorld::findSpawnColumn() const {
+  for (int radius = 0; radius < 4096; radius += 16) {
+    for (int i = 0; i < std::max(1, radius / 2); i++) {
+      const float angle = static_cast<float>(i) / std::max(1, radius / 2) * 6.2831853f;
+      const int x = static_cast<int>(std::round(std::cos(angle) * radius));
+      const int z = static_cast<int>(std::round(std::sin(angle) * radius));
+      const ColumnInfo info = generator->describeColumn(x, z);
+      const bool land = info.biome != Biome::Ocean && info.biome != Biome::DeepOcean && info.biome != Biome::River &&
+                        info.biome != Biome::Beach;
+      if (land && info.shape.baseHeight > SEA_LEVEL + 3 && info.shape.baseHeight < 150.f &&
+          info.shape.amplitude < 12.f && info.shape.islandMask <= 0.f)
+        return {x, z};
+    }
+  }
+  return {0, 0};
+}
+
+int32_t ServerWorld::surfaceY(int32_t x, int32_t z) {
+  for (int32_t y = 0; y < CHUNK_SIZE_Y; y++) {
+    const BlockState b = getBlock(x, y, z);
+    if (b != BlockState::AIR && !isPlant(b))
+      return y;
+  }
+  return CHUNK_SIZE_Y - 1;
+}
+
+} // namespace lve

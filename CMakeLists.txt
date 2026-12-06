@@ -79,7 +79,60 @@ if (NOT FASTNOISELITE_PATH)
   set(FASTNOISELITE_PATH external/FastNoiseLite)
 endif()
  
-file(GLOB_RECURSE SOURCES ${PROJECT_SOURCE_DIR}/src/*.cpp)
+find_package(Threads REQUIRED)
+find_package(PkgConfig QUIET)
+
+# Optional miniupnpc for automatic UPnP IGD port mapping (zero manual port forwarding).
+set(MINIUPNPC_FOUND_LIB "")
+if (PkgConfig_FOUND)
+  pkg_check_modules(MINIUPNPC QUIET miniupnpc)
+  if (MINIUPNPC_FOUND)
+    set(MINIUPNPC_FOUND_LIB ${MINIUPNPC_LIBRARIES})
+  endif()
+endif()
+if (NOT MINIUPNPC_FOUND_LIB)
+  find_library(MINIUPNPC_LIB NAMES miniupnpc)
+  if (MINIUPNPC_LIB)
+    set(MINIUPNPC_FOUND_LIB ${MINIUPNPC_LIB})
+  endif()
+endif()
+
+# Headless Vulkan-free simulation/gameplay/networking library shared by LveEngine, VoxelServer, and tests.
+file(GLOB_RECURSE VOXEL_GAME_SOURCES "${PROJECT_SOURCE_DIR}/src/game/*.cpp")
+file(GLOB_RECURSE VOXEL_NET_SOURCES "${PROJECT_SOURCE_DIR}/src/net/*.cpp")
+set(VOXEL_CORE_SOURCES
+  ${PROJECT_SOURCE_DIR}/src/world/world_generator.cpp
+  ${PROJECT_SOURCE_DIR}/src/world/server_world.cpp
+  ${VOXEL_GAME_SOURCES}
+  ${VOXEL_NET_SOURCES}
+)
+add_library(voxel_core STATIC ${VOXEL_CORE_SOURCES})
+target_compile_features(voxel_core PUBLIC cxx_std_17)
+target_include_directories(voxel_core PUBLIC
+  ${PROJECT_SOURCE_DIR}/src
+  ${PROJECT_SOURCE_DIR}/external
+  ${FASTNOISELITE_PATH}
+)
+target_link_libraries(voxel_core PUBLIC Threads::Threads)
+if (MINIUPNPC_FOUND_LIB)
+  message(STATUS "Found miniupnpc: ${MINIUPNPC_FOUND_LIB}")
+  target_compile_definitions(voxel_core PUBLIC LVE_HAS_MINIUPNPC=1)
+  if (MINIUPNPC_INCLUDE_DIRS)
+    target_include_directories(voxel_core PUBLIC ${MINIUPNPC_INCLUDE_DIRS})
+  endif()
+  if (MINIUPNPC_LIBRARY_DIRS)
+    target_link_directories(voxel_core PUBLIC ${MINIUPNPC_LIBRARY_DIRS})
+  endif()
+  target_link_libraries(voxel_core PUBLIC ${MINIUPNPC_FOUND_LIB})
+else()
+  message(STATUS "miniupnpc not found; building with NAT-PMP fallback only")
+  target_compile_definitions(voxel_core PUBLIC LVE_HAS_MINIUPNPC=0)
+endif()
+
+file(GLOB_RECURSE ALL_SRC_SOURCES "${PROJECT_SOURCE_DIR}/src/*.cpp")
+set(SOURCES ${ALL_SRC_SOURCES})
+list(REMOVE_ITEM SOURCES ${VOXEL_CORE_SOURCES})
+list(REMOVE_ITEM SOURCES "${PROJECT_SOURCE_DIR}/src/server_main.cpp")
 
 # Dear ImGui (vendored v1.92.9b, MIT): core + GLFW/Vulkan backends, for the debug UI.
 set(IMGUI_DIR ${PROJECT_SOURCE_DIR}/external/imgui)
@@ -95,6 +148,7 @@ set(IMGUI_SOURCES
 
 add_executable(${PROJECT_NAME} ${SOURCES} ${IMGUI_SOURCES})
 target_include_directories(${PROJECT_NAME} PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+target_link_libraries(${PROJECT_NAME} voxel_core)
  
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
  
@@ -152,14 +206,36 @@ endif()
  
  
 # WorldPreview: renders world generator biome maps for a seed (no Vulkan). See tools/world_preview.cpp.
-add_executable(WorldPreview ${PROJECT_SOURCE_DIR}/tools/world_preview.cpp ${PROJECT_SOURCE_DIR}/src/world/world_generator.cpp)
-target_compile_features(WorldPreview PUBLIC cxx_std_17)
-target_include_directories(WorldPreview PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/external)
+add_executable(WorldPreview ${PROJECT_SOURCE_DIR}/tools/world_preview.cpp)
+target_link_libraries(WorldPreview PRIVATE voxel_core)
 
 # WorldGenTest: determinism + chunk-border consistency check for the world generator.
-add_executable(WorldGenTest ${PROJECT_SOURCE_DIR}/tools/worldgen_test.cpp ${PROJECT_SOURCE_DIR}/src/world/world_generator.cpp)
-target_compile_features(WorldGenTest PUBLIC cxx_std_17)
-target_include_directories(WorldGenTest PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/external)
+add_executable(WorldGenTest ${PROJECT_SOURCE_DIR}/tools/worldgen_test.cpp)
+target_link_libraries(WorldGenTest PRIVATE voxel_core)
+
+# Standalone headless dedicated server (zero Vulkan/GLFW/ImGui dependencies).
+if (EXISTS "${PROJECT_SOURCE_DIR}/src/server_main.cpp")
+  add_executable(VoxelServer ${PROJECT_SOURCE_DIR}/src/server_main.cpp)
+  target_link_libraries(VoxelServer PRIVATE voxel_core)
+endif()
+
+# Headless unit & integration tests (Catch2).
+file(GLOB_RECURSE VOXEL_TEST_SOURCES "${PROJECT_SOURCE_DIR}/tests/*.cpp")
+if (VOXEL_TEST_SOURCES)
+  find_package(Catch2 3 QUIET)
+  if (Catch2_FOUND)
+    add_executable(VoxelTests ${VOXEL_TEST_SOURCES})
+    target_link_libraries(VoxelTests PRIVATE voxel_core Catch2::Catch2WithMain)
+  elseif (PkgConfig_FOUND)
+    pkg_check_modules(CATCH2 QUIET catch2-with-main)
+    if (CATCH2_FOUND)
+      add_executable(VoxelTests ${VOXEL_TEST_SOURCES})
+      target_include_directories(VoxelTests PRIVATE ${CATCH2_INCLUDE_DIRS})
+      target_link_directories(VoxelTests PRIVATE ${CATCH2_LIBRARY_DIRS})
+      target_link_libraries(VoxelTests PRIVATE voxel_core ${CATCH2_LIBRARIES})
+    endif()
+  endif()
+endif()
 
 ############## Build SHADERS #######################
  

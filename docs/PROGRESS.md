@@ -14,9 +14,9 @@ See [GAMEPLAY_MULTIPLAYER_PLAN.md](GAMEPLAY_MULTIPLAYER_PLAN.md) for the full de
 - [x] Progress tracker (`docs/PROGRESS.md`)
 
 ## Milestone 1: Build System & `voxel_core` Separation
-- [ ] `LveWorldEdits` iteration/bulk snapshot helpers
-- [ ] Headless `ServerWorld` (`src/world/server_world.*`)
-- [ ] `CMakeLists.txt` refactored with `voxel_core` static lib, `miniupnpc`, `Catch2` (`VoxelTests`)
+- [x] `LveWorldEdits` iteration/bulk snapshot helpers
+- [x] Headless `ServerWorld` (`src/world/server_world.*`)
+- [x] `CMakeLists.txt` refactored with `voxel_core` static lib, `miniupnpc`, `Catch2` (`VoxelTests`)
 
 ## Milestone 2: Blocks, Worldgen Additions & Unified Procedural Texture Pack
 - [ ] Procedural 16×16 pixel-art generator (`tools/generate_textures.py`) for `blocks.png` + `items.png`
