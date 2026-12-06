@@ -181,7 +181,7 @@ Population::Population(std::shared_ptr<const Settlement> settlement, TransitNetw
       const auto &station = st.stations[line * 5 + k];
       stationExits.push_back({static_cast<int>(line), {static_cast<float>(station.exit.x), static_cast<float>(station.exit.y)}});
     }
-  constexpr int CELL = 64;
+  static constexpr int CELL = 64; // static: MSVC won't use a non-captured local in the lambda
   std::map<std::pair<int, int>, std::vector<size_t>> grid;
   auto cellOf = [](glm::vec2 p) {
     return std::pair<int, int>{static_cast<int>(std::floor(p.x / CELL)), static_cast<int>(std::floor(p.y / CELL))};
