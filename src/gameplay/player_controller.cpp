@@ -72,9 +72,13 @@ void PlayerController::update(float dt, LveGameObject &viewer) {
 
   if (movementFrozen) {
     sprinting = false;
-    mineElapsed = 0.f;
-    mineProgress = 0.f;
-    miningBlock.reset();
+    if (allowInteraction) {
+      updateTargetAndInteraction(glfwWindow, dt);
+    } else {
+      mineElapsed = 0.f;
+      mineProgress = 0.f;
+      miningBlock.reset();
+    }
     viewer.transform.translation = feet - glm::vec3{0.f, EYE_HEIGHT, 0.f};
     viewer.transform.rotation = rotation;
     return;
@@ -230,19 +234,33 @@ void PlayerController::handleToggles(GLFWwindow *glfwWindow) {
   dropKeyWasDown = dropDown;
 
   const bool focused = glfwGetWindowAttrib(glfwWindow, GLFW_FOCUSED) == GLFW_TRUE;
-  if (!cursorCaptured && !uiBlocksMouse && focused &&
-      glfwGetMouseButton(glfwWindow, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
-    glfwSetCursor(glfwWindow, nullptr);
-    glfwSetInputMode(glfwWindow, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-    if (glfwRawMouseMotionSupported())
-      glfwSetInputMode(glfwWindow, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
-    glfwGetCursorPos(glfwWindow, &lastCursorX, &lastCursorY);
-    cursorCaptured = true;
-    ignoreMouseUntilRelease = true;
-  } else if (cursorCaptured &&
-             (uiBlocksMouse || !focused || glfwGetKey(glfwWindow, GLFW_KEY_ESCAPE) == GLFW_PRESS)) {
+  const bool escDown = glfwGetKey(glfwWindow, GLFW_KEY_ESCAPE) == GLFW_PRESS;
+  if (ignoreEscUntilRelease)
+    ignoreEscUntilRelease = escDown;
+
+  if (!cursorCaptured && !uiBlocksMouse && focused) {
+    if (wasCapturedBeforeUi) {
+      wasCapturedBeforeUi = false;
+      captureCursor(glfwWindow);
+      ignoreEscUntilRelease = escDown;
+    } else if (glfwGetMouseButton(glfwWindow, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
+      captureCursor(glfwWindow);
+    }
+  } else if (cursorCaptured && (uiBlocksMouse || !focused || (escDown && !ignoreEscUntilRelease))) {
+    if (uiBlocksMouse && focused)
+      wasCapturedBeforeUi = true;
     releaseCursor(glfwWindow);
   }
+}
+
+void PlayerController::captureCursor(GLFWwindow *glfwWindow) {
+  glfwSetCursor(glfwWindow, nullptr);
+  glfwSetInputMode(glfwWindow, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+  if (glfwRawMouseMotionSupported())
+    glfwSetInputMode(glfwWindow, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
+  glfwGetCursorPos(glfwWindow, &lastCursorX, &lastCursorY);
+  cursorCaptured = true;
+  ignoreMouseUntilRelease = true;
 }
 
 void PlayerController::releaseCursor(GLFWwindow *glfwWindow) {

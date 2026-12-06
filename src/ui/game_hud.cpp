@@ -278,10 +278,22 @@ void GameHud::drawSlotWidget(const char *id, const ItemStack &stack, float size,
   if (hovered) {
     if (!stack.empty() && client.inventory().cursor.empty())
       drawItemTooltip(stack);
+    const uint32_t slotKey = (static_cast<uint32_t>(region) << 8) | static_cast<uint32_t>(index);
+    const bool outputOnly = (region == SlotRegion::FurnaceOutput);
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
       const bool shift = ImGui::GetIO().KeyShift;
       client.sendSlotClick(region, index, shift ? ClickAction::ShiftLeft : ClickAction::Left);
     } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+      if (!client.inventory().cursor.empty() && !outputOnly) {
+        rightDragActive = true;
+        rightDragVisited.clear();
+        rightDragVisited.insert(slotKey);
+      }
+      client.sendSlotClick(region, index, ClickAction::Right);
+    } else if (rightDragActive && ImGui::IsMouseDown(ImGuiMouseButton_Right) && !outputOnly &&
+               !client.inventory().cursor.empty() && !rightDragVisited.count(slotKey)) {
+      // Minecraft-style right-click drag: paint 1 item into each newly hovered slot.
+      rightDragVisited.insert(slotKey);
       client.sendSlotClick(region, index, ClickAction::Right);
     }
   }
@@ -444,6 +456,15 @@ void GameHud::drawVitalsAndHotbar(const GameClient &client, float mineProgress) 
     const float alpha = std::min(hotbarNameTimer, 1.f);
     draw->AddText({(display.x - ts.x) * 0.5f, topOfHudY - ts.y - 8.f},
                   linCol(255, 255, 255, static_cast<int>(alpha * 255.f)), name);
+  }
+
+  // Boat riding prompt above HUD when seated.
+  if (client.mountedBoat() != nullptr) {
+    const char *hint = "W/S: Row   A/D: Steer   Shift: Exit Boat";
+    const ImVec2 ts = ImGui::CalcTextSize(hint);
+    draw->AddRectFilled({(display.x - ts.x) * 0.5f - 8.f, topOfHudY - ts.y - 34.f},
+                        {(display.x + ts.x) * 0.5f + 8.f, topOfHudY - 26.f}, linCol(12, 14, 18, 170), 4.f);
+    draw->AddText({(display.x - ts.x) * 0.5f, topOfHudY - ts.y - 30.f}, linCol(245, 240, 215, 245), hint);
   }
 
   // Compact keybind reminder bottom-left.
@@ -617,9 +638,16 @@ void GameHud::drawCreativePalette(GameClient &client) {
 }
 
 void GameHud::drawContainerModal(GameClient &client) {
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+    rightDragActive = false;
+    rightDragVisited.clear();
+  }
   const OpenContainerKind kind = client.openContainer();
-  if (kind == OpenContainerKind::None)
+  if (kind == OpenContainerKind::None) {
+    rightDragActive = false;
+    rightDragVisited.clear();
     return;
+  }
 
   const ImVec2 display = ImGui::GetIO().DisplaySize;
   ImGui::SetNextWindowPos({display.x * 0.5f, display.y * 0.5f}, ImGuiCond_Always, {0.5f, 0.5f});

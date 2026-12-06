@@ -35,10 +35,11 @@ public:
     uiBlocksKeyboard = uiWantsKeyboard;
   }
 
-  void setSurvivalState(bool canSprintNow, bool frozenNow, const ItemStack &heldItem) {
+  void setSurvivalState(bool canSprintNow, bool frozenNow, const ItemStack &heldItem, bool interactionAllowed = true) {
     sprintAllowed = canSprintNow;
     movementFrozen = frozenNow;
     equippedItem = heldItem;
+    allowInteraction = interactionAllowed;
   }
 
   glm::vec3 getFeet() const { return feet; }
@@ -134,11 +135,13 @@ private:
   bool uiBlocksKeyboard = false;
   bool sprintAllowed = true;
   bool movementFrozen = false;
+  bool allowInteraction = true;
   ItemStack equippedItem{};
 
   bool keyDown(GLFWwindow *glfwWindow, int key) const {
     return !uiBlocksKeyboard && glfwGetKey(glfwWindow, key) == GLFW_PRESS;
   }
+  void captureCursor(GLFWwindow *glfwWindow);
   void releaseCursor(GLFWwindow *glfwWindow);
 
   Mode mode = Mode::Survival;
@@ -152,6 +155,8 @@ private:
   float stepAccumulator = 0.f;
 
   bool cursorCaptured = false;
+  bool wasCapturedBeforeUi = false;
+  bool ignoreEscUntilRelease = false;
   double lastCursorX = 0.0;
   double lastCursorY = 0.0;
   bool toggleKeyWasDown = false;

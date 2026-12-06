@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace lve {
@@ -92,6 +93,8 @@ private:
   bool multiplayerMenuOpen = false;
   bool showRecipeBook = true;
   bool showCreativeTab = false;
+  bool rightDragActive = false;
+  std::unordered_set<uint32_t> rightDragVisited;
   char recipeSearch[64]{};
   char creativeSearch[64]{};
 
