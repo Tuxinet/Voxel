@@ -1,6 +1,7 @@
 #pragma once
 
 #include "chunk_data.hpp"
+#include "settlement.hpp"
 
 // libs
 #include "FastNoiseLite/FastNoiseLite.h"
@@ -76,6 +77,7 @@ struct TerrainShape {
   float valley;      // 1 in a river valley, 0 away from rivers
   float lakeEdge;    // distance (blocks) beyond the nearest lake's shore; < 0 inside, large if none
   int lakeLevel;     // water surface height of that lake (valid if lakeEdge < LAKE_WATER_EDGE), else -1
+  bool settled;      // in or next to a settlement's plots/streets: no trees, plants, ravines, shallow caves
 };
 
 // Lakes: columns with lakeEdge below this get water up to lakeLevel.
@@ -101,6 +103,10 @@ public:
 
   // Cheap 2D description of a column (no 3D noise): for maps, spawn search, the overlay.
   ColumnInfo describeColumn(int x, int z) const;
+  // The same without settlements' terrain grading (what settlements are planned on).
+  ColumnInfo describeNaturalColumn(int x, int z) const;
+
+  const SettlementIndex &settlements() const { return *settlementIndex; }
 
   // Timing stats (all threads): average milliseconds per generate().
   static double averageGenerateMs();
@@ -108,7 +114,10 @@ public:
 private:
   std::shared_ptr<ChunkData> generateGarage(int chunkX, int chunkZ) const;
   Climate climateAt(int x, int z) const;
+  // Terrain shape including settlement grading (naturalShapeAt + SettlementIndex::gradeAt).
   TerrainShape shapeAt(const Climate &climate, int x, int z) const;
+  // Natural terrain: baseShapeAt + lakes.
+  TerrainShape naturalShapeAt(const Climate &climate, int x, int z) const;
   Biome biomeAt(const Climate &climate, const TerrainShape &shape) const;
   // Terrain without lakes (lakes sample it around their centre to pick a level).
   TerrainShape baseShapeAt(const Climate &climate, int x, int z) const;
@@ -128,6 +137,8 @@ private:
       spaghettiNoiseA, spaghettiNoiseB, caveEntranceNoise, bigCaveNoise, ravineNoise, ravineMaskNoise,
       ravineDepthNoise, riverWidthNoise, climateWarpNoise, mountainNoise, vegetationNoise, duneNoise, mesaNoise,
       plateauNoise, swampNoise, detailNoise, lakeEdgeNoise;
+
+  std::unique_ptr<SettlementIndex> settlementIndex;
 
   static std::atomic<uint64_t> generateMicros;
   static std::atomic<uint64_t> generateCount;

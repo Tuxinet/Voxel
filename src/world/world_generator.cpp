@@ -949,7 +949,8 @@ constexpr int LAKE_CELL = 160;    // at most one lake per 160x160 cell, kept ins
 constexpr float LAKE_RIM = 14.f;  // blocks beyond the shore over which terrain returns to normal
 } // namespace
 
-WorldGenerator::WorldGenerator(int seed, Dimension dimension) : seed{seed}, dimension{dimension} {
+WorldGenerator::WorldGenerator(int seed, Dimension dimension)
+    : seed{seed}, dimension{dimension}, settlementIndex{std::make_unique<SettlementIndex>(*this)} {
   configure(warpNoise, seed + 1, 0.004f, 2);
   configure(continentNoise, seed + 2, 0.00035f, 4, 0.5f);
   configure(erosionNoise, seed + 3, 0.0022f, 3);
@@ -1013,6 +1014,7 @@ TerrainShape WorldGenerator::baseShapeAt(const Climate &c, int x, int z) const {
   TerrainShape s{};
   s.lakeEdge = 1e9f;
   s.lakeLevel = -1;
+  s.settled = false;
   const float fx = static_cast<float>(x), fz = static_cast<float>(z);
   const float C = c.continentalness;
 
@@ -1208,6 +1210,19 @@ WorldGenerator::Lake WorldGenerator::lakeInCell(int cellX, int cellZ) const {
 }
 
 TerrainShape WorldGenerator::shapeAt(const Climate &c, int x, int z) const {
+  TerrainShape s = naturalShapeAt(c, x, z);
+  if (dimension != Dimension::Overworld)
+    return s;
+  const SettlementGrade g = settlementIndex->gradeAt(x, z);
+  if (g.weight > 0.f) {
+    s.baseHeight = mix(s.baseHeight, g.height, g.weight);
+    s.amplitude *= 1.f - g.weight;
+  }
+  s.settled = g.settled;
+  return s;
+}
+
+TerrainShape WorldGenerator::naturalShapeAt(const Climate &c, int x, int z) const {
   TerrainShape s = baseShapeAt(c, x, z);
   const Lake lake = lakeInCell(floorDiv(x, LAKE_CELL), floorDiv(z, LAKE_CELL));
   if (!lake.exists)
@@ -1321,6 +1336,19 @@ ColumnInfo WorldGenerator::describeColumn(int x, int z) const {
   }
   info.climate = climateAt(x, z);
   info.shape = shapeAt(info.climate, x, z);
+  info.biome = biomeAt(info.climate, info.shape);
+  return info;
+}
+
+ColumnInfo WorldGenerator::describeNaturalColumn(int x, int z) const {
+  ColumnInfo info{};
+  if (dimension == Dimension::BallefarGarage) {
+    info.biome = Biome::BallefarGarage;
+    info.shape.baseHeight = static_cast<float>(GARAGE_MAIN_FLOOR_HEIGHT);
+    return info;
+  }
+  info.climate = climateAt(x, z);
+  info.shape = naturalShapeAt(info.climate, x, z);
   info.biome = biomeAt(info.climate, info.shape);
   return info;
 }
@@ -1720,9 +1748,11 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
         const int top = topHeight[lx * WORK + lz];
         const bool dry = top > SEA_LEVEL + 1;
         // Most caves stay well below the surface; rare entrances open them to the sky.
-        const bool entrance = dry && columns[lx * WORK + lz].shape.lakeEdge > 8.f &&
+        const bool settled = columns[lx * WORK + lz].shape.settled;
+        const bool entrance = dry && !settled && columns[lx * WORK + lz].shape.lakeEdge > 8.f &&
                               caveEntranceNoise.GetNoise(static_cast<float>(x), static_cast<float>(z)) > 0.55f;
-        const int ceiling = entrance ? top + 1 : top - (dry ? 8 : 12);
+        // Under settlements caves stay deeper (no collapsing floors under houses).
+        const int ceiling = entrance ? top + 1 : top - (settled ? 16 : (dry ? 8 : 12));
 
         const int ix = floorDiv(x - cnx0, CAVE_CELL), iz = floorDiv(z - cnz0, CAVE_CELL);
         const float tx = static_cast<float>(x - cnx0 - ix * CAVE_CELL) / CAVE_CELL;
@@ -1769,7 +1799,8 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
       if (mask < 0.3f)
         continue;
       const int top = topHeight[lx * WORK + lz];
-      if (top <= SEA_LEVEL + 2 || columns[lx * WORK + lz].shape.lakeEdge < LAKE_RIM + 6.f)
+      if (top <= SEA_LEVEL + 2 || columns[lx * WORK + lz].shape.lakeEdge < LAKE_RIM + 6.f ||
+          columns[lx * WORK + lz].shape.settled)
         continue; // not under water (it would leave walls of water)
       const float n = std::abs(ravineNoise.GetNoise(fx, fz));
       const float width = 0.08f * clamp01((mask - 0.3f) / 0.15f) // fades in at the mask edge
@@ -1997,6 +2028,16 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
     }
   }
 
+  // --- 3d. Settlements: streets, buildings and their interiors (settlement_stamp.cpp), planned
+  // globally so every chunk writes the same blocks. Before plants/features, which skip settled
+  // columns.
+  if (dimension == Dimension::Overworld) {
+    std::vector<std::shared_ptr<const Settlement>> near;
+    settlementIndex->overlapping({x0, z0, x0 + WORK - 1, z0 + WORK - 1}, near);
+    if (!near.empty())
+      stampSettlements(near, work.data(), WORK, x0, z0);
+  }
+
   // --- 4. Plants (per column) and features (trees etc., possibly crossing chunk borders).
   // Ground = topmost solid block of each column, found before anything is placed, so all
   // decisions depend only on terrain (identical in every chunk that sees the column).
@@ -2023,6 +2064,8 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
       BlockState *blocks = column(lx, lz);
       const float patch = random01(floorDiv(x, 12), floorDiv(z, 12), 3, seed); // same per 12x12 patch
       const ColumnInfo &info = columns[lx * WORK + lz];
+      if (info.shape.settled)
+        continue;
       const BlockState plant = choosePlant(info.biome, blocks[y], random01(x, z, 1, seed), patch,
                                            random01(x, z, 2, seed), info.climate.vegetation);
       if (plant != BlockState::AIR)
@@ -2037,6 +2080,8 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
   for (int lx = 1; lx < WORK - 1; lx++) {
     for (int lz = 1; lz < WORK - 1; lz++) {
       const Biome biome = columns[lx * WORK + lz].biome;
+      if (columns[lx * WORK + lz].shape.settled)
+        continue;
       if (biome != Biome::Mountains && biome != Biome::Jungle && biome != Biome::Taiga && biome != Biome::Savanna &&
           biome != Biome::AutumnForest)
         continue;
@@ -2090,6 +2135,8 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
       if (ground <= SEA_LEVEL)
         continue;
       const ColumnInfo &info = columns[lx * WORK + lz];
+      if (info.shape.settled)
+        continue;
       Feature feature = chooseStructure(info.biome, random01(x, z, 8, seed));
       if (feature != Feature::None) {
         // Structures need even ground: compare the smooth terrain at the corners (from the
@@ -2120,7 +2167,9 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
     auto open = [](BlockState s) { return s == BlockState::AIR || s == BlockState::GLOW_CRYSTAL; };
     auto deepEnough = [&](int lx, int lz, int y) {
       const int ground = groundY[lx * WORK + lz];
-      return ground >= 0 && y > ground + 8 && CHUNK_SIZE_Y - y > LAVA_LEVEL + 1;
+      // Settled columns: a floor under a roof isn't a cave (caves there start >= 16 below anyway).
+      const int depth = columns[lx * WORK + lz].shape.settled ? 20 : 8;
+      return ground >= 0 && y > ground + depth && CHUNK_SIZE_Y - y > LAVA_LEVEL + 1;
     };
     // A cell where a crystal can grow: open, deep, and touching rock.
     auto attachable = [&](int lx, int y, int lz) {

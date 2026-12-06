@@ -8,6 +8,7 @@
 
 #include "world/world_generator.hpp"
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 using namespace lve;
@@ -42,6 +43,52 @@ int main(int argc, char **argv) {
   std::printf("feature blocks in compared overlap: %ld\n", featureBlocks);
   if (mismatches)
     return 1;
+
+  // Settlements: every chunk pair across the nearest village (buildings and streets cross chunk
+  // borders all the time, and the layout must be stamped identically on both sides).
+  {
+    std::vector<std::shared_ptr<const Settlement>> villages;
+    g.settlements().overlapping({-3000, -3000, 3000, 3000}, villages);
+    std::shared_ptr<const Settlement> nearest;
+    for (const auto &v : villages)
+      if (!nearest || glm::length(glm::vec2(v->centre)) < glm::length(glm::vec2(nearest->centre)))
+        nearest = v;
+    if (!nearest) {
+      std::printf("no village within 3000 blocks to test\n");
+    } else {
+      long vMismatches = 0, vCompared = 0, built = 0;
+      int vPairs = 0;
+      const int cx0 = static_cast<int>(std::floor(nearest->bounds.x0 / 32.0)), cx1 = static_cast<int>(std::floor(nearest->bounds.x1 / 32.0));
+      const int cz0 = static_cast<int>(std::floor(nearest->bounds.z0 / 32.0)), cz1 = static_cast<int>(std::floor(nearest->bounds.z1 / 32.0));
+      for (int cx = cx0; cx <= cx1; cx++)
+        for (int cz = cz0; cz <= cz1; cz++) {
+          auto a = g.generate(cx, cz);
+          for (auto [dx, dz] : {std::pair{1, 0}, std::pair{0, 1}, std::pair{1, 1}}) {
+            auto b = g.generate(cx + dx, cz + dz);
+            vPairs++;
+            for (int x = a->originX(); x < a->originX() + ChunkData::SIZE_X; x++)
+              for (int z = a->originZ(); z < a->originZ() + ChunkData::SIZE_Z; z++) {
+                if (!b->contains(x, z))
+                  continue;
+                for (int y = 0; y < CHUNK_SIZE_Y; y++) {
+                  vCompared++;
+                  const BlockState s = a->get(x, y, z);
+                  if (isFurniture(s) || isDoor(s) || s == BlockState::ROOF_TILES_RED || s == BlockState::ROOF_TILES_GREY)
+                    built++;
+                  if (s != b->get(x, y, z) && vMismatches++ < 5)
+                    std::printf("village mismatch at %d,%d,%d: %d vs %d\n", x, y, z, static_cast<int>(s),
+                                static_cast<int>(b->get(x, y, z)));
+                }
+              }
+          }
+        }
+      std::printf("village at %d,%d (%zu buildings): %d chunk pairs, %ld blocks compared, %ld mismatches "
+                  "(roof/door/furniture blocks in overlaps: %ld)\n",
+                  nearest->centre.x, nearest->centre.y, nearest->buildings.size(), vPairs, vCompared, vMismatches, built);
+      if (vMismatches)
+        return 1;
+    }
+  }
 
   // Also verify Ballefars Garasje dimension determinism & chunk-border consistency.
   const WorldGenerator gg(argc > 1 ? std::atoi(argv[1]) : 1337, Dimension::BallefarGarage);

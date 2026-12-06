@@ -83,6 +83,30 @@ int main(int argc, char **argv) {
     }
   }
 
+  // Settlements: streets grey, building plots dark brown, listed nearest first.
+  std::vector<std::shared_ptr<const Settlement>> villages;
+  generator.settlements().overlapping({-size / 2, -size / 2, size / 2, size / 2}, villages);
+  auto paint = [&](const IRect &r, glm::vec3 c) {
+    for (int x = r.x0; x <= r.x1; x += std::max(1, scale / 2))
+      for (int z = r.z0; z <= r.z1; z += std::max(1, scale / 2)) {
+        const int px = x / scale + pixels / 2, py = z / scale + pixels / 2;
+        if (px < 0 || py < 0 || px >= pixels || py >= pixels)
+          continue;
+        unsigned char *p = &image[(static_cast<size_t>(py) * pixels + px) * 3];
+        for (int k = 0; k < 3; k++)
+          p[k] = static_cast<unsigned char>(c[k] * 255.f);
+      }
+  };
+  for (const auto &v : villages) {
+    for (const Road &r : v->roads)
+      paint(r.rect(), {0.55f, 0.55f, 0.55f});
+    for (const Building &b : v->buildings)
+      paint(b.plot, {0.36f, 0.20f, 0.10f});
+  }
+  std::sort(villages.begin(), villages.end(), [](const auto &a, const auto &b) {
+    return glm::length(glm::vec2(a->centre)) < glm::length(glm::vec2(b->centre));
+  });
+
   std::ofstream file{out, std::ios::binary};
   file << "P6\n" << pixels << " " << pixels << "\n255\n";
   file.write(reinterpret_cast<const char *>(image.data()), static_cast<std::streamsize>(image.size()));
@@ -100,6 +124,18 @@ int main(int argc, char **argv) {
     std::printf("\n");
   }
   std::printf("  lakes             %5.2f%%\n", 100.0 * lakes / total);
+  std::printf("  villages: %zu in the map\n", villages.size());
+  for (size_t i = 0; i < villages.size() && i < 5; i++) {
+    const Settlement &v = *villages[i];
+    int residents = 0;
+    for (const Building &b : v.buildings)
+      for (const Spot &spot : b.spots)
+        residents += spot.kind == SpotKind::Bed;
+    const ColumnInfo c = generator.describeColumn(v.centre.x, v.centre.y);
+    std::printf("    village at x=%d z=%d: %zu buildings, %zu streets, %d beds (VOXEL_CAMERA \"%d,%.0f,%d,-0.45,0.8\")\n",
+                v.centre.x, v.centre.y, v.buildings.size(), v.roads.size(), residents, v.centre.x - 30,
+                CHUNK_SIZE_Y - c.shape.baseHeight - 28.f, v.centre.y - 30);
+  }
   std::printf("  floating islands overhead: %.2f%%", 100.0 * islands / total);
   if (islandDistance < 1e30f)
     std::printf("   e.g. x=%d z=%d top~%.0f (VOXEL_CAMERA y~%.0f)", islandExample.x, islandExample.y, islandTop,
