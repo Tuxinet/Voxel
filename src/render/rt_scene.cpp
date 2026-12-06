@@ -324,15 +324,7 @@ void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std:
     order.reserve(chunks.size());
     for (const auto &chunk : chunks)
       order.push_back(chunk.get());
-    if (!order.empty()) {
-      const LveChunk *centre = order[order.size() / 2];
-      auto distance = [&](const LveChunk *c) {
-        const int dx = c->m_pos_x - centre->m_pos_x, dz = c->m_pos_z - centre->m_pos_z;
-        return dx * dx + dz * dz;
-      };
-      std::stable_sort(order.begin(), order.end(),
-                       [&](const LveChunk *a, const LveChunk *b) { return distance(a) < distance(b); });
-    }
+    // `chunks` is already sorted closest-first by LveWorld::getChunksAroundPosition.
     buildBlases(cmd, order);
   } else {
     pending = 0;
@@ -442,7 +434,7 @@ void RtScene::update(VkCommandBuffer cmd, int frameIndex, const std::vector<std:
 void RtScene::buildLightGrid(const std::vector<std::shared_ptr<LveChunk>> &chunks) {
   if (chunks.empty())
     return;
-  const LveChunk &centre = *chunks[chunks.size() / 2]; // the camera's chunk (grid order)
+  const LveChunk &centre = *chunks.front(); // the camera's chunk (closest-first order)
   std::vector<LveChunk *> region;
   uint64_t signature = 1469598103934665603ull;
   auto mix = [&](uint64_t v) { signature = (signature ^ v) * 1099511628211ull; };

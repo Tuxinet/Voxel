@@ -16,6 +16,15 @@ namespace lve {
 // Heights here are measured upward (0 = bottom of the world, 256 = top), unlike chunk-local
 // y (0 = top). height = CHUNK_SIZE_Y - y.
 constexpr int SEA_LEVEL = 100; // air below this height becomes water
+constexpr int GARAGE_MAIN_FLOOR_HEIGHT = 100;
+constexpr int GARAGE_MAIN_FLOOR_Y = CHUNK_SIZE_Y - GARAGE_MAIN_FLOOR_HEIGHT; // 156 (-Y up)
+
+enum class Dimension : uint8_t {
+  Overworld = 0,
+  BallefarGarage = 1,
+  Count
+};
+const char *dimensionName(Dimension dim);
 
 enum class Biome : uint8_t {
   Ocean,
@@ -31,6 +40,7 @@ enum class Biome : uint8_t {
   Mountains,
   MushroomFields,
   River,
+  BallefarGarage,
   Count
 };
 const char *biomeName(Biome biome);
@@ -68,9 +78,10 @@ struct ColumnInfo {
 // thread-safe (FastNoiseLite sampling is const). Vulkan-free, so tools can use it too.
 class WorldGenerator {
 public:
-  explicit WorldGenerator(int seed = 1);
+  explicit WorldGenerator(int seed = 1, Dimension dimension = Dimension::Overworld);
 
   int getSeed() const { return seed; }
+  Dimension getDimension() const { return dimension; }
 
   // The chunk's blocks including its one-block border (see ChunkData).
   std::shared_ptr<ChunkData> generate(int chunkX, int chunkZ) const;
@@ -82,6 +93,7 @@ public:
   static double averageGenerateMs();
 
 private:
+  std::shared_ptr<ChunkData> generateGarage(int chunkX, int chunkZ) const;
   Climate climateAt(int x, int z) const;
   TerrainShape shapeAt(const Climate &climate, int x, int z) const;
   Biome biomeAt(const Climate &climate, const TerrainShape &shape) const;
@@ -89,6 +101,7 @@ private:
   float density(const TerrainShape &shape, int x, int height, int z) const;
 
   int seed;
+  Dimension dimension = Dimension::Overworld;
   FastNoiseLite warpNoise, continentNoise, erosionNoise, peaksNoise, hillsNoise, temperatureNoise, humidityNoise,
       weirdnessNoise, riverNoise, terrain3D, islandNoise, islandHeightNoise, surfaceNoise, cheeseNoise,
       spaghettiNoiseA, spaghettiNoiseB, caveEntranceNoise, bigCaveNoise, ravineNoise, ravineMaskNoise,

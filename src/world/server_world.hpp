@@ -29,7 +29,7 @@ struct BrokenBlock {
 // layered with LveWorldEdits.
 class ServerWorld {
 public:
-  explicit ServerWorld(int seed = 1337, size_t maxCachedChunks = 512);
+  explicit ServerWorld(int seed = 1337, size_t maxCachedChunks = 512, Dimension dimension = Dimension::Overworld);
 
   // World-space x/z, chunk-local y (0 = top of world, CHUNK_SIZE_Y - 1 = bottom).
   BlockState getBlock(int32_t x, int32_t y, int32_t z);
@@ -42,8 +42,9 @@ public:
   bool breakBlock(glm::ivec3 pos, std::vector<BrokenBlock> *brokenOut = nullptr,
                   std::vector<std::pair<glm::ivec3, BlockState>> *editsOut = nullptr);
 
-  void reset(int seed);
+  void reset(int seed, Dimension dimension = Dimension::Overworld);
   int getSeed() const { return generator->getSeed(); }
+  Dimension getDimension() const { return generator->getDimension(); }
   const WorldGenerator &getGenerator() const { return *generator; }
   std::shared_ptr<const WorldGenerator> getGeneratorShared() const { return generator; }
 

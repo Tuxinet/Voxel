@@ -403,22 +403,59 @@ void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo, bool cameraAboveGroun
   const glm::vec3 camera = frameInfo.camera.getPosition();
 
   // Single frustum-cull pass + front-to-back sort (maximizes GPU Early-Z rejection on mountains).
+  // Meshing jobs are prioritized closest-first: immediate surroundings first (360 deg), then
+  // frustum-visible chunks nearest to farthest, then off-screen chunks nearest to farthest.
   visibleChunks.clear();
-  for (const auto &chunk : frameInfo.chunks) {
-    if (chunk->dirtyMesh && !chunk->hasStartedThread) {
-      chunk->hasStartedThread = true;
-      auto job = [chunk, camera] { chunk->generateMeshes(camera); };
-      if (chunk->urgentMesh.exchange(false))
-        pool.enqueueFront(std::move(job)); // block edit: jump the queue
-      else
-        pool.enqueue(std::move(job));
-    }
-    if (!isVisible(*chunk))
-      continue;
+  dirtyCandidates.clear();
+  constexpr float NEAR_PRIORITY_RADIUS = 2.5f * CHUNK_SIZE_X;
+  constexpr float NEAR_PRIORITY_RADIUS_SQ = NEAR_PRIORITY_RADIUS * NEAR_PRIORITY_RADIUS;
+
+  for (size_t i = 0; i < frameInfo.chunks.size(); i++) {
+    const auto &chunk = frameInfo.chunks[i];
     const float dx = chunk->transform.translation.x + CHUNK_SIZE_X * 0.5f - camera.x;
     const float dz = chunk->transform.translation.z + CHUNK_SIZE_Z * 0.5f - camera.z;
-    visibleChunks.emplace_back(dx * dx + dz * dz, chunk.get());
+    const float distSq = dx * dx + dz * dz;
+    const bool visible = isVisible(*chunk);
+
+    if (chunk->dirtyMesh && !chunk->hasStartedThread) {
+      if (chunk->urgentMesh.exchange(false)) {
+        chunk->hasStartedThread = true;
+        pool.enqueueFront([chunk, camera] { chunk->generateMeshes(camera); }); // block edit: jump the queue
+      } else {
+        const uint8_t tier = distSq <= NEAR_PRIORITY_RADIUS_SQ ? 0 : (visible ? 1 : 2);
+        dirtyCandidates.push_back({tier, distSq, i});
+      }
+    }
+    if (visible)
+      visibleChunks.emplace_back(distSq, chunk.get());
   }
+
+  if (!dirtyCandidates.empty()) {
+    // Keep a bounded backlog so workers stay saturated without clogging the queue with hundreds
+    // of far-away chunks; if the camera moves or turns, priorities adapt on the next frame.
+    const size_t maxQueued = std::max<size_t>(pool.threadCount() * 4, 16);
+    const size_t queued = pool.pendingTasks();
+    if (queued < maxQueued) {
+      const size_t toEnqueue = std::min(maxQueued - queued, dirtyCandidates.size());
+      auto cmp = [](const DirtyCandidate &a, const DirtyCandidate &b) {
+        if (a.tier != b.tier)
+          return a.tier < b.tier;
+        return a.distSq < b.distSq;
+      };
+      if (toEnqueue < dirtyCandidates.size()) {
+        std::partial_sort(dirtyCandidates.begin(), dirtyCandidates.begin() + static_cast<ptrdiff_t>(toEnqueue),
+                          dirtyCandidates.end(), cmp);
+      } else {
+        std::sort(dirtyCandidates.begin(), dirtyCandidates.end(), cmp);
+      }
+      for (size_t k = 0; k < toEnqueue; k++) {
+        const auto &chunk = frameInfo.chunks[dirtyCandidates[k].chunkIndex];
+        chunk->hasStartedThread = true;
+        pool.enqueue([chunk, camera] { chunk->generateMeshes(camera); });
+      }
+    }
+  }
+
   std::sort(visibleChunks.begin(), visibleChunks.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
   drawnChunks = visibleChunks.size();
 

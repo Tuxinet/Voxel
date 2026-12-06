@@ -497,10 +497,19 @@ bool testStructureBlock(int32_t x, int32_t y, int32_t z, BlockState &out) {
 }
 } // namespace
 
+const char *dimensionName(Dimension dim) {
+  switch (dim) {
+  case Dimension::BallefarGarage:
+    return "Ballefars Garasje";
+  default:
+    return "Overworld";
+  }
+}
+
 const char *biomeName(Biome biome) {
   static constexpr const char *NAMES[] = {"Ocean",       "Deep ocean", "Beach",     "Plains",       "Forest",
                                           "Birch forest", "Autumn forest", "Desert", "Badlands", "Snowy tundra",
-                                          "Mountains",   "Mushroom fields", "River"};
+                                          "Mountains",   "Mushroom fields", "River", "Ballefars Garasje"};
   return NAMES[static_cast<int>(biome)];
 }
 
@@ -509,11 +518,11 @@ glm::vec3 biomeMapColor(Biome biome) {
       {0.16f, 0.30f, 0.80f}, {0.08f, 0.16f, 0.55f}, {0.90f, 0.85f, 0.60f}, {0.52f, 0.78f, 0.36f},
       {0.16f, 0.52f, 0.20f}, {0.45f, 0.68f, 0.40f}, {0.86f, 0.48f, 0.16f}, {0.94f, 0.86f, 0.52f},
       {0.78f, 0.36f, 0.20f}, {0.92f, 0.95f, 0.98f}, {0.52f, 0.52f, 0.54f}, {0.66f, 0.36f, 0.74f},
-      {0.24f, 0.44f, 0.92f}};
+      {0.24f, 0.44f, 0.92f}, {0.36f, 0.38f, 0.37f}};
   return COLORS[static_cast<int>(biome)];
 }
 
-WorldGenerator::WorldGenerator(int seed) : seed{seed} {
+WorldGenerator::WorldGenerator(int seed, Dimension dimension) : seed{seed}, dimension{dimension} {
   configure(warpNoise, seed + 1, 0.004f, 2);
   configure(continentNoise, seed + 2, 0.0007f, 4);
   configure(erosionNoise, seed + 3, 0.0022f, 3);
@@ -665,6 +674,11 @@ glm::vec3 WorldGenerator::foliageTint(const Climate &c, Biome biome) const {
 
 ColumnInfo WorldGenerator::describeColumn(int x, int z) const {
   ColumnInfo info{};
+  if (dimension == Dimension::BallefarGarage) {
+    info.biome = Biome::BallefarGarage;
+    info.shape.baseHeight = static_cast<float>(GARAGE_MAIN_FLOOR_HEIGHT);
+    return info;
+  }
   info.climate = climateAt(x, z);
   info.shape = shapeAt(info.climate, x, z);
   info.biome = biomeAt(info.climate, info.shape);
@@ -687,7 +701,293 @@ float WorldGenerator::density(const TerrainShape &s, int x, int height, int z) c
   return d;
 }
 
+std::shared_ptr<ChunkData> WorldGenerator::generateGarage(int chunkX, int chunkZ) const {
+  const auto start = std::chrono::steady_clock::now();
+  auto data = std::make_shared<ChunkData>();
+  data->chunkX = chunkX;
+  data->chunkZ = chunkZ;
+
+  constexpr int CELL = 20;
+  const int gSeed = seed ^ 0x5B414C4C; // "BALL" salt so garage layout differs from overworld hashes
+
+  for (int px = 0; px < ChunkData::SIZE_X; px++) {
+    const int x = data->originX() + px;
+    const int gx = floorDiv(x, CELL);
+    const int lx = x - gx * CELL; // 0..19
+
+    for (int pz = 0; pz < ChunkData::SIZE_Z; pz++) {
+      const int z = data->originZ() + pz;
+      const int gz = floorDiv(z, CELL);
+      const int lz = z - gz * CELL; // 0..19
+
+      const uint32_t cellH = hash(gx, 303, gz, gSeed);
+      const uint32_t wallXH = hash(gx, 111, gz, gSeed) % 100u;
+      const uint32_t wallZH = hash(gx, 222, gz, gSeed) % 100u;
+      const uint32_t boilerH = hash(gx, 101, gz, gSeed);
+      const uint32_t mezzH = hash(gx, 404, gz, gSeed);
+
+      const bool hasBoilerStairs = (hash(gx, 505, gz, gSeed) % 4u) == 0u;
+      const bool hasMezzStairs = !hasBoilerStairs && (hash(gx, 606, gz, gSeed) % 4u) == 1u;
+
+      const bool boilerOpenRoom = (boilerH % 100u) < 55u;
+      const bool boilerLavaVat = boilerOpenRoom && ((boilerH >> 8) % 100u) < 42u;
+      const bool boilerLit = ((boilerH >> 16) % 100u) < 48u;
+
+      const bool lightAOn = (cellH & 3u) != 0u;
+      const bool lightBOn = ((cellH >> 2) & 3u) != 0u;
+      const bool pipeX = ((cellH >> 4) % 3u) == 0u;
+      const bool pipeZ = ((cellH >> 6) % 3u) == 0u;
+      const bool hasWashers = ((cellH >> 8) % 100u) < 42u;
+      const bool hasDrums = ((cellH >> 14) % 100u) < 48u;
+      const bool hasWorkbench = ((cellH >> 20) % 100u) < 30u;
+      const bool mezzLit = (mezzH % 100u) < 42u;
+
+      // Keep spawn bay (0,0) clean of hazards & brightly lit for first arrival.
+      const bool originBay = (gx == 0 && gz == 0);
+
+      BlockState *col = &data->blocks[ChunkData::index(px, 0, pz)];
+      data->biomes[px * ChunkData::SIZE_Z + pz] = static_cast<uint8_t>(Biome::BallefarGarage);
+      data->tints[px * ChunkData::SIZE_Z + pz] = {0.75f, 0.80f, 0.76f};
+
+      for (int y = 0; y < CHUNK_SIZE_Y; y++) {
+        const int h = CHUNK_SIZE_Y - y;
+        BlockState b = BlockState::AIR;
+
+        if (h <= 2) {
+          b = BlockState::BEDROCK;
+        } else if (h < 84) {
+          // Deep foundation below boiler basement with occasional ores if mined.
+          const uint32_t oh = hash(x / 2, h / 2, z / 2, gSeed + 99) % 100u;
+          if (h < 78 && oh < 4u)
+            b = BlockState::IRON_ORE;
+          else if (h < 78 && oh < 8u)
+            b = BlockState::COPPER_ORE;
+          else if (h < 80 && oh < 12u)
+            b = BlockState::COAL_ORE;
+          else if (h < 60 && oh == 13u)
+            b = BlockState::GOLD_ORE;
+          else
+            b = (h < 70) ? BlockState::GREYSTONE : BlockState::GARAGE_CONCRETE;
+        } else if (h == 84) {
+          // Boiler floor (with recessed lava boiler pit in center of some boiler rooms).
+          if (!originBay && boilerLavaVat && lx >= 8 && lx <= 11 && lz >= 8 && lz <= 11)
+            b = BlockState::LAVA;
+          else
+            b = BlockState::GARAGE_FLOOR;
+        } else if (h >= 85 && h <= 94) {
+          // Lower Boiler Basement interior.
+          const bool inCorridor = (lx >= 7 && lx <= 12) || (lz >= 7 && lz <= 12);
+          const bool inRoom = boilerOpenRoom && lx >= 2 && lx <= 18 && lz >= 2 && lz <= 18;
+          if (!inCorridor && !inRoom) {
+            // Cracked boiler walls with exposed coal/copper/iron ore veins!
+            const uint32_t wh = hash(x, h, z, gSeed + 17) % 100u;
+            if (wh < 4u)
+              b = BlockState::COPPER_ORE;
+            else if (wh < 7u)
+              b = BlockState::IRON_ORE;
+            else if (wh < 11u)
+              b = BlockState::COAL_ORE;
+            else
+              b = ((x + h + z) & 3) == 0 ? BlockState::GREYSTONE : BlockState::GARAGE_CONCRETE;
+          } else {
+            b = BlockState::AIR;
+            // Safety curb around boiler lava vat.
+            if (!originBay && boilerLavaVat && h == 85 &&
+                ((lx == 7 || lx == 12) && lz >= 7 && lz <= 12 || (lz == 7 || lz == 12) && lx >= 7 && lx <= 12)) {
+              b = BlockState::CORRUGATED_METAL;
+            }
+            // Overhead copper heating pipes at h == 94.
+            if (h == 94 && (lx == 7 || lz == 7))
+              b = BlockState::COPPER_BLOCK;
+          }
+        } else if (h >= 95 && h <= 99) {
+          // Slab between Boiler and Main Garage.
+          if (h == 95 && (boilerLit || originBay) && lx >= 9 && lx <= 10 && lz >= 9 && lz <= 10)
+            b = BlockState::FLUORESCENT_LIGHT;
+          else
+            b = BlockState::GARAGE_CONCRETE;
+        } else if (h == 100) {
+          // Main Garage floor.
+          b = (lx == 0 || lz == 0) ? BlockState::GARAGE_CONCRETE : BlockState::GARAGE_FLOOR;
+        } else if (h >= 101 && h <= 111) {
+          // Main Garage level (11 blocks tall!).
+          b = BlockState::AIR;
+
+          // Corner support pillar.
+          if (lx == 0 && lz == 0) {
+            b = BlockState::GARAGE_CONCRETE;
+          } else if (lx == 0) {
+            // Wall along X border.
+            if (wallXH < 45u) {
+              if (h >= 110 || lz == 1 || lz == 19)
+                b = BlockState::GARAGE_CONCRETE;
+            } else if (wallXH < 75u) {
+              // Corrugated roller-door bay divider (wide open roller door lz 6..13, h 101..107).
+              const bool doorOpen = (lz >= 6 && lz <= 13 && h <= 107);
+              if (!doorOpen)
+                b = (h == 111) ? BlockState::GARAGE_CONCRETE : BlockState::CORRUGATED_METAL;
+            } else {
+              // Concrete wall with 4-wide doorway.
+              const bool doorOpen = (lz >= 8 && lz <= 11 && h <= 104);
+              if (!doorOpen)
+                b = BlockState::GARAGE_CONCRETE;
+            }
+          } else if (lz == 0) {
+            // Wall along Z border.
+            if (wallZH < 45u) {
+              if (h >= 110 || lx == 1 || lx == 19)
+                b = BlockState::GARAGE_CONCRETE;
+            } else if (wallZH < 75u) {
+              const bool doorOpen = (lx >= 6 && lx <= 13 && h <= 107);
+              if (!doorOpen)
+                b = (h == 111) ? BlockState::GARAGE_CONCRETE : BlockState::CORRUGATED_METAL;
+            } else {
+              const bool doorOpen = (lx >= 8 && lx <= 11 && h <= 104);
+              if (!doorOpen)
+                b = BlockState::GARAGE_CONCRETE;
+            }
+          } else {
+            // Overhead beams & pipes at h == 111.
+            if (h == 111) {
+              if (pipeX && lx == 3)
+                b = BlockState::COPPER_BLOCK;
+              else if (pipeZ && lz == 3)
+                b = BlockState::CORRUGATED_METAL;
+            }
+
+            // Interior props (keep central 6..13 walkway clear for easy navigation & portal placement).
+            const bool nearStair = (hasBoilerStairs && lx >= 14 && lx <= 18 && lz >= 2 && lz <= 19) ||
+                                   (hasMezzStairs && lx >= 2 && lx <= 6 && lz >= 3 && lz <= 18);
+            if (!nearStair && !originBay) {
+              // Cardboard box pile in corner (2..4, 2..4)
+              if (lx >= 2 && lx <= 4 && lz >= 2 && lz <= 4) {
+                const int maxStack = static_cast<int>(hash(x, 701, z, gSeed) % 4u); // 0..3
+                if (h <= 100 + maxStack)
+                  b = BlockState::CARDBOARD_BOX;
+              }
+              // Second cardboard stack in opposite corner (15..17, 15..17)
+              if (b == BlockState::AIR && lx >= 15 && lx <= 17 && lz >= 15 && lz <= 17) {
+                const int maxStack = static_cast<int>(hash(x, 702, z, gSeed) % 3u); // 0..2
+                if (h <= 100 + maxStack)
+                  b = BlockState::CARDBOARD_BOX;
+              }
+              // Iconic Washing Machine row (where Ballefar contemplates life)
+              if (b == BlockState::AIR && hasWashers && lx == 2 && lz >= 8 && lz <= 10) {
+                if (h == 101)
+                  b = BlockState::WASHING_MACHINE;
+                else if (h == 103)
+                  b = BlockState::PLANKS; // laundry shelf overhead
+              }
+              // Oil drum cluster
+              if (b == BlockState::AIR && hasDrums && lx >= 16 && lx <= 17 && lz >= 3 && lz <= 4) {
+                const int stackH = ((lx + lz + static_cast<int>(cellH)) & 1) ? 2 : 1;
+                if (h <= 100 + stackH)
+                  b = BlockState::OIL_DRUM;
+              }
+              // Dad workbench alcove (real usable Crafting Table + Furnace!)
+              if (b == BlockState::AIR && hasWorkbench && lx == 17 && lz >= 9 && lz <= 11) {
+                if (h == 101) {
+                  if (lz == 9)
+                    b = BlockState::CRAFTING_TABLE;
+                  else if (lz == 10)
+                    b = BlockState::FURNACE;
+                  else
+                    b = BlockState::PLANKS;
+                } else if (h == 102 && lz == 11) {
+                  b = BlockState::TORCH;
+                }
+              }
+            }
+            // In origin bay (0,0), place one welcoming washing machine + cardboard box + workbench off to the side!
+            if (originBay) {
+              if (h == 101 && lx == 3 && lz == 10)
+                b = BlockState::WASHING_MACHINE;
+              else if (h == 101 && lx == 3 && lz == 11)
+                b = BlockState::WASHING_MACHINE;
+              else if (h <= 102 && lx == 16 && lz == 16)
+                b = BlockState::CARDBOARD_BOX;
+              else if (h == 101 && lx == 16 && lz == 15)
+                b = BlockState::CARDBOARD_BOX;
+              else if (h == 101 && lx == 16 && lz == 4)
+                b = BlockState::OIL_DRUM;
+              else if (h == 101 && lx == 17 && lz == 9)
+                b = BlockState::CRAFTING_TABLE;
+              else if (h == 101 && lx == 17 && lz == 10)
+                b = BlockState::FURNACE;
+            }
+          }
+        } else if (h == 112 || h == 113) {
+          // Ceiling of Main Garage (flush-mounted Fluorescent Lights!).
+          const bool inFixtureA = (lx >= 5 && lx <= 6 && lz >= 9 && lz <= 10);
+          const bool inFixtureB = (lx >= 13 && lx <= 14 && lz >= 9 && lz <= 10);
+          if (h == 112 && ((inFixtureA && (lightAOn || originBay)) || (inFixtureB && (lightBOn || originBay))))
+            b = BlockState::FLUORESCENT_LIGHT;
+          else
+            b = BlockState::GARAGE_CONCRETE;
+        } else if (h == 114) {
+          // Upper Storage Mezzanine floor.
+          b = (lx >= 5 && lx <= 15 && lz >= 5 && lz <= 15) ? BlockState::PLANKS : BlockState::GARAGE_CONCRETE;
+        } else if (h >= 115 && h <= 122) {
+          // Upper Storage Mezzanine loft (cramped attic storage with cardboard stacks & railings).
+          const bool inAisle = (lx >= 6 && lx <= 14) || (lz >= 6 && lz <= 14);
+          if (!inAisle) {
+            if (lx == 0 || lz == 0)
+              b = BlockState::GARAGE_CONCRETE;
+            else if (h <= 115 + static_cast<int>(hash(x, 808, z, gSeed) % 4u)) {
+              const uint32_t pick = hash(x, 809, z, gSeed) % 10u;
+              b = (pick < 6u) ? BlockState::CARDBOARD_BOX
+                              : (pick == 6u ? BlockState::HAY_BALE
+                                            : (pick == 7u ? BlockState::WOOL_WHITE : BlockState::OIL_DRUM));
+            }
+          } else {
+            b = BlockState::AIR;
+            if (h == 115 && lx == 6 && lz == 6 && ((cellH >> 10) & 1u))
+              b = BlockState::TORCH;
+          }
+        } else if (h == 123) {
+          if ((mezzLit || originBay) && lx >= 9 && lx <= 10 && lz >= 9 && lz <= 10)
+            b = BlockState::FLUORESCENT_LIGHT;
+          else
+            b = BlockState::GARAGE_CONCRETE;
+        } else if (h >= 124 && h <= 148) {
+          // Thick concrete + deepslate ceiling roof blocking all sky light.
+          b = (h < 134) ? BlockState::GARAGE_CONCRETE : BlockState::GREYSTONE;
+        } else if (h >= 149 && h <= 151) {
+          b = BlockState::BEDROCK;
+        } else {
+          b = BlockState::AIR;
+        }
+
+        // --- Carve & stamp clean stairwells between levels ---
+        if (hasBoilerStairs && lx >= 15 && lx <= 16 && lz >= 3 && lz <= 18) {
+          const int stepH = 85 + (lz - 3); // 85..100
+          if (h == stepH)
+            b = BlockState::GARAGE_CONCRETE;
+          else if (h > stepH && h <= std::min(109, stepH + 4))
+            b = BlockState::AIR;
+        }
+        if (hasMezzStairs && lx >= 3 && lx <= 4 && lz >= 4 && lz <= 17) {
+          const int stepH = 101 + (lz - 4); // 101..114
+          if (h == stepH)
+            b = BlockState::GARAGE_CONCRETE;
+          else if (h > stepH && h <= std::min(121, stepH + 4))
+            b = BlockState::AIR;
+        }
+
+        col[y] = b;
+      }
+    }
+  }
+
+  generateMicros += static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+  generateCount++;
+  return data;
+}
+
 std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) const {
+  if (dimension == Dimension::BallefarGarage)
+    return generateGarage(chunkX, chunkZ);
   const auto start = std::chrono::steady_clock::now();
   const int x0 = chunkX * CHUNK_SIZE_X - MARGIN;
   const int z0 = chunkZ * CHUNK_SIZE_Z - MARGIN;

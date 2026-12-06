@@ -7,7 +7,7 @@ namespace lve::item_tex {
 constexpr uint32_t TILE_SIZE = 16;
 constexpr uint32_t SHEET_COLUMNS = 16;
 constexpr uint32_t SHEET_ROWS = 6;
-constexpr uint32_t TILE_COUNT = 92;
+constexpr uint32_t TILE_COUNT = 94;
 
 constexpr uint32_t STICK = 0;
 constexpr uint32_t COAL = 1;
@@ -101,4 +101,6 @@ constexpr uint32_t BUCKET = 88;
 constexpr uint32_t WATER_BUCKET = 89;
 constexpr uint32_t LAVA_BUCKET = 90;
 constexpr uint32_t OAK_DOOR = 91;
+constexpr uint32_t RED_LIGHTER = 92;
+constexpr uint32_t GARAGE_WRENCH = 93;
 } // namespace lve::item_tex

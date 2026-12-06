@@ -13,6 +13,8 @@
 
 // std
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <memory>
 #include <vector>
@@ -89,8 +91,14 @@ private:
   std::unique_ptr<LveDescriptorPool> materialPool;
   std::unique_ptr<LveBuffer> materialBuffer;
   VkDescriptorSet materialSet = VK_NULL_HANDLE;
+  struct DirtyCandidate {
+    uint8_t tier; // 0 = immediate neighbourhood, 1 = in frustum, 2 = outside frustum
+    float distSq;
+    size_t chunkIndex;
+  };
   std::array<glm::vec4, 6> frustum{}; // world-space planes (xyz normal, w offset), inside >= 0
   std::vector<std::pair<float, LveChunk *>> visibleChunks;
+  std::vector<DirtyCandidate> dirtyCandidates;
   size_t drawnChunks = 0;
 
   LveThreadPool pool;

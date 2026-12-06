@@ -70,10 +70,17 @@ public:
     }
   }
 
+  size_t pendingTasks() const {
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    return tasks_.size();
+  }
+
+  size_t threadCount() const { return threads_.size(); }
+
 private:
   std::vector<std::thread> threads_;
   std::deque<std::function<void()>> tasks_;
-  std::mutex queueMutex_;
+  mutable std::mutex queueMutex_;
   std::condition_variable cv_;
   bool stop_ = false;
 };

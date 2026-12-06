@@ -327,6 +327,28 @@ const std::array<ItemDef, static_cast<size_t>(ItemId::ITEM_COUNT)> &registryTabl
       door.iconTile = item_tex::OAK_DOOR;
       door.fuelSeconds = 10.f;
       set(door);
+
+      // --- Ballefars Garasje Blocks & Gear ---
+      set(makeBlockItem(ItemId::GARAGE_CONCRETE, BlockState::GARAGE_CONCRETE, nullptr, 0.f, ItemTag::AnyStone));
+      set(makeBlockItem(ItemId::GARAGE_FLOOR, BlockState::GARAGE_FLOOR, nullptr, 0.f, ItemTag::AnyStone));
+      set(makeBlockItem(ItemId::CORRUGATED_METAL, BlockState::CORRUGATED_METAL));
+      set(makeBlockItem(ItemId::CARDBOARD_BOX, BlockState::CARDBOARD_BOX, "Cardboard Box", 12.f));
+      set(makeBlockItem(ItemId::FLUORESCENT_LIGHT, BlockState::FLUORESCENT_LIGHT));
+      set(makeBlockItem(ItemId::WASHING_MACHINE, BlockState::WASHING_MACHINE));
+      set(makeBlockItem(ItemId::OIL_DRUM, BlockState::OIL_DRUM));
+
+      ItemDef lighter{};
+      lighter.id = ItemId::RED_LIGHTER;
+      lighter.name = "Ballefars Lighter";
+      lighter.category = ItemCategory::Tool;
+      lighter.maxStack = 1;
+      lighter.iconFromBlocks = false;
+      lighter.iconTile = item_tex::RED_LIGHTER;
+      lighter.maxDurability = 64;
+      set(lighter);
+
+      set(makeTool(ItemId::GARAGE_WRENCH, "Garage Wrench", item_tex::GARAGE_WRENCH, ToolCategory::Pickaxe, 3, 5.5f,
+                   6.5f, 340));
     }
 
     return t;
@@ -480,6 +502,39 @@ std::vector<ItemStack> computeBlockDrops(BlockState block, const ItemStack &held
   case BlockState::FURNACE_LIT:
     drops.push_back(ItemStack::make(ItemId::FURNACE, 1));
     break;
+  case BlockState::GARAGE_PORTAL:
+    // Portal vanishes without dropping an item.
+    break;
+  case BlockState::CARDBOARD_BOX: {
+    // "Garasjefunn" — breaking a cardboard box rummages up random basement/garage loot!
+    const float r = rand01(rngState);
+    if (r < 0.16f)
+      drops.push_back(ItemStack::make(ItemId::COAL, static_cast<uint16_t>(2 + (nextRand(rngState) % 3))));
+    else if (r < 0.30f)
+      drops.push_back(ItemStack::make(ItemId::STRING, static_cast<uint16_t>(1 + (nextRand(rngState) % 3))));
+    else if (r < 0.44f)
+      drops.push_back(ItemStack::make(ItemId::RAW_COPPER, static_cast<uint16_t>(2 + (nextRand(rngState) % 3))));
+    else if (r < 0.58f)
+      drops.push_back(ItemStack::make(ItemId::RAW_IRON, static_cast<uint16_t>(1 + (nextRand(rngState) % 3))));
+    else if (r < 0.68f)
+      drops.push_back(ItemStack::make(ItemId::TORCH, static_cast<uint16_t>(2 + (nextRand(rngState) % 4))));
+    else if (r < 0.77f)
+      drops.push_back(ItemStack::make(ItemId::LEATHER, static_cast<uint16_t>(1 + (nextRand(rngState) % 2))));
+    else if (r < 0.84f)
+      drops.push_back(ItemStack::make(ItemId::FLINT, static_cast<uint16_t>(1 + (nextRand(rngState) % 2))));
+    else if (r < 0.90f)
+      drops.push_back(ItemStack::make(ItemId::RAW_GOLD, static_cast<uint16_t>(1 + (nextRand(rngState) % 2))));
+    else if (r < 0.94f)
+      drops.push_back(ItemStack::make(ItemId::RED_LIGHTER, 1));
+    else if (r < 0.975f)
+      drops.push_back(ItemStack::make(ItemId::GARAGE_WRENCH, 1));
+    else
+      drops.push_back(ItemStack::make(ItemId::DIAMOND, 1));
+    // Always a small chance to keep an empty box too.
+    if (rand01(rngState) < 0.35f)
+      drops.push_back(ItemStack::make(ItemId::CARDBOARD_BOX, 1));
+    break;
+  }
   default: {
     const ItemId direct = itemForBlock(block);
     if (direct != ItemId::NONE)

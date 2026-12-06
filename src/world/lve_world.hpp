@@ -19,10 +19,11 @@ public:
   // Main thread only (may create chunks). x/z world, y chunk-local (0 = top of world).
   BlockState getBlock(int32_t x, int32_t y, int32_t z);
   BlockState blockAtPosition(glm::vec3 position);
-  // Cached circular chunk list around (x, z) within `radius` chunks (rebuilt only when centre,
-  // radius, or world seed changes). The result is a reference to ONE shared cache that the frame
-  // keeps using (FrameInfo::chunks): calling this with another centre/radius mid-frame replaces
-  // the frame's chunk list. For small lookups use findChunk.
+  // Cached circular chunk list around (x, z) within `radius` chunks, sorted closest-first
+  // (chunk (x, z) is always at index 0). Rebuilt only when centre, radius, or world seed changes.
+  // The result is a reference to ONE shared cache that the frame keeps using (FrameInfo::chunks):
+  // calling this with another centre/radius mid-frame replaces the frame's chunk list. For small
+  // lookups use findChunk.
   const std::vector<std::shared_ptr<LveChunk>> &getChunksAroundPosition(int32_t x, int32_t z, int32_t radius);
   // The loaded chunk (cx, cz), or nullptr. Doesn't create chunks or touch the cached list.
   std::shared_ptr<LveChunk> findChunk(int32_t cx, int32_t cz) const {
@@ -44,8 +45,9 @@ public:
   void setBlock(glm::ivec3 pos, BlockState state);
   const LveWorldEdits &getEdits() const { return edits; }
 
-  // Throws away all chunks and edits and starts over with a new seed.
-  void reset(int seed);
+  // Throws away all chunks and edits and starts over with a new seed / dimension.
+  void reset(int seed, Dimension dimension = Dimension::Overworld);
+  Dimension getDimension() const { return generator->getDimension(); }
   const WorldGenerator &getGenerator() const { return *generator; }
   std::shared_ptr<const WorldGenerator> getGeneratorShared() const { return generator; }
   // A dry land column near the origin to spawn on (spiral search over the climate map).

@@ -198,6 +198,17 @@ enum class ItemId : uint16_t {
   LAVA_BUCKET,
   OAK_DOOR,
 
+  // --- Ballefars Garasje Blocks & Gear ---
+  GARAGE_CONCRETE,
+  GARAGE_FLOOR,
+  CORRUGATED_METAL,
+  CARDBOARD_BOX,
+  FLUORESCENT_LIGHT,
+  WASHING_MACHINE,
+  OIL_DRUM,
+  RED_LIGHTER,
+  GARAGE_WRENCH,
+
   ITEM_COUNT
 };
 

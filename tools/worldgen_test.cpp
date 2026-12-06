@@ -40,5 +40,37 @@ int main(int argc, char **argv) {
   std::printf("%d chunk pairs, %ld overlapping blocks compared, %ld mismatches; generate avg %.2f ms (1 thread)\n",
               pairs, compared, mismatches, ms / gens);
   std::printf("feature blocks in compared overlap: %ld\n", featureBlocks);
-  return mismatches ? 1 : 0;
+  if (mismatches)
+    return 1;
+
+  // Also verify Ballefars Garasje dimension determinism & chunk-border consistency.
+  const WorldGenerator gg(argc > 1 ? std::atoi(argv[1]) : 1337, Dimension::BallefarGarage);
+  long gMismatches = 0, gCompared = 0, garageLights = 0, garageBoxes = 0;
+  int gPairs = 0;
+  for (int cx = -6; cx <= 6; cx += 2) for (int cz = -6; cz <= 6; cz += 2) {
+    auto a = gg.generate(cx, cz);
+    auto a2 = gg.generate(cx, cz);
+    if (a->blocks != a2->blocks) { std::printf("NONDETERMINISTIC garage chunk %d,%d\n", cx, cz); return 1; }
+    for (const BlockState s : a->blocks) {
+      if (s == BlockState::FLUORESCENT_LIGHT) garageLights++;
+      if (s == BlockState::CARDBOARD_BOX) garageBoxes++;
+    }
+    for (auto [dx, dz] : {std::pair{1, 0}, std::pair{0, 1}, std::pair{1, 1}}) {
+      auto b = gg.generate(cx + dx, cz + dz); gPairs++;
+      for (int x = a->originX(); x < a->originX() + ChunkData::SIZE_X; x++)
+        for (int z = a->originZ(); z < a->originZ() + ChunkData::SIZE_Z; z++) {
+          if (!b->contains(x, z)) continue;
+          for (int y = 0; y < CHUNK_SIZE_Y; y++) {
+            gCompared++;
+            const auto s = a->get(x, y, z);
+            if (s != b->get(x, y, z) && gMismatches++ < 5)
+              std::printf("garage mismatch at %d,%d,%d: %d vs %d\n", x, y, z, static_cast<int>(s),
+                          static_cast<int>(b->get(x, y, z)));
+          }
+        }
+    }
+  }
+  std::printf("Ballefars Garasje: %d chunk pairs, %ld blocks compared, %ld mismatches (lights=%ld, boxes=%ld)\n",
+              gPairs, gCompared, gMismatches, garageLights, garageBoxes);
+  return (gMismatches || garageLights == 0 || garageBoxes == 0) ? 1 : 0;
 }

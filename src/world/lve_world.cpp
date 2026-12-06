@@ -2,9 +2,11 @@
 #include "voxel_light.hpp"
 
 // std
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <tuple>
 
 namespace lve {
 BlockState LveWorld::getBlock(int32_t x, int32_t y, int32_t z) {
@@ -52,7 +54,6 @@ const std::vector<std::shared_ptr<LveChunk>> &LveWorld::getChunksAroundPosition(
 
   int genCounter = 0;
   // One extra ring is created (not returned): mesh jobs read their neighbours' blocks for light.
-  // Symmetry in (dx, dz) keeps chunk (x, z) at cachedChunks[cachedChunks.size() / 2].
   for (int32_t chunk_x = x - outer; chunk_x <= x + outer; chunk_x++) {
     const float dx = static_cast<float>(chunk_x - x);
     for (int32_t chunk_z = z - outer; chunk_z <= z + outer; chunk_z++) {
@@ -71,6 +72,19 @@ const std::vector<std::shared_ptr<LveChunk>> &LveWorld::getChunksAroundPosition(
         cachedChunks.push_back(it->second);
     }
   }
+
+  // Closest-first order so chunk (x, z) is always cachedChunks[0] and nearby chunks load/mesh first.
+  std::sort(cachedChunks.begin(), cachedChunks.end(), [x, z](const auto &a, const auto &b) {
+    const int64_t adx = static_cast<int64_t>(a->m_pos_x) - x;
+    const int64_t adz = static_cast<int64_t>(a->m_pos_z) - z;
+    const int64_t bdx = static_cast<int64_t>(b->m_pos_x) - x;
+    const int64_t bdz = static_cast<int64_t>(b->m_pos_z) - z;
+    const int64_t ad2 = adx * adx + adz * adz;
+    const int64_t bd2 = bdx * bdx + bdz * bdz;
+    if (ad2 != bd2)
+      return ad2 < bd2;
+    return std::tie(a->m_pos_x, a->m_pos_z) < std::tie(b->m_pos_x, b->m_pos_z);
+  });
 
   cachedCenterX = x;
   cachedCenterZ = z;
@@ -148,17 +162,19 @@ void LveWorld::markAllUnloaded() {
     chunk->unloaded = true;
 }
 
-void LveWorld::reset(int seed) {
+void LveWorld::reset(int seed, Dimension dimension) {
   markAllUnloaded(); // queued jobs for the old world become no-ops
   m_world.clear();   // destructors retire GPU buffers to the deletion queue
   cachedChunks.clear();
   cachedRadius = -1;
   worldVersion++;
   edits.clear();
-  generator = std::make_shared<WorldGenerator>(seed);
+  generator = std::make_shared<WorldGenerator>(seed, dimension);
 }
 
 glm::ivec2 LveWorld::findSpawnColumn() const {
+  if (generator->getDimension() == Dimension::BallefarGarage)
+    return {10, 10};
   // Walk outward in rings of 16 blocks; take the first dry, not-too-steep land column that
   // isn't under a floating island.
   for (int radius = 0; radius < 4096; radius += 16) {

@@ -118,6 +118,15 @@ void RecipeRegistry::registerDefaults() {
   addShaped("Oak Boat", {"P P", "PPP"}, {{'P', planks}}, ItemStack::make(ItemId::OAK_BOAT, 1));
   addShaped("Oak Door", {"PP", "PP", "PP"}, {{'P', planks}}, ItemStack::make(ItemId::OAK_DOOR, 3));
   addShaped("Bucket", {"I I", " I "}, {{'I', I::of(ItemId::IRON_INGOT)}}, ItemStack::make(ItemId::BUCKET, 1));
+  addShapeless("Ballefars Lighter", {I::of(ItemId::IRON_INGOT), I::of(ItemId::FLINT)},
+               ItemStack::make(ItemId::RED_LIGHTER, 1));
+  addShaped("Garage Wrench", {"I I", " I ", " I "}, {{'I', I::of(ItemId::IRON_INGOT)}},
+            ItemStack::make(ItemId::GARAGE_WRENCH, 1));
+  addShaped("Fluorescent Light", {"GGG", "ICI", "GGG"},
+            {{'G', I::of(ItemId::GLASS)}, {'I', I::of(ItemId::IRON_INGOT)}, {'C', I::of(ItemId::GLOW_SHARD)}},
+            ItemStack::make(ItemId::FLUORESCENT_LIGHT, 2));
+  addShaped("Corrugated Metal", {"II", "II"}, {{'I', I::of(ItemId::IRON_INGOT)}},
+            ItemStack::make(ItemId::CORRUGATED_METAL, 4));
 
   // --- Building & Decorative Blocks ---
   addShaped("Stone Bricks", {"SS", "SS"}, {{'S', I::of(ItemId::STONE)}}, ItemStack::make(ItemId::STONE_BRICKS, 4));

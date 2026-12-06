@@ -6,8 +6,9 @@
 
 namespace lve {
 
-ServerWorld::ServerWorld(int seed, size_t maxCachedChunks)
-    : maxChunks{std::max<size_t>(maxCachedChunks, 16)}, generator{std::make_shared<WorldGenerator>(seed)} {}
+ServerWorld::ServerWorld(int seed, size_t maxCachedChunks, Dimension dimension)
+    : maxChunks{std::max<size_t>(maxCachedChunks, 16)},
+      generator{std::make_shared<WorldGenerator>(seed, dimension)} {}
 
 int32_t ServerWorld::chunkCoordX(int32_t x) {
   return static_cast<int32_t>(std::floor(static_cast<double>(x) / CHUNK_SIZE_X));
@@ -128,14 +129,16 @@ bool ServerWorld::breakBlock(glm::ivec3 pos, std::vector<BrokenBlock> *brokenOut
   return true;
 }
 
-void ServerWorld::reset(int seed) {
+void ServerWorld::reset(int seed, Dimension dimension) {
   cacheMap.clear();
   lruList.clear();
   edits.clear();
-  generator = std::make_shared<WorldGenerator>(seed);
+  generator = std::make_shared<WorldGenerator>(seed, dimension);
 }
 
 glm::ivec2 ServerWorld::findSpawnColumn() const {
+  if (generator->getDimension() == Dimension::BallefarGarage)
+    return {10, 10}; // center of origin garage bay (0, 0)
   for (int radius = 0; radius < 4096; radius += 16) {
     for (int i = 0; i < std::max(1, radius / 2); i++) {
       const float angle = static_cast<float>(i) / std::max(1, radius / 2) * 6.2831853f;
@@ -153,6 +156,15 @@ glm::ivec2 ServerWorld::findSpawnColumn() const {
 }
 
 int32_t ServerWorld::surfaceY(int32_t x, int32_t z) {
+  if (generator->getDimension() == Dimension::BallefarGarage) {
+    // Scan downward inside the Main Garage bay (avoiding the enclosed concrete/bedrock roof).
+    for (int32_t y = GARAGE_MAIN_FLOOR_Y - 10; y < CHUNK_SIZE_Y; y++) {
+      const BlockState b = getBlock(x, y, z);
+      if (b != BlockState::AIR && !isPlant(b) && b != BlockState::GARAGE_PORTAL)
+        return y;
+    }
+    return GARAGE_MAIN_FLOOR_Y;
+  }
   for (int32_t y = 0; y < CHUNK_SIZE_Y; y++) {
     const BlockState b = getBlock(x, y, z);
     if (b != BlockState::AIR && !isPlant(b))

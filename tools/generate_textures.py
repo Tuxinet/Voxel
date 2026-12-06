@@ -629,6 +629,194 @@ def make_door_tile(is_top: bool):
     return img
 
 
+def make_garage_concrete():
+    img = noisy_fill((142, 144, 140), 10, "garage_concrete", horiz_bias=0.35, speckles=[((112, 114, 110), 0.08)])
+    px = img.load()
+    for x in range(16):
+        px[x, 0] = shade(px[x, 0], 0.86)
+        px[x, 15] = shade(px[x, 15], 0.90)
+    for y in range(16):
+        px[0, y] = shade(px[0, y], 0.90)
+    return img
+
+
+def make_garage_floor():
+    img = noisy_fill(
+        (106, 108, 106),
+        12,
+        "garage_floor",
+        speckles=[((76, 78, 76), 0.14), ((128, 130, 126), 0.08), ((64, 62, 58), 0.05)],
+    )
+    px = img.load()
+    # Subtle expansion joint seam along one edge
+    for i in range(16):
+        px[i, 0] = shade(px[i, 0], 0.78)
+        px[0, i] = shade(px[0, i], 0.82)
+    return img
+
+
+def make_corrugated_metal():
+    r = make_rng("corrugated_metal")
+    img = new_tile()
+    px = img.load()
+    base = (146, 154, 162)
+    for y in range(16):
+        for x in range(16):
+            wave = [1.14, 1.0, 0.82, 0.94][x % 4]
+            grain = r.randint(-5, 5)
+            col = shade(base, wave, grain)
+            if y in (1, 14):
+                col = shade(col, 0.86)
+            if y in (2, 13) and (x % 4 == 0):
+                col = shade(base, 1.25)  # rivets
+            px[x, y] = col
+    return img
+
+
+def make_cardboard_box(is_top: bool):
+    r = make_rng("cardboard_top" if is_top else "cardboard_side")
+    base = (182, 140, 92)
+    tape = (212, 184, 128)
+    img = noisy_fill(base, 9, "cb_t" if is_top else "cb_s", horiz_bias=0.4)
+    px = img.load()
+    for i in range(16):
+        px[i, 0] = shade(base, 0.72)
+        px[i, 15] = shade(base, 0.72)
+        px[0, i] = shade(base, 0.78)
+        px[15, i] = shade(base, 0.78)
+    if is_top:
+        # Center flap seam + packing tape strip across top
+        for x in range(1, 15):
+            for y in (6, 7, 8, 9):
+                px[x, y] = shade(tape, 1.0, r.randint(-5, 5))
+            px[x, 7] = shade(tape, 0.88)
+    else:
+        # Packing tape lip along top + small white shipping label on right
+        for x in range(6, 10):
+            for y in range(1, 4):
+                px[x, y] = shade(tape, 1.0, r.randint(-4, 4))
+        for y in range(6, 11):
+            for x in range(9, 14):
+                px[x, y] = (232, 228, 218, 255)
+        for x in range(10, 13):
+            px[x, 7] = (58, 60, 66, 255)
+            px[x, 9] = (92, 96, 104, 255)
+    return img
+
+
+def make_fluorescent_light():
+    img = new_tile((120, 126, 124, 255))
+    px = img.load()
+    for y in range(16):
+        for x in range(16):
+            if x == 0 or x == 15 or y == 0 or y == 15:
+                px[x, y] = (78, 84, 84, 255)
+            elif x in (1, 14) or y in (1, 14):
+                px[x, y] = (150, 158, 156, 255)
+            elif y in (4, 5, 6, 9, 10, 11):
+                # Twin glowing cool-mint fluorescent tubes
+                core = y in (5, 10)
+                px[x, y] = (242, 255, 244, 255) if core else (198, 242, 206, 255)
+            else:
+                px[x, y] = (182, 198, 188, 255)
+    return img
+
+
+def make_washing_machine(is_front: bool):
+    img = noisy_fill((224, 226, 222), 5, "wm_f" if is_front else "wm_s")
+    px = img.load()
+    for i in range(16):
+        px[i, 0] = (176, 180, 178, 255)
+        px[i, 15] = (162, 166, 164, 255)
+        px[0, i] = (182, 186, 184, 255)
+        px[15, i] = (182, 186, 184, 255)
+    if not is_front:
+        for x in range(1, 15):
+            px[x, 3] = (186, 190, 188, 255)
+        return img
+    # Control panel strip at top (y=1..3)
+    for y in range(1, 4):
+        for x in range(1, 15):
+            px[x, y] = (206, 210, 208, 255)
+    for x in range(1, 15):
+        px[x, 4] = (146, 150, 152, 255)
+    # Detergent drawer left, dials center-right, green LED
+    for x in range(2, 6):
+        px[x, 2] = (166, 170, 174, 255)
+    px[8, 2] = (54, 58, 64, 255)
+    px[10, 2] = (54, 58, 64, 255)
+    px[13, 2] = (46, 218, 76, 255)
+    # Circular porthole drum centered at (7.5, 9.5)
+    for y in range(5, 15):
+        for x in range(3, 13):
+            dx = x - 7.5
+            dy = y - 9.5
+            d2 = dx * dx + dy * dy
+            if d2 <= 21.0:
+                if d2 >= 12.5:
+                    px[x, y] = (164, 170, 178, 255)  # chrome bezel
+                else:
+                    # Dark tinted glass with subtle diagonal reflection
+                    glint = (x - y) in (-2, -1) and y < 10
+                    px[x, y] = (92, 114, 132, 255) if glint else (34, 42, 52, 255)
+    return img
+
+
+def make_oil_drum(is_top: bool):
+    base = (176, 44, 38)
+    dark = (118, 26, 24)
+    hi = (212, 74, 62)
+    img = noisy_fill(base, 8, "drum_t" if is_top else "drum_s")
+    px = img.load()
+    if is_top:
+        for i in range(16):
+            px[i, 0] = (*dark, 255)
+            px[i, 15] = (*dark, 255)
+            px[0, i] = (*dark, 255)
+            px[15, i] = (*dark, 255)
+        for i in range(1, 15):
+            px[i, 1] = (*hi, 255)
+            px[1, i] = (*hi, 255)
+        # Bung cap
+        for y in range(4, 7):
+            for x in range(10, 13):
+                px[x, y] = (182, 186, 194, 255)
+        px[11, 5] = (92, 96, 104, 255)
+    else:
+        for y in (0, 5, 10, 15):
+            for x in range(16):
+                px[x, y] = (*dark, 255)
+        for y in (1, 6, 11):
+            for x in range(16):
+                px[x, y] = (*hi, 255)
+        # Yellow hazard stripe in middle
+        for y in (7, 8, 9):
+            for x in range(16):
+                if (x + y) % 4 < 2:
+                    px[x, y] = (232, 188, 42, 255)
+                else:
+                    px[x, y] = (42, 42, 46, 255)
+    return img
+
+
+def make_garage_portal():
+    img = new_tile((0, 0, 0, 0))
+    px = img.load()
+    for y in range(16):
+        for x in range(16):
+            dx = (x - 7.5) / 7.5
+            dy = (y - 7.5) / 7.5
+            r = math.hypot(dx, dy)
+            ang = math.atan2(dy, dx)
+            swirl = 0.5 + 0.5 * math.sin(r * 9.0 - ang * 2.0)
+            core = max(0.0, 1.0 - r * 0.72)
+            v = min(1.0, 0.35 * swirl + 0.75 * core)
+            col = mix((192, 58, 12), (255, 224, 112), v)
+            alpha = clamp(150 + 95 * v)
+            px[x, y] = (col[0], col[1], col[2], alpha)
+    return img
+
+
 def build_blocks():
     dirt = make_dirt()
     stone = make_stone()
@@ -727,6 +915,18 @@ def build_blocks():
         ("CAMPFIRE_TOP", make_campfire_top()),
         ("DOOR_OAK_BOTTOM", make_door_tile(False)),
         ("DOOR_OAK_TOP", make_door_tile(True)),
+        # --- Ballefars Garasje dimension blocks ---
+        ("GARAGE_CONCRETE", make_garage_concrete()),
+        ("GARAGE_FLOOR", make_garage_floor()),
+        ("CORRUGATED_METAL", make_corrugated_metal()),
+        ("CARDBOARD_BOX_TOP", make_cardboard_box(True)),
+        ("CARDBOARD_BOX_SIDE", make_cardboard_box(False)),
+        ("FLUORESCENT_LIGHT", make_fluorescent_light()),
+        ("WASHING_MACHINE_SIDE", make_washing_machine(False)),
+        ("WASHING_MACHINE_FRONT", make_washing_machine(True)),
+        ("OIL_DRUM_TOP", make_oil_drum(True)),
+        ("OIL_DRUM_SIDE", make_oil_drum(False)),
+        ("GARAGE_PORTAL", make_garage_portal()),
     ]
     return tiles
 
@@ -1288,6 +1488,61 @@ def build_items():
         "d": (124, 88, 48),
         "D": (92, 62, 32),
         "K": (228, 196, 88),
+    }))
+
+    # Ballefars Red Lighter (ignites Garage Portals)
+    lighter_mask = [
+        "................",
+        ".......F........",
+        "......FfF.......",
+        "......Fff.......",
+        ".......O........",
+        ".....SSSSS......",
+        ".....SssSS......",
+        ".....SSSSS......",
+        ".....RrrRR......",
+        ".....RrrRR......",
+        ".....RrrRR......",
+        ".....RrrRR......",
+        ".....RrrRR......",
+        ".....RrrRR......",
+        ".....DDDDD......",
+        "................",
+    ]
+    add("RED_LIGHTER", draw_mask(lighter_mask, {
+        "F": (255, 138, 28),
+        "f": (255, 238, 132),
+        "O": (232, 92, 22),
+        "S": (184, 190, 200),
+        "s": (236, 240, 246),
+        "R": (198, 28, 24),
+        "r": (238, 56, 46),
+        "D": (128, 16, 16),
+    }))
+
+    # Garage Wrench (Skiftenøkkel)
+    wrench_mask = [
+        "................",
+        "..........hh....",
+        ".........hHHh...",
+        "........hH..h...",
+        "........hH......",
+        "........hHHh....",
+        ".......hHHh.....",
+        "......hHHd......",
+        ".....hHHd.......",
+        "....hHHd........",
+        "...hHHd.........",
+        "..hHHd..........",
+        "..hHd...........",
+        "...dd...........",
+        "................",
+        "................",
+    ]
+    add("GARAGE_WRENCH", draw_mask(wrench_mask, {
+        "h": (236, 240, 246),
+        "H": (176, 184, 194),
+        "d": (106, 114, 124),
     }))
 
     return items

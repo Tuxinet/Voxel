@@ -48,6 +48,9 @@ enum BlockState : uint8_t {
   DOOR_BOT_N_OPEN, DOOR_BOT_S_OPEN, DOOR_BOT_W_OPEN, DOOR_BOT_E_OPEN,
   DOOR_TOP_N, DOOR_TOP_S, DOOR_TOP_W, DOOR_TOP_E,
   DOOR_TOP_N_OPEN, DOOR_TOP_S_OPEN, DOOR_TOP_W_OPEN, DOOR_TOP_E_OPEN,
+  // Ballefars Garasje dimension blocks
+  GARAGE_CONCRETE, GARAGE_FLOOR, CORRUGATED_METAL, CARDBOARD_BOX, FLUORESCENT_LIGHT, WASHING_MACHINE, OIL_DRUM,
+  GARAGE_PORTAL,
   BLOCK_STATE_COUNT
 };
 static_assert(BLOCK_STATE_COUNT <= 250, "BlockState must fit comfortably inside uint8_t");
@@ -416,6 +419,37 @@ inline const BlockProperties &blockProperties(BlockState state) {
       t[static_cast<size_t>(DOOR_TOP_N_OPEN) + f] = doorTopOpen;
     }
 
+    // --- Ballefars Garasje dimension blocks ---
+    t[GARAGE_CONCRETE] = mine(cube("Garage Concrete", tex::GARAGE_CONCRETE), 2.8f, ToolCategory::Pickaxe, 1);
+    t[GARAGE_FLOOR] = mine(cube("Garage Floor", tex::GARAGE_FLOOR), 2.6f, ToolCategory::Pickaxe, 1);
+    t[CORRUGATED_METAL] = mine(cube("Corrugated Metal", tex::CORRUGATED_METAL), 3.0f, ToolCategory::Pickaxe, 1);
+    t[CARDBOARD_BOX] = mine(cube("Cardboard Box", tex::CARDBOARD_BOX_TOP, tex::CARDBOARD_BOX_SIDE, tex::CARDBOARD_BOX_TOP),
+                            0.55f, ToolCategory::Axe, 0);
+
+    BlockProperties fluor = mine(cube("Fluorescent Light", tex::FLUORESCENT_LIGHT), 0.7f, ToolCategory::Pickaxe, 0);
+    fluor.emissive = true;
+    fluor.lightEmission = {13, 15, 13};
+    fluor.emission = {1.15f, 1.38f, 1.18f};
+    t[FLUORESCENT_LIGHT] = fluor;
+
+    t[WASHING_MACHINE] = mine(
+        withFront(cube("Washing Machine", tex::WASHING_MACHINE_SIDE, tex::WASHING_MACHINE_SIDE, tex::WASHING_MACHINE_SIDE),
+                  tex::WASHING_MACHINE_FRONT),
+        3.2f, ToolCategory::Pickaxe, 2);
+    t[OIL_DRUM] = mine(cube("Oil Drum", tex::OIL_DRUM_TOP, tex::OIL_DRUM_SIDE, tex::OIL_DRUM_TOP), 2.6f,
+                       ToolCategory::Pickaxe, 1);
+
+    BlockProperties portal = cube("Garage Portal", tex::GARAGE_PORTAL, RenderLayer::Translucent);
+    portal.tint = {1.0f, 0.74f, 0.36f, 0.78f};
+    portal.solid = false;
+    portal.breakable = true;
+    portal.hardness = 0.25f;
+    portal.lightOpacity = 0;
+    portal.emissive = true;
+    portal.lightEmission = {15, 8, 2};
+    portal.emission = {1.55f, 0.62f, 0.12f};
+    t[GARAGE_PORTAL] = portal;
+
     return t;
   }();
   return table[state];
@@ -473,6 +507,9 @@ inline BlockState lavaStateForLevel(int level) {
 }
 inline bool isPlant(BlockState state) { return blockProperties(state).shape == BlockShape::Cross; }
 inline bool isTorch(BlockState state) { return blockProperties(state).shape == BlockShape::Torch; }
+inline bool isPortalFrame(BlockState state) {
+  return state == BlockState::GREYSTONE || state == BlockState::OBSIDIAN;
+}
 inline bool isDoor(BlockState state) {
   return state >= BlockState::DOOR_BOT_N && state <= BlockState::DOOR_TOP_E_OPEN;
 }
