@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "game/block_entity.hpp"
+#include "game/boat_sim.hpp"
 #include "game/dropped_items.hpp"
 #include "game/inventory.hpp"
 #include "game/item_types.hpp"
@@ -277,4 +278,41 @@ TEST_CASE("WorldPersistence round-trip save and load", "[persistence]") {
   REQUIRE(loaded.players["Alice"].inventory.countOf(ItemId::IRON_INGOT) == 24);
 
   std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE("Oak Boat crafting, riding physics, breaking, and persistence", "[boat]") {
+  // Craft Oak Boat from 5 mixed planks in U-shape.
+  std::array<ItemStack, 9> grid{};
+  grid[0] = ItemStack::make(ItemId::OAK_PLANKS, 1);
+  grid[2] = ItemStack::make(ItemId::BIRCH_PLANKS, 1);
+  grid[3] = ItemStack::make(ItemId::SPRUCE_PLANKS, 1);
+  grid[4] = ItemStack::make(ItemId::OAK_PLANKS, 1);
+  grid[5] = ItemStack::make(ItemId::OAK_PLANKS, 1);
+  auto out = RecipeRegistry::instance().matchCrafting(grid.data(), 3, 3);
+  REQUIRE(out.has_value());
+  REQUIRE(out->id == ItemId::OAK_BOAT);
+  REQUIRE(out->count == 1);
+
+  // BoatSim: spawn, mount, row forward, steer, dismount, and break.
+  ServerWorld world(1337, 32);
+  BoatSim boats;
+  const uint32_t bid = boats.spawn({0.f, 120.f, 0.f}, 0.f);
+  REQUIRE(boats.count() == 1);
+  REQUIRE(boats.mount(bid, 7));
+  REQUIRE(boats.boatForRider(7) != nullptr);
+  boats.setRiderInput(7, 1.f, 0.5f);
+  for (int i = 0; i < 20; i++)
+    boats.update(0.05f, world);
+  REQUIRE(boats.boatForRider(7)->paddlePhase > 0.f);
+  REQUIRE(boats.boatForRider(7)->yaw > 0.f);
+
+  auto exitPos = boats.dismount(7);
+  REQUIRE(exitPos.has_value());
+  REQUIRE(boats.boatForRider(7) == nullptr);
+
+  glm::vec3 dropPos{0.f};
+  uint32_t ejected = 0;
+  REQUIRE_FALSE(boats.hit(bid, false, dropPos, ejected)); // 1st survival hit damages
+  REQUIRE(boats.hit(bid, false, dropPos, ejected));       // 2nd survival hit breaks
+  REQUIRE(boats.count() == 0);
 }

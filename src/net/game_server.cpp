@@ -63,6 +63,7 @@ void GameServer::loadWorldIfPresent() {
     droppedItems.allMut().push_back(d);
   }
   droppedItems.setNextId(maxDropId);
+  boats.restoreFromSnapshots(loaded.boats);
   savedPlayers = std::move(loaded.players);
   std::cout << "[Server] Loaded world from " << cfg.worldDir << " (seed=" << loaded.seed
             << ", edits=" << loaded.edits.size() << ", blockEntities=" << blockEntities.size()
@@ -91,6 +92,7 @@ bool GameServer::saveWorldLocked() {
   data.edits = world.getEdits().snapshotAll();
   data.blockEntities = blockEntities;
   data.droppedItems = droppedItems.all();
+  data.boats = boats.snapshots();
   data.players = savedPlayers;
   return saveWorldToDirectory(cfg.worldDir, data);
 }
@@ -321,6 +323,7 @@ void GameServer::handleDisconnect(PeerId peer) {
     return;
   PlayerSession &p = it->second;
   if (p.authenticated) {
+    boats.dismount(p.id);
     returnCraftingGridToPlayer(p);
     SavedPlayerRecord rec{p.feet, p.rotation, p.creative, p.vitals, p.inventory};
     savedPlayers[p.name] = std::move(rec);
@@ -599,12 +602,14 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     const bool jumped = r.readBool();
     if (!r.ok() || p.vitals.dead)
       break;
+    p.rotation = rot;
+    if (boats.boatForRider(p.id) != nullptr)
+      break; // while mounted in a boat, server drives feet position from boat physics
     const glm::vec2 dh{feet.x - p.feet.x, feet.z - p.feet.z};
     const float hDist = glm::length(dh);
     if (hDist > 0.01f)
       p.walkPhase += hDist * 3.2f;
     p.feet = feet;
-    p.rotation = rot;
     p.onGround = onGround;
     p.inWater = inWater;
     p.eyesUnderwater = eyesUnder;
@@ -848,6 +853,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
   }
 
   case PacketType::C2S_Respawn: {
+    boats.dismount(p.id);
     p.vitals.reset();
     p.feet = spawnFeetFor(world, world.findSpawnColumn());
     p.lastFeet = p.feet;
@@ -873,6 +879,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     blockEntities.clear();
     droppedItems.clear();
     mobs.clear();
+    boats.clear();
     savedPlayers.clear();
     const glm::vec3 sp = spawnFeetFor(world, world.findSpawnColumn());
     for (auto &[op, other] : sessions) {
@@ -925,6 +932,89 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     timeOfDay = std::fmod(std::max(0.f, tod), 24.f);
     cfg.timePaused = paused;
     cfg.dayLengthMinutes = std::max(0.5f, dayLen);
+    break;
+  }
+
+  case PacketType::C2S_PlaceBoat: {
+    const glm::vec3 pos = r.readVec3();
+    const float yaw = r.readF32();
+    if (!r.ok() || p.vitals.dead)
+      break;
+    const ItemStack &held = p.inventory.held();
+    if (held.empty() || held.id != ItemId::OAK_BOAT)
+      break;
+    const glm::vec3 eye = p.feet - glm::vec3{0.f, EYE_HEIGHT, 0.f};
+    if (!p.creative && glm::distance(eye, pos) > MAX_INTERACT_REACH + 1.5f)
+      break;
+    boats.spawn(pos, yaw);
+    if (!p.creative) {
+      p.inventory.consumeHeld(1);
+      sendSelfState(p);
+    }
+    break;
+  }
+
+  case PacketType::C2S_BoatInteract: {
+    const uint32_t boatId = r.readU32();
+    if (!r.ok() || p.vitals.dead)
+      break;
+    if (const BoatSnapshot *cur = boats.boatForRider(p.id); cur && cur->id == boatId) {
+      if (auto exitFeet = boats.dismount(p.id)) {
+        p.feet = *exitFeet;
+        p.lastFeet = p.feet;
+        sendTeleport(p, p.feet, p.rotation);
+      }
+    } else if (boats.mount(boatId, p.id)) {
+      if (const BoatSnapshot *b = boats.boatForRider(p.id)) {
+        p.feet = boats.riderSeatFeet(*b);
+        p.lastFeet = p.feet;
+        p.vitals.trackingFall = false;
+      }
+    }
+    break;
+  }
+
+  case PacketType::C2S_BoatInput: {
+    const float throttle = r.readF32();
+    const float steer = r.readF32();
+    const bool dismount = r.readBool();
+    if (!r.ok())
+      break;
+    if (dismount) {
+      if (auto exitFeet = boats.dismount(p.id)) {
+        p.feet = *exitFeet;
+        p.lastFeet = p.feet;
+        p.vitals.trackingFall = false;
+        sendTeleport(p, p.feet, p.rotation);
+      }
+    } else {
+      boats.setRiderInput(p.id, throttle, steer);
+    }
+    break;
+  }
+
+  case PacketType::C2S_AttackBoat: {
+    const uint32_t boatId = r.readU32();
+    if (!r.ok() || p.vitals.dead)
+      break;
+    glm::vec3 dropPos{0.f};
+    uint32_t ejected = 0;
+    if (boats.hit(boatId, p.creative, dropPos, ejected)) {
+      if (!p.creative) {
+        droppedItems.spawn(ItemStack::make(ItemId::OAK_BOAT, 1), dropPos,
+                           {randRange(rngState, -1.f, 1.f), -2.5f, randRange(rngState, -1.f, 1.f)}, 0.25f);
+      }
+      if (ejected != 0) {
+        for (auto &[op, other] : sessions) {
+          if (other.authenticated && other.id == ejected) {
+            other.feet = dropPos + glm::vec3{0.f, -0.25f, 0.f};
+            other.lastFeet = other.feet;
+            sendTeleport(other, other.feet, other.rotation);
+            break;
+          }
+        }
+      }
+    }
     break;
   }
 
@@ -1004,6 +1094,17 @@ void GameServer::broadcastSnapshots() {
       w.writeDroppedItem(drops[i]);
     broadcast(Channel::Unreliable, w.buf);
   }
+
+  // 4. Boat snapshots.
+  {
+    const auto bSnaps = boats.snapshots();
+    ByteWriter w;
+    w.writeU8(static_cast<uint8_t>(PacketType::S2C_BoatSnapshots));
+    w.writeU16(static_cast<uint16_t>(std::min<size_t>(bSnaps.size(), 64)));
+    for (size_t i = 0; i < std::min<size_t>(bSnaps.size(), 64); i++)
+      w.writeBoat(bSnaps[i]);
+    broadcast(Channel::Unreliable, w.buf);
+  }
 }
 
 void GameServer::tickOnce(float dt) {
@@ -1016,11 +1117,23 @@ void GameServer::tickOnce(float dt) {
 
   const float daylight = skyAt(timeOfDay).daylight;
 
+  // Tick boats first so seated players inherit updated boat seat position this tick.
+  boats.update(dt, world);
+
   // Tick player vitals & dropped item pickup.
   std::vector<glm::vec3> playerPositions;
   for (auto &[peer, p] : sessions) {
     if (!p.authenticated)
       continue;
+    if (const BoatSnapshot *riding = boats.boatForRider(p.id)) {
+      p.feet = boats.riderSeatFeet(*riding);
+      p.lastFeet = p.feet;
+      p.onGround = true;
+      p.inWater = false;
+      p.eyesUnderwater = false;
+      p.sprinting = false;
+      p.vitals.trackingFall = false;
+    }
     if (!p.vitals.dead)
       playerPositions.push_back(p.feet);
 
@@ -1040,6 +1153,7 @@ void GameServer::tickOnce(float dt) {
     if (res.armorDamaged)
       p.inventory.damageArmor(1);
     if (res.diedThisTick) {
+      boats.dismount(p.id);
       returnCraftingGridToPlayer(p);
       p.openContainer = OpenContainerKind::None;
       for (const auto &item : p.inventory.takeAllItems()) {

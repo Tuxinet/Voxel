@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game/block_entity.hpp"
+#include "game/boat_sim.hpp"
 #include "game/dropped_items.hpp"
 #include "game/inventory.hpp"
 #include "game/mob_sim.hpp"
@@ -111,6 +112,14 @@ public:
     writeStack(d.stack);
     writeVec3(d.pos);
     writeF32(d.age);
+  }
+  void writeBoat(const BoatSnapshot &b) {
+    writeU32(b.id);
+    writeVec3(b.pos);
+    writeF32(b.yaw);
+    writeF32(b.paddlePhase);
+    writeF32(b.hurtTimer);
+    writeU32(b.riderPlayerId);
   }
 };
 
@@ -256,6 +265,16 @@ public:
     d.pos = readVec3();
     d.age = readF32();
     return d;
+  }
+  BoatSnapshot readBoat() {
+    BoatSnapshot b{};
+    b.id = readU32();
+    b.pos = readVec3();
+    b.yaw = readF32();
+    b.paddlePhase = readF32();
+    b.hurtTimer = readF32();
+    b.riderPlayerId = readU32();
+    return b;
   }
 
 private:

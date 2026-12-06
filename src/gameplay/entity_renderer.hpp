@@ -1,5 +1,6 @@
 #pragma once
 
+#include "game/boat_sim.hpp"
 #include "game/dropped_items.hpp"
 #include "game/mob_sim.hpp"
 #include "gameplay/mob_system.hpp" // reuses EntityDraw, EntityInstance
@@ -43,8 +44,9 @@ public:
 
   // Builds draw list (with per-entity motion vector history), RT instances, and dynamic lights.
   void build(LveWorld &world, const std::vector<MobSnapshot> &mobs, const std::vector<RemotePlayerSnapshot> &players,
-             const std::vector<DroppedItem> &drops, std::vector<EntityDraw> &drawsOut,
-             std::vector<EntityInstance> &instancesOut, std::vector<Light> &lightsOut);
+             const std::vector<DroppedItem> &drops, const std::vector<BoatSnapshot> &boats,
+             std::vector<EntityDraw> &drawsOut, std::vector<EntityInstance> &instancesOut,
+             std::vector<Light> &lightsOut);
 
 private:
   struct ArmPose {
@@ -69,6 +71,9 @@ private:
 
   // Remote player parts (tinted per player via EntityDraw::tint)
   std::shared_ptr<ChunkMesh> plBody, plHead, plLeg, plArm, plRestPose;
+
+  // Oak boat parts (hull + animated left/right oars)
+  std::shared_ptr<ChunkMesh> boatHull, boatOar, boatRestPose;
 
   // Cached 0.28-block miniature meshes for dropped items (keyed by ItemId).
   std::map<ItemId, std::shared_ptr<ChunkMesh>> dropMeshes;

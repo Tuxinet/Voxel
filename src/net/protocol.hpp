@@ -37,6 +37,10 @@ enum class PacketType : uint8_t {
   C2S_AdminSaveWorld = 18,
   C2S_AdminTeleport = 19,
   C2S_AdminSetTime = 20,
+  C2S_PlaceBoat = 21,
+  C2S_BoatInteract = 22,
+  C2S_BoatInput = 23,
+  C2S_AttackBoat = 24,
 
   // Server -> Client
   S2C_Welcome = 100,
@@ -52,6 +56,7 @@ enum class PacketType : uint8_t {
   S2C_Chat = 110,
   S2C_WorldReset = 111,
   S2C_Reject = 112,
+  S2C_BoatSnapshots = 113,
 };
 
 enum class OpenContainerKind : uint8_t { None = 0, PlayerInventory = 1, CraftingTable = 2, Furnace = 3, Chest = 4 };

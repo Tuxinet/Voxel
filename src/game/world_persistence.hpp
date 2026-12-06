@@ -1,6 +1,7 @@
 #pragma once
 
 #include "block_entity.hpp"
+#include "boat_sim.hpp"
 #include "dropped_items.hpp"
 #include "inventory.hpp"
 #include "player_vitals.hpp"
@@ -31,6 +32,7 @@ struct WorldSaveData {
   std::vector<std::pair<glm::ivec3, BlockState>> edits;
   BlockEntityMap blockEntities;
   std::vector<DroppedItem> droppedItems;
+  std::vector<BoatSnapshot> boats;
   std::unordered_map<std::string, SavedPlayerRecord> players;
 };
 

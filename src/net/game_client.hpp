@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game/block_entity.hpp"
+#include "game/boat_sim.hpp"
 #include "game/dropped_items.hpp"
 #include "game/inventory.hpp"
 #include "game/mob_sim.hpp"
@@ -69,6 +70,8 @@ public:
   const std::vector<RemotePlayerSnapshot> &remotePlayers() const { return remotes; }
   const std::vector<MobSnapshot> &mobs() const { return mobSnaps; }
   const std::vector<DroppedItem> &droppedItems() const { return drops; }
+  const std::vector<BoatSnapshot> &boats() const { return boatSnaps; }
+  const BoatSnapshot *mountedBoat() const;
   const std::vector<ChatLine> &chatLog() const { return chat; }
 
   // One-shot world events drained by FirstApp each frame.
@@ -101,6 +104,10 @@ public:
   void sendAdminSaveWorld();
   void sendAdminTeleport(int32_t x, int32_t z);
   void sendAdminSetTime(float tod, bool paused, float dayLenMinutes);
+  void sendPlaceBoat(glm::vec3 pos, float yaw);
+  void sendBoatInteract(uint32_t boatId);
+  void sendBoatInput(float throttle, float steer, bool dismount);
+  void sendAttackBoat(uint32_t boatId);
 
 private:
   void send(Channel channel, const std::vector<uint8_t> &payload);
@@ -145,12 +152,15 @@ private:
   std::vector<RemotePlayerSnapshot> remotes;
   std::vector<MobSnapshot> mobSnaps;
   std::vector<DroppedItem> drops;
+  std::vector<BoatSnapshot> boatSnaps;
   std::unordered_map<uint32_t, InterpTrack<RemotePlayerSnapshot>> remoteTracks;
   std::unordered_map<uint32_t, InterpTrack<MobSnapshot>> mobTracks;
   std::unordered_map<uint32_t, InterpTrack<DroppedItem>> dropTracks;
+  std::unordered_map<uint32_t, InterpTrack<BoatSnapshot>> boatTracks;
   float remoteSinceSnap = 0.05f;
   float mobSinceSnap = 0.05f;
   float dropSinceSnap = 0.05f;
+  float boatSinceSnap = 0.05f;
   std::vector<ChatLine> chat;
 
   std::optional<int32_t> pendingWorldReset;

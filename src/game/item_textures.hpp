@@ -7,7 +7,7 @@ namespace lve::item_tex {
 constexpr uint32_t TILE_SIZE = 16;
 constexpr uint32_t SHEET_COLUMNS = 16;
 constexpr uint32_t SHEET_ROWS = 6;
-constexpr uint32_t TILE_COUNT = 87;
+constexpr uint32_t TILE_COUNT = 88;
 
 constexpr uint32_t STICK = 0;
 constexpr uint32_t COAL = 1;
@@ -96,4 +96,5 @@ constexpr uint32_t MUSHROOM_STEW = 83;
 constexpr uint32_t ROASTED_MUSHROOM = 84;
 constexpr uint32_t WILD_BERRY = 85;
 constexpr uint32_t GOLDEN_APPLE = 86;
+constexpr uint32_t OAK_BOAT = 87;
 } // namespace lve::item_tex

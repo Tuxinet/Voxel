@@ -32,10 +32,12 @@ void GameClient::disconnect() {
   remotes.clear();
   mobSnaps.clear();
   drops.clear();
+  boatSnaps.clear();
   remoteTracks.clear();
   mobTracks.clear();
   dropTracks.clear();
-  remoteSinceSnap = mobSinceSnap = dropSinceSnap = 0.05f;
+  boatTracks.clear();
+  remoteSinceSnap = mobSinceSnap = dropSinceSnap = boatSinceSnap = 0.05f;
   containerKind = OpenContainerKind::None;
   craft.fill({});
   pendingBlockUpdates.clear();
@@ -122,9 +124,11 @@ void GameClient::poll(float dt) {
       remotes.clear();
       mobSnaps.clear();
       drops.clear();
+      boatSnaps.clear();
       remoteTracks.clear();
       mobTracks.clear();
       dropTracks.clear();
+      boatTracks.clear();
       return;
     }
     if (ev.type == TransportEvent::Type::Packet)
@@ -138,6 +142,7 @@ void GameClient::updateEntityInterpolation(float dt) {
   remoteSinceSnap = std::min(remoteSinceSnap + dt, 0.5f);
   mobSinceSnap = std::min(mobSinceSnap + dt, 0.5f);
   dropSinceSnap = std::min(dropSinceSnap + dt, 0.5f);
+  boatSinceSnap = std::min(boatSinceSnap + dt, 0.5f);
 
   remotes.clear();
   remotes.reserve(remoteTracks.size());
@@ -179,6 +184,29 @@ void GameClient::updateEntityInterpolation(float dt) {
     tr.rendered.pos = glm::mix(tr.prev.pos, tr.target.pos, t);
     drops.push_back(tr.rendered);
   }
+
+  boatSnaps.clear();
+  boatSnaps.reserve(boatTracks.size());
+  for (auto &[id, tr] : boatTracks) {
+    tr.elapsed += dt;
+    const float t = tr.duration > 1e-4f ? std::clamp(tr.elapsed / tr.duration, 0.f, 1.f) : 1.f;
+    tr.rendered = tr.target;
+    tr.rendered.pos = glm::mix(tr.prev.pos, tr.target.pos, t);
+    tr.rendered.yaw = lerpAngle(tr.prev.yaw, tr.target.yaw, t);
+    tr.rendered.paddlePhase = glm::mix(tr.prev.paddlePhase, tr.target.paddlePhase, t);
+    tr.rendered.hurtTimer = std::max(0.f, glm::mix(tr.prev.hurtTimer, tr.target.hurtTimer, t));
+    boatSnaps.push_back(tr.rendered);
+  }
+}
+
+const BoatSnapshot *GameClient::mountedBoat() const {
+  if (playerId == 0)
+    return nullptr;
+  for (const auto &b : boatSnaps) {
+    if (b.riderPlayerId == playerId)
+      return &b;
+  }
+  return nullptr;
 }
 
 void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
@@ -418,6 +446,39 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
     break;
   }
 
+  case PacketType::S2C_BoatSnapshots: {
+    const uint16_t count = r.readU16();
+    std::vector<BoatSnapshot> next;
+    next.reserve(count);
+    for (uint16_t i = 0; i < count && r.ok(); i++)
+      next.push_back(r.readBoat());
+    if (r.ok()) {
+      const float interval = std::clamp(boatSinceSnap, 0.035f, 0.12f);
+      boatSinceSnap = 0.f;
+      std::unordered_set<uint32_t> seen;
+      seen.reserve(next.size());
+      for (const auto &b : next) {
+        seen.insert(b.id);
+        auto it = boatTracks.find(b.id);
+        if (it == boatTracks.end() || glm::distance(it->second.rendered.pos, b.pos) > 6.f) {
+          boatTracks[b.id] = InterpTrack<BoatSnapshot>{b, b, b, 0.f, interval};
+        } else {
+          it->second.prev = it->second.rendered;
+          it->second.target = b;
+          it->second.elapsed = 0.f;
+          it->second.duration = interval;
+        }
+      }
+      for (auto it = boatTracks.begin(); it != boatTracks.end();) {
+        if (!seen.count(it->first))
+          it = boatTracks.erase(it);
+        else
+          ++it;
+      }
+    }
+    break;
+  }
+
   default:
     break;
   }
@@ -620,6 +681,45 @@ void GameClient::sendAdminSetTime(float tod, bool paused, float dayLenMinutes) {
   w.writeF32(tod);
   w.writeBool(paused);
   w.writeF32(dayLenMinutes);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendPlaceBoat(glm::vec3 pos, float yaw) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_PlaceBoat));
+  w.writeVec3(pos);
+  w.writeF32(yaw);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendBoatInteract(uint32_t boatId) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_BoatInteract));
+  w.writeU32(boatId);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendBoatInput(float throttle, float steer, bool dismount) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_BoatInput));
+  w.writeF32(throttle);
+  w.writeF32(steer);
+  w.writeBool(dismount);
+  send(dismount ? Channel::Reliable : Channel::Unreliable, w.buf);
+}
+
+void GameClient::sendAttackBoat(uint32_t boatId) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_AttackBoat));
+  w.writeU32(boatId);
   send(Channel::Reliable, w.buf);
 }
 

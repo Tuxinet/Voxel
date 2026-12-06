@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game/block_entity.hpp"
+#include "game/boat_sim.hpp"
 #include "game/dropped_items.hpp"
 #include "game/inventory.hpp"
 #include "game/mob_sim.hpp"
@@ -132,6 +133,7 @@ private:
   BlockEntityMap blockEntities;
   DroppedItemSim droppedItems;
   MobSim mobs;
+  BoatSim boats;
 
   UdpTransport udp;
   NatMapper natMapper;

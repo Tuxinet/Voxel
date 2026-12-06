@@ -304,6 +304,34 @@ EntityRenderer::EntityRenderer(LveDevice &device, LveUploadQueue &uploadQueue)
     plRestPose = uploadPart(v);
   }
 
+  // --- Oak Boat (hull + bench + gunwales + oars) ---
+  {
+    auto appendBoatHull = [](std::vector<ChunkVertex> &v) {
+      const glm::vec3 wood{1.f, 1.f, 1.f};
+      const glm::vec3 trim{0.72f, 0.72f, 0.72f};
+      // Bottom floor slab
+      appendBox(v, {-0.62f, -0.14f, -0.90f}, {0.62f, 0.0f, 0.90f}, wood, BlockState::ENTITY, tex::PLANKS);
+      // Left & right side walls
+      appendBox(v, {-0.68f, -0.48f, -0.84f}, {-0.54f, -0.12f, 0.84f}, wood, BlockState::ENTITY, tex::PLANKS);
+      appendBox(v, {0.54f, -0.48f, -0.84f}, {0.68f, -0.12f, 0.84f}, wood, BlockState::ENTITY, tex::PLANKS);
+      // Bow (front, +Z) & stern (back, -Z) walls
+      appendBox(v, {-0.60f, -0.50f, 0.78f}, {0.60f, -0.12f, 0.96f}, trim, BlockState::ENTITY, tex::PLANKS);
+      appendBox(v, {-0.60f, -0.48f, -0.96f}, {0.60f, -0.12f, -0.78f}, trim, BlockState::ENTITY, tex::PLANKS);
+      // Bench seat inside
+      appendBox(v, {-0.54f, -0.28f, -0.22f}, {0.54f, -0.20f, 0.14f}, trim, BlockState::ENTITY, tex::PLANKS);
+    };
+    std::vector<ChunkVertex> v;
+    appendBoatHull(v);
+    boatHull = uploadPart(v);
+    boatRestPose = boatHull;
+
+    // Single oar in local oar space: pivot at oarlock (0,0,0), extends along +X outward into water.
+    v.clear();
+    appendBox(v, {-0.26f, -0.04f, -0.04f}, {0.72f, 0.04f, 0.04f}, {0.9f, 0.9f, 0.9f}, BlockState::ENTITY, tex::BIRCH_PLANKS);
+    appendBox(v, {0.66f, -0.08f, -0.03f}, {1.06f, 0.08f, 0.03f}, {0.78f, 0.78f, 0.78f}, BlockState::ENTITY, tex::PLANKS);
+    boatOar = uploadPart(v);
+  }
+
   uploadQueue.submit(std::move(batch));
 }
 
@@ -417,8 +445,8 @@ EntityRenderer::ArmPose EntityRenderer::ballefarRightArmPose(float swing, float 
 
 void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs,
                            const std::vector<RemotePlayerSnapshot> &players, const std::vector<DroppedItem> &drops,
-                           std::vector<EntityDraw> &drawsOut, std::vector<EntityInstance> &instancesOut,
-                           std::vector<Light> &lightsOut) {
+                           const std::vector<BoatSnapshot> &boats, std::vector<EntityDraw> &drawsOut,
+                           std::vector<EntityInstance> &instancesOut, std::vector<Light> &lightsOut) {
   std::map<uint64_t, glm::mat4> nextHistory;
 
   auto emitPart = [&](uint64_t key, const std::shared_ptr<ChunkMesh> &mesh, const glm::mat4 &model, glm::vec4 light,
@@ -536,6 +564,31 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
     const glm::vec4 light = entityVoxelLight(world, d.pos);
     const uint64_t key = (3ull << 56) | static_cast<uint64_t>(d.id);
     emitPart(key, dropMeshFor(d.stack.id), model, light, {1.f, 1.f, 1.f, 1.f});
+  }
+
+  // --- Boats (tag = 4) ---
+  for (const auto &b : boats) {
+    const float waveBob = std::sin(clock * 2.2f + static_cast<float>(b.id) * 1.3f) * 0.025f;
+    const glm::mat4 root = glm::translate(glm::mat4(1.f), b.pos + glm::vec3{0.f, waveBob, 0.f}) *
+                           glm::rotate(glm::mat4(1.f), b.yaw, glm::vec3{0.f, 1.f, 0.f});
+    const glm::vec4 light = entityVoxelLight(world, b.pos - glm::vec3{0.f, 0.4f, 0.f});
+    const glm::vec4 tint = b.hurtTimer > 0.f ? glm::vec4{1.6f, 0.55f, 0.55f, 1.f} : glm::vec4{1.f};
+    const uint64_t baseKey = (4ull << 56) | (static_cast<uint64_t>(b.id) << 8);
+
+    emitPart(baseKey + 0, boatHull, root, light, tint);
+    // Animated left & right oars sweeping forward/back and dipping in water.
+    const float sweep = std::sin(b.paddlePhase) * 0.55f;
+    const float dip = 0.28f + std::cos(b.paddlePhase) * 0.16f;
+    const glm::mat4 rightOar = root * glm::translate(glm::mat4(1.f), {0.64f, -0.44f, 0.08f}) *
+                               glm::rotate(glm::mat4(1.f), sweep, glm::vec3{0.f, 1.f, 0.f}) *
+                               glm::rotate(glm::mat4(1.f), dip, glm::vec3{0.f, 0.f, 1.f});
+    const glm::mat4 leftOar = root * glm::translate(glm::mat4(1.f), {-0.64f, -0.44f, 0.08f}) *
+                              glm::rotate(glm::mat4(1.f), glm::pi<float>() - sweep, glm::vec3{0.f, 1.f, 0.f}) *
+                              glm::rotate(glm::mat4(1.f), dip, glm::vec3{0.f, 0.f, 1.f});
+    emitPart(baseKey + 1, boatOar, rightOar, light, tint);
+    emitPart(baseKey + 2, boatOar, leftOar, light, tint);
+    if (boatRestPose)
+      instancesOut.push_back(EntityInstance{boatRestPose, root});
   }
 
   previousTransforms = std::move(nextHistory);

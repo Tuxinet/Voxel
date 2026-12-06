@@ -11,7 +11,7 @@ namespace lve {
 namespace {
 
 constexpr char MAGIC[4] = {'V', 'X', 'W', '1'};
-constexpr uint32_t FORMAT_VERSION = 1;
+constexpr uint32_t FORMAT_VERSION = 2;
 
 template <typename T>
 void writePod(std::ostream &os, const T &v) {
@@ -164,6 +164,16 @@ bool saveWorldToDirectory(const std::string &worldDir, const WorldSaveData &data
       writeStack(os, s);
   }
 
+  // Boats (v2).
+  const uint32_t boatCount = static_cast<uint32_t>(data.boats.size());
+  writePod(os, boatCount);
+  for (const auto &b : data.boats) {
+    writePod(os, b.pos.x);
+    writePod(os, b.pos.y);
+    writePod(os, b.pos.z);
+    writePod(os, b.yaw);
+  }
+
   os.flush();
   if (!os.good())
     return false;
@@ -184,7 +194,7 @@ bool loadWorldFromDirectory(const std::string &worldDir, WorldSaveData &out) {
     return false;
 
   uint32_t version = 0;
-  if (!readPod(is, version) || version != FORMAT_VERSION)
+  if (!readPod(is, version) || (version != 1 && version != FORMAT_VERSION))
     return false;
 
   out = WorldSaveData{};
@@ -263,6 +273,19 @@ bool loadWorldFromDirectory(const std::string &worldDir, WorldSaveData &out) {
         return false;
     }
     out.players[name] = std::move(rec);
+  }
+
+  if (version >= 2) {
+    uint32_t boatCount = 0;
+    if (!readPod(is, boatCount) || boatCount > 10'000u)
+      return false;
+    out.boats.reserve(boatCount);
+    for (uint32_t i = 0; i < boatCount; i++) {
+      BoatSnapshot b{};
+      if (!readPod(is, b.pos.x) || !readPod(is, b.pos.y) || !readPod(is, b.pos.z) || !readPod(is, b.yaw))
+        return false;
+      out.boats.push_back(b);
+    }
   }
 
   return true;

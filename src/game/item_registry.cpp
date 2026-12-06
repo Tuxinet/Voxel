@@ -281,6 +281,19 @@ const std::array<ItemDef, static_cast<size_t>(ItemId::ITEM_COUNT)> &registryTabl
     set(makeFood(ItemId::WILD_BERRY, "Wild Berries", item_tex::WILD_BERRY, 2.f, 1.2f));
     set(makeFood(ItemId::GOLDEN_APPLE, "Golden Apple", item_tex::GOLDEN_APPLE, 8.f, 14.4f));
 
+    // --- Vehicles ---
+    {
+      ItemDef boat{};
+      boat.id = ItemId::OAK_BOAT;
+      boat.name = "Oak Boat";
+      boat.category = ItemCategory::Tool;
+      boat.maxStack = 1;
+      boat.iconFromBlocks = false;
+      boat.iconTile = item_tex::OAK_BOAT;
+      boat.fuelSeconds = 60.f;
+      set(boat);
+    }
+
     return t;
   }();
   return table;

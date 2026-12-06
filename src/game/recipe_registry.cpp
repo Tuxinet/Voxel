@@ -115,6 +115,7 @@ void RecipeRegistry::registerDefaults() {
   addShaped("Campfire", {" S ", "SCS", "LLL"}, {{'S', stick}, {'C', coal}, {'L', logs}},
             ItemStack::make(ItemId::CAMPFIRE, 1));
   addShaped("Wooden Bowl", {"P P", " P "}, {{'P', planks}}, ItemStack::make(ItemId::BOWL, 4));
+  addShaped("Oak Boat", {"P P", "PPP"}, {{'P', planks}}, ItemStack::make(ItemId::OAK_BOAT, 1));
 
   // --- Building & Decorative Blocks ---
   addShaped("Stone Bricks", {"SS", "SS"}, {{'S', I::of(ItemId::STONE)}}, ItemStack::make(ItemId::STONE_BRICKS, 4));

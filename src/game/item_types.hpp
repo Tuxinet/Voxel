@@ -191,6 +191,9 @@ enum class ItemId : uint16_t {
   WILD_BERRY,
   GOLDEN_APPLE,
 
+  // --- Vehicles ---
+  OAK_BOAT,
+
   ITEM_COUNT
 };
 

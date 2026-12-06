@@ -323,16 +323,44 @@ void FirstApp::run() {
       player.setMode(client.isCreative() ? PlayerController::Mode::Creative : PlayerController::Mode::Survival);
     }
 
+    const BoatSnapshot *ridingBoat = client.mountedBoat();
     gameHud.handleHotkeys(client, debugUi->isMenuOpen(), player.isMouseCaptured());
     const bool anyModalOpen = debugUi->isMenuOpen() || gameHud.isModalOpen(client);
     const bool anyWantsKeyboard = debugUi->wantsKeyboard() || gameHud.wantsKeyboard(client);
     player.setUiInput(anyModalOpen, anyWantsKeyboard);
-    player.setSurvivalState(client.vitals().canSprint(client.isCreative()), client.vitals().dead,
-                            client.inventory().held());
+    player.setSurvivalState(client.vitals().canSprint(client.isCreative()), client.vitals().dead || ridingBoat != nullptr,
+                            client.inventory().held(), !client.vitals().dead);
 
     if (autoFly)
       player.translate(glm::vec3{autoFlyVelocity.x, 0.f, autoFlyVelocity.y} * frameTime);
+    if (ridingBoat)
+      player.setFeetPose(ridingBoat->pos + glm::vec3{0.f, -0.18f, 0.f}, player.getRotation());
     player.update(frameTime, viewerObject);
+
+    // While seated in a boat, route WASD + Shift to authoritative boat controls.
+    static bool shiftDismountSent = false;
+    if (ridingBoat && !anyModalOpen && !anyWantsKeyboard) {
+      GLFWwindow *gw = lveWindow.getGLFWwindow();
+      float throttle = 0.f, steer = 0.f;
+      if (glfwGetKey(gw, GLFW_KEY_W) == GLFW_PRESS)
+        throttle += 1.f;
+      if (glfwGetKey(gw, GLFW_KEY_S) == GLFW_PRESS)
+        throttle -= 1.f;
+      if (glfwGetKey(gw, GLFW_KEY_D) == GLFW_PRESS)
+        steer += 1.f;
+      if (glfwGetKey(gw, GLFW_KEY_A) == GLFW_PRESS)
+        steer -= 1.f;
+      const bool shiftDown =
+          glfwGetKey(gw, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(gw, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+      const bool dismountNow = shiftDown && !shiftDismountSent;
+      shiftDismountSent = shiftDown;
+      if (dismountNow)
+        client.sendBoatInput(0.f, 0.f, true);
+      else if (moveSyncTimer + clampedDt >= 0.05f)
+        client.sendBoatInput(throttle, steer, false);
+    } else if (!ridingBoat) {
+      shiftDismountSent = false;
+    }
 
     // Creative toggle key (C) -> authoritative server.
     if (player.takeModeToggle()) {
@@ -363,26 +391,62 @@ void FirstApp::run() {
       }
     }
 
-    // Left click: attack mob if closer than targeted block; otherwise break block on mining finish.
+    // Left click: attack mob or boat if closer than targeted block; otherwise break block on mining finish.
     std::optional<glm::ivec3> breakRequest = player.takeBreakRequest();
     if (player.takeAttack()) {
       const glm::vec3 eye = player.getFeet() - glm::vec3{0.f, PlayerController::EYE_HEIGHT, 0.f};
       const float reach = settings.player.reach + (player.getMode() == PlayerController::Mode::Creative ? 0.5f : 0.f);
-      if (auto hit = EntityRenderer::raycastMobs(client.mobs(), eye, player.lookDirection(), reach)) {
-        const auto &target = player.getTarget();
-        if (!target || hit->second < target->distance) {
-          client.sendAttackMob(hit->first);
-          breakRequest.reset();
-        }
+      const auto &target = player.getTarget();
+      const float blockDist = target ? target->distance : 1e9f;
+      const auto mobHit = EntityRenderer::raycastMobs(client.mobs(), eye, player.lookDirection(), reach);
+      const auto boatHit = BoatSim::raycastSnapshots(client.boats(), eye, player.lookDirection(), reach);
+      const float mobDist = mobHit ? mobHit->second : 1e9f;
+      const float boatDist = boatHit ? boatHit->second : 1e9f;
+      if (mobDist < blockDist && mobDist <= boatDist) {
+        client.sendAttackMob(mobHit->first);
+        breakRequest.reset();
+      } else if (boatDist < blockDist) {
+        client.sendAttackBoat(boatHit->first);
+        breakRequest.reset();
       }
     }
     if (breakRequest)
       client.sendBreakBlock(*breakRequest);
 
-    // Right click: interact with workstation (Crafting Table/Furnace/Chest), eat food, or place block.
+    // Right click: mount boat, place boat on water/land, interact with workstation, eat food, or place block.
     if (auto rc = player.takeRightClick()) {
       bool handled = false;
-      if (rc->target && !rc->shiftHeld) {
+      const glm::vec3 eye = player.getFeet() - glm::vec3{0.f, PlayerController::EYE_HEIGHT, 0.f};
+      const float reach = settings.player.reach + (player.getMode() == PlayerController::Mode::Creative ? 0.5f : 0.f);
+      if (!rc->shiftHeld) {
+        if (auto boatHit = BoatSim::raycastSnapshots(client.boats(), eye, player.lookDirection(), reach)) {
+          if (!rc->target || boatHit->second <= rc->target->distance + 0.25f) {
+            client.sendBoatInteract(boatHit->first);
+            handled = true;
+          }
+        }
+      }
+      if (!handled && client.inventory().held().id == ItemId::OAK_BOAT) {
+        // Raycast including water so boats can be placed right on the water surface!
+        auto hitWaterOrSolid = raycastBlocks(world, eye, player.lookDirection(), reach + 1.f, [](BlockState s) {
+          const auto &bp = blockProperties(s);
+          return s == BlockState::WATER || bp.breakable || bp.interactable;
+        });
+        if (hitWaterOrSolid) {
+          const BlockState hitB = world.getBlock(hitWaterOrSolid->block.x, hitWaterOrSolid->block.y, hitWaterOrSolid->block.z);
+          glm::vec3 spawnPos = glm::vec3(hitWaterOrSolid->block + hitWaterOrSolid->normal);
+          if (hitB == BlockState::WATER) {
+            spawnPos = glm::vec3(hitWaterOrSolid->block.x,
+                                 hitWaterOrSolid->block.y - 0.5f + blockProperties(BlockState::WATER).surfaceDrop + 0.1f,
+                                 hitWaterOrSolid->block.z);
+          } else {
+            spawnPos.y += 0.45f; // sit on top of ground block
+          }
+          client.sendPlaceBoat(spawnPos, player.getRotation().y);
+          handled = true;
+        }
+      }
+      if (!handled && rc->target && !rc->shiftHeld) {
         const BlockState hitBlock = world.getBlock(rc->target->block.x, rc->target->block.y, rc->target->block.z);
         if (blockProperties(hitBlock).interactable) {
           client.sendInteractBlock(rc->target->block);
@@ -655,8 +719,8 @@ void FirstApp::run() {
       std::vector<EntityDraw> entityDraws;
       std::vector<EntityInstance> entityInstances;
       std::vector<EntityRenderer::Light> entityLights;
-      entityRenderer.build(world, client.mobs(), client.remotePlayers(), client.droppedItems(), entityDraws,
-                           entityInstances, entityLights);
+      entityRenderer.build(world, client.mobs(), client.remotePlayers(), client.droppedItems(), client.boats(),
+                           entityDraws, entityInstances, entityLights);
 
       GlobalUbo ubo{};
       ubo.projection = projection;
