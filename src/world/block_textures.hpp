@@ -6,8 +6,8 @@
 namespace lve::tex {
 constexpr uint32_t TILE_SIZE = 16;
 constexpr uint32_t SHEET_COLUMNS = 8;
-constexpr uint32_t SHEET_ROWS = 13;
-constexpr uint32_t TILE_COUNT = 102;
+constexpr uint32_t SHEET_ROWS = 17;
+constexpr uint32_t TILE_COUNT = 132;
 
 constexpr uint32_t STONE = 0;
 constexpr uint32_t DIRT = 1;
@@ -111,4 +111,34 @@ constexpr uint32_t FIRE_0 = 98;
 constexpr uint32_t FIRE_1 = 99;
 constexpr uint32_t FIRE_2 = 100;
 constexpr uint32_t FIRE_3 = 101;
+constexpr uint32_t ASPHALT = 102;
+constexpr uint32_t ROAD_LINE_WHITE = 103;
+constexpr uint32_t ROAD_LINE_WHITE_X = 104;
+constexpr uint32_t ROAD_LINE_YELLOW = 105;
+constexpr uint32_t ROAD_LINE_YELLOW_X = 106;
+constexpr uint32_t CROSSWALK = 107;
+constexpr uint32_t CROSSWALK_X = 108;
+constexpr uint32_t SIDEWALK = 109;
+constexpr uint32_t CONCRETE = 110;
+constexpr uint32_t CONCRETE_PANEL = 111;
+constexpr uint32_t OFFICE_WINDOW = 112;
+constexpr uint32_t ROOF_TILES_RED = 113;
+constexpr uint32_t ROOF_TILES_GREY = 114;
+constexpr uint32_t PLASTER = 115;
+constexpr uint32_t TILE_FLOOR = 116;
+constexpr uint32_t PARQUET = 117;
+constexpr uint32_t METRO_TILE = 118;
+constexpr uint32_t RAIL = 119;
+constexpr uint32_t RAIL_X = 120;
+constexpr uint32_t STEEL = 121;
+constexpr uint32_t MARBLE = 122;
+constexpr uint32_t BRONZE = 123;
+constexpr uint32_t BOOKSHELF = 124;
+constexpr uint32_t SCREEN = 125;
+constexpr uint32_t APPLIANCE = 126;
+constexpr uint32_t STOVE_TOP = 127;
+constexpr uint32_t FABRIC = 128;
+constexpr uint32_t DARK_WOOD = 129;
+constexpr uint32_t GOODS_SHELF = 130;
+constexpr uint32_t LAMP_GLOW = 131;
 } // namespace lve::tex

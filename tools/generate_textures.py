@@ -842,6 +842,211 @@ def make_garage_portal():
     return img
 
 
+
+# --- City & furniture tiles (settlements) ---
+
+def make_asphalt(name="asphalt"):
+    return noisy_fill((58, 60, 64), 9, name, speckles=[((40, 42, 46), 0.16), ((84, 86, 90), 0.10)])
+
+
+def make_road_line(color, dashed=True, name="road_line"):
+    img = make_asphalt(name)
+    px = img.load()
+    for y in range(TILE_SIZE):
+        if dashed and y >= 12:
+            continue
+        for x in (7, 8):
+            px[x, y] = shade(color, 0.96 + 0.04 * ((x + y) % 2))
+    return img
+
+
+def make_crosswalk():
+    img = make_asphalt("crosswalk")
+    px = img.load()
+    for y in range(TILE_SIZE):
+        for x in range(TILE_SIZE):
+            if (x // 4) % 2 == 0:
+                px[x, y] = shade((236, 236, 232), 0.95 + 0.05 * ((x * 7 + y * 3) % 3) / 2)
+    return img
+
+
+def make_slabs(base, line, cell=8, name="slabs"):
+    img = noisy_fill(base, 6, name)
+    px = img.load()
+    for i in range(TILE_SIZE):
+        for k in range(0, TILE_SIZE, cell):
+            px[k, i] = shade(line, 1.0)
+            px[i, k] = shade(line, 1.0)
+    return img
+
+
+def make_concrete_panel():
+    img = noisy_fill((196, 194, 188), 5, "concrete_panel")
+    px = img.load()
+    for i in range(TILE_SIZE):
+        px[i, 0] = shade((150, 148, 144), 1.0)
+        px[0, i] = shade((150, 148, 144), 1.0)
+        px[i, 15] = shade((214, 212, 206), 1.0)
+    return img
+
+
+def make_office_window():
+    # Dark reflective curtain wall: 2x2 panes with mullions and a sky glint.
+    img = new_tile((0, 0, 0, 255))
+    px = img.load()
+    rng = make_rng("office_window")
+    for y in range(TILE_SIZE):
+        for x in range(TILE_SIZE):
+            mullion = x in (0, 8) or y in (0, 8)
+            if mullion:
+                px[x, y] = (150, 156, 164, 255)
+            else:
+                t = (y % 8) / 8.0
+                base = mix((70, 104, 140), (30, 46, 70), t)
+                if (x % 8) + (y % 8) in (5, 6) and rng.random() < 0.8:
+                    base = mix(base, (190, 214, 236), 0.45)
+                px[x, y] = base
+    return img
+
+
+def make_roof_tiles(base, name):
+    img = noisy_fill(base, 8, name)
+    px = img.load()
+    for y in range(TILE_SIZE):
+        for x in range(TILE_SIZE):
+            if y % 4 == 3:
+                px[x, y] = shade(base, 0.62)
+            elif (x + (4 if (y // 4) % 2 else 0)) % 8 == 0:
+                px[x, y] = shade(base, 0.75)
+            elif y % 4 == 0:
+                px[x, y] = shade(base, 1.12)
+    return img
+
+
+def make_parquet():
+    img = new_tile((0, 0, 0, 255))
+    px = img.load()
+    for y in range(TILE_SIZE):
+        for x in range(TILE_SIZE):
+            block = ((x // 4) + (y // 4)) % 2
+            grain = ((y if block else x) % 4 == 0)
+            base = (176, 128, 80) if block else (160, 114, 70)
+            px[x, y] = shade(base, 0.8 if grain else 1.0 + 0.04 * ((x * 13 + y * 7) % 3 - 1))
+    return img
+
+
+def make_metro_tile():
+    img = new_tile((0, 0, 0, 255))
+    px = img.load()
+    for y in range(TILE_SIZE):
+        for x in range(TILE_SIZE):
+            row = y // 4
+            off = 4 if row % 2 else 0
+            joint = y % 4 == 3 or (x + off) % 8 == 7
+            px[x, y] = (178, 180, 176, 255) if joint else shade((240, 242, 238), 1.0 - 0.06 * ((y % 4) == 0))
+    return img
+
+
+def make_rail():
+    # Two steel rails over wooden sleepers and ballast (rails run along v).
+    img = noisy_fill((122, 118, 112), 22, "ballast", speckles=[((88, 86, 82), 0.2), ((156, 150, 142), 0.14)])
+    px = img.load()
+    for y in range(TILE_SIZE):
+        if y % 4 in (1, 2):
+            for x in range(1, 15):
+                px[x, y] = shade((96, 68, 44), 1.0 - 0.08 * (x % 2))
+        for x in (3, 12):
+            px[x, y] = (186, 190, 196, 255)
+            px[x + 1, y] = (120, 124, 130, 255)
+    return img
+
+
+def make_bookshelf():
+    img = new_tile((0, 0, 0, 255))
+    px = img.load()
+    rng = make_rng("bookshelf")
+    colours = [(150, 40, 36), (44, 82, 140), (54, 120, 64), (196, 160, 70), (110, 60, 120), (220, 214, 200)]
+    for y in range(TILE_SIZE):
+        for x in range(TILE_SIZE):
+            px[x, y] = (110, 78, 46, 255)
+    for shelf in (1, 9):
+        x = 1
+        while x < 15:
+            w = 1 + (rng.random() < 0.4)
+            c = colours[rng.randrange(len(colours))]
+            h = 5 + rng.randrange(2)
+            for xx in range(x, min(15, x + w)):
+                for yy in range(shelf + 6 - h, shelf + 6):
+                    px[xx, yy] = shade(c, 0.9 + 0.2 * (xx == x))
+            x += w
+    return img
+
+
+def make_screen():
+    img = new_tile((0, 0, 0, 255))
+    px = img.load()
+    for y in range(TILE_SIZE):
+        for x in range(TILE_SIZE):
+            edge = x in (0, 15) or y in (0, 15)
+            px[x, y] = (26, 28, 32, 255) if edge else mix((40, 90, 160), (110, 190, 240), (x + y) / 30.0)
+    return img
+
+
+def make_stove_top():
+    img = noisy_fill((44, 44, 48), 4, "stove_top")
+    px = img.load()
+    for cx, cy in ((4, 4), (11, 4), (4, 11), (11, 11)):
+        for y in range(TILE_SIZE):
+            for x in range(TILE_SIZE):
+                d = math.hypot(x + 0.5 - cx, y + 0.5 - cy)
+                if 1.5 < d < 3.2:
+                    px[x, y] = (96, 96, 102, 255)
+    return img
+
+
+def make_goods_shelf():
+    img = new_tile((0, 0, 0, 255))
+    px = img.load()
+    rng = make_rng("goods")
+    colours = [(222, 62, 52), (246, 196, 52), (64, 150, 220), (90, 180, 90), (238, 238, 232), (200, 120, 60)]
+    for y in range(TILE_SIZE):
+        for x in range(TILE_SIZE):
+            px[x, y] = (196, 198, 202, 255) if y % 8 in (6, 7) else (226, 228, 230, 255)
+    for row in (0, 8):
+        x = 1
+        while x < 15:
+            c = colours[rng.randrange(len(colours))]
+            w = 2 + rng.randrange(2)
+            h = 3 + rng.randrange(3)
+            for xx in range(x, min(15, x + w)):
+                for yy in range(row + 6 - h, row + 6):
+                    px[xx, yy] = shade(c, 0.88 + 0.2 * (xx == x))
+            x += w + 1
+    return img
+
+
+def make_lamp_glow():
+    img = noisy_fill((255, 236, 186), 6, "lamp")
+    px = img.load()
+    for y in range(TILE_SIZE):
+        for x in range(TILE_SIZE):
+            d = math.hypot(x - 7.5, y - 7.5) / 10.6
+            px[x, y] = mix((255, 250, 228), (240, 200, 130), d)
+    return img
+
+
+def make_marble(base=(232, 230, 224), vein=(168, 164, 160), name="marble"):
+    img = noisy_fill(base, 4, name)
+    px = img.load()
+    rng = make_rng(name + "_veins")
+    for _ in range(3):
+        x, y = rng.randrange(16), 0
+        while y < 16:
+            px[x % 16, y] = shade(vein, 1.0)
+            x += rng.choice((-1, 0, 1))
+            y += 1
+    return img
+
 def build_blocks():
     dirt = make_dirt()
     stone = make_stone()
@@ -957,6 +1162,37 @@ def build_blocks():
         ("FIRE_1", make_fire(1)),
         ("FIRE_2", make_fire(2)),
         ("FIRE_3", make_fire(3)),
+        # --- Settlements: streets, buildings, interiors, transit ---
+        ("ASPHALT", make_asphalt()),
+        ("ROAD_LINE_WHITE", make_road_line((236, 236, 230), True, "line_white")),
+        ("ROAD_LINE_WHITE_X", make_road_line((236, 236, 230), True, "line_white").rotate(90)),
+        ("ROAD_LINE_YELLOW", make_road_line((236, 196, 52), False, "line_yellow")),
+        ("ROAD_LINE_YELLOW_X", make_road_line((236, 196, 52), False, "line_yellow").rotate(90)),
+        ("CROSSWALK", make_crosswalk()),
+        ("CROSSWALK_X", make_crosswalk().rotate(90)),
+        ("SIDEWALK", make_slabs((176, 176, 172), (140, 140, 138), 8, "sidewalk")),
+        ("CONCRETE", noisy_fill((206, 206, 202), 4, "concrete")),
+        ("CONCRETE_PANEL", make_concrete_panel()),
+        ("OFFICE_WINDOW", make_office_window()),
+        ("ROOF_TILES_RED", make_roof_tiles((168, 76, 56), "roof_red")),
+        ("ROOF_TILES_GREY", make_roof_tiles((92, 96, 104), "roof_grey")),
+        ("PLASTER", noisy_fill((234, 228, 214), 4, "plaster")),
+        ("TILE_FLOOR", make_slabs((236, 236, 232), (196, 198, 200), 4, "tile_floor")),
+        ("PARQUET", make_parquet()),
+        ("METRO_TILE", make_metro_tile()),
+        ("RAIL", make_rail()),
+        ("RAIL_X", make_rail().rotate(90)),
+        ("STEEL", make_metal_block((112, 118, 126), (150, 156, 164), (78, 82, 90), "steel")),
+        ("MARBLE", make_marble()),
+        ("BRONZE", make_metal_block((150, 104, 56), (196, 150, 90), (104, 70, 36), "bronze")),
+        ("BOOKSHELF", make_bookshelf()),
+        ("SCREEN", make_screen()),
+        ("APPLIANCE", noisy_fill((238, 240, 242), 3, "appliance")),
+        ("STOVE_TOP", make_stove_top()),
+        ("FABRIC", noisy_fill((236, 234, 230), 7, "fabric", horiz_bias=0.5, vert_bias=0.5)),
+        ("DARK_WOOD", make_planks((96, 64, 40), "dark_wood")),
+        ("GOODS_SHELF", make_goods_shelf()),
+        ("LAMP_GLOW", make_lamp_glow()),
     ]
     return tiles
 

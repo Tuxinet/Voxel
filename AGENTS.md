@@ -300,6 +300,17 @@ Minecraft-style. Each block type has an entry in `blockProperties()` (`block_typ
 with helpers (`block_props::cube(...)`, `plant(...)`): render layer, top/side/bottom tile, RGBA
 tint, `surfaceDrop`, `absorption` (fluids), `shape` (`Cube` or `Cross` = two crossed quads for
 plants), `solid` (collision), `breakable`, `biomeTint`. Adding a block = enum value + table entry.
+- **Boxes shape (furniture & fixtures)**: `BlockShape::Boxes` blocks are a few textured boxes, defined
+  once facing north in sixteenths (y up) in `src/world/furniture_defs.hpp` (X-macro
+  `VOXEL_FURNITURE` in `block_types.hpp` makes 4 facing states per kind: `KIND_N/_S/_W/_E`, same
+  facing convention as doors; `furnitureState(kind, facing)`, `furnitureKind`, `furnitureFacing`).
+  `blockBoxes(state)` gives the rotated boxes; each box has its own tile, tint and *material* (a block
+  id used for shading, e.g. a street lamp's arm uses STEEL so only the head glows). The mesher emits
+  all faces of every box (solid ones go into the section buckets like cube faces); selection and
+  raycasts use the union of the boxes. Furniture is see-through for light (opacity 0). Chunk vertex
+  UVs are 1 bit per axis, so every box face shows its whole tile: use plain tintable tiles (FABRIC,
+  APPLIANCE, DARK_WOOD, STEEL...) for small parts. Furniture states are the last block states (keep
+  new kinds in the X-macro).
 - **Block ids are 16 bits** (`enum BlockState : uint16_t`), capped at `MAX_BLOCK_STATES` = 2048 (11 bits)
   because that's what the renderer carries: `ChunkVertex` stores bits 0-7 in `blockId` and bits 8-10
   in bits 5-7 of `normalUv` (`setNormalUvBlock`; shaders `chunk_vertex.glsl`,

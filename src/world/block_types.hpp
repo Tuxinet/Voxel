@@ -16,6 +16,16 @@
 
 namespace lve {
 
+// Box-shaped blocks (BlockShape::Boxes, furniture_defs.hpp), each with 4 facing states in the
+// order N (-Z), S (+Z), W (-X), E (+X) (same convention as doors): the front of the piece faces
+// that way. X-macro so the enum, the kind list and the table stay in sync.
+#define VOXEL_FURNITURE(X)                                                                                            \
+  X(RAIL) X(CARPET) X(BED_FOOT) X(BED_HEAD) X(TABLE) X(CHAIR) X(SOFA) X(DESK) X(OFFICE_CHAIR) X(COMPUTER) X(TV)       \
+  X(WARDROBE) X(KITCHEN_COUNTER) X(STOVE) X(FRIDGE) X(SINK) X(TOILET) X(BATHTUB) X(SHOP_COUNTER) X(GOODS_SHELF)      \
+  X(CASH_REGISTER) X(CAFE_TABLE) X(CINEMA_SEAT) X(TRAIN_SEAT) X(PLANE_SEAT) X(TICKET_GATE) X(BENCH) X(LAMP_POST)     \
+  X(STREET_LAMP) X(PLANTER)
+#define VOXEL_FURNITURE_STATES(name) name##_N, name##_S, name##_W, name##_E,
+
 // Block types. The order must match the table in blockProperties(). 16 bits; at most
 // MAX_BLOCK_STATES (11 bits: chunk vertices and the G-buffer carry 8 + 3 bits of block id).
 enum BlockState : uint16_t {
@@ -54,6 +64,13 @@ enum BlockState : uint16_t {
   GARAGE_PORTAL,
   // Lightning fire (weather): short-lived, spreads to leaves/plants, never saved
   FIRE,
+  // Settlements: streets, buildings, interiors (cubes)
+  ASPHALT, ROAD_LINE_WHITE_Z, ROAD_LINE_WHITE_X, ROAD_LINE_YELLOW_Z, ROAD_LINE_YELLOW_X, CROSSWALK_Z, CROSSWALK_X,
+  SIDEWALK, CONCRETE, CONCRETE_RED, CONCRETE_BLUE, CONCRETE_YELLOW, CONCRETE_GREEN, CONCRETE_BLACK, CONCRETE_PANEL,
+  OFFICE_WINDOW, ROOF_TILES_RED, ROOF_TILES_GREY, PLASTER, TILE_FLOOR, PARQUET, METRO_TILE, STEEL, MARBLE, BRONZE,
+  BOOKSHELF, LAMP_GLOW,
+  // Furniture & fixtures (BlockShape::Boxes), 4 facings each
+  VOXEL_FURNITURE(VOXEL_FURNITURE_STATES)
   BLOCK_STATE_COUNT
 };
 constexpr size_t MAX_BLOCK_STATES = 2048;
@@ -70,7 +87,8 @@ constexpr size_t RENDER_LAYER_COUNT = 4;
 
 // Geometry: Cube (full block), Cross (two crossed quads for plants), Torch (thin upright stick),
 // Door (3/16-thick openable vertical panel), Entity (not a block; mob/entity geometry uses it).
-enum class BlockShape : uint8_t { Cube, Cross, Torch, Door, Entity };
+// Boxes (a few textured boxes, BlockShape::Boxes: furniture, rails, lamps; see blockBoxes()).
+enum class BlockShape : uint8_t { Cube, Cross, Torch, Door, Entity, Boxes };
 
 // Preferred mining/combat tool categories shared with ItemRegistry.
 enum class ToolCategory : uint8_t { None, Pickaxe, Axe, Shovel, Hoe, Sword };
@@ -170,6 +188,10 @@ inline BlockProperties mine(BlockProperties p, float hardness, ToolCategory tool
   return p;
 }
 } // namespace block_props
+
+} // namespace lve
+#include "furniture_defs.hpp"
+namespace lve {
 
 inline const BlockProperties &blockProperties(BlockState state) {
   using namespace block_props;
@@ -463,6 +485,55 @@ inline const BlockProperties &blockProperties(BlockState state) {
     fire.lightEmission = {15, 10, 4};
     fire.emission = {2.2f, 1.2f, 0.45f};
     t[FIRE] = fire;
+    // --- Settlements: streets, buildings, interiors ---
+    t[ASPHALT] = mine(cube("Asphalt", tex::ASPHALT), 1.8f, ToolCategory::Pickaxe, 1);
+    t[ROAD_LINE_WHITE_Z] = mine(cube("Road Marking", tex::ROAD_LINE_WHITE, tex::ASPHALT, tex::ASPHALT), 1.8f, ToolCategory::Pickaxe, 1);
+    t[ROAD_LINE_WHITE_X] = mine(cube("Road Marking", tex::ROAD_LINE_WHITE_X, tex::ASPHALT, tex::ASPHALT), 1.8f, ToolCategory::Pickaxe, 1);
+    t[ROAD_LINE_YELLOW_Z] = mine(cube("Road Marking", tex::ROAD_LINE_YELLOW, tex::ASPHALT, tex::ASPHALT), 1.8f, ToolCategory::Pickaxe, 1);
+    t[ROAD_LINE_YELLOW_X] = mine(cube("Road Marking", tex::ROAD_LINE_YELLOW_X, tex::ASPHALT, tex::ASPHALT), 1.8f, ToolCategory::Pickaxe, 1);
+    t[CROSSWALK_Z] = mine(cube("Crosswalk", tex::CROSSWALK, tex::ASPHALT, tex::ASPHALT), 1.8f, ToolCategory::Pickaxe, 1);
+    t[CROSSWALK_X] = mine(cube("Crosswalk", tex::CROSSWALK_X, tex::ASPHALT, tex::ASPHALT), 1.8f, ToolCategory::Pickaxe, 1);
+    t[SIDEWALK] = mine(cube("Sidewalk", tex::SIDEWALK, tex::CONCRETE, tex::CONCRETE), 1.8f, ToolCategory::Pickaxe, 1);
+    t[CONCRETE] = mine(cube("Concrete", tex::CONCRETE), 1.8f, ToolCategory::Pickaxe, 1);
+    t[CONCRETE_RED] = mine(with(cube("Red Concrete", tex::CONCRETE), {0.62f, 0.16f, 0.12f, 1.f}), 1.8f, ToolCategory::Pickaxe, 1);
+    t[CONCRETE_BLUE] = mine(with(cube("Blue Concrete", tex::CONCRETE), {0.14f, 0.26f, 0.58f, 1.f}), 1.8f, ToolCategory::Pickaxe, 1);
+    t[CONCRETE_YELLOW] = mine(with(cube("Yellow Concrete", tex::CONCRETE), {0.86f, 0.66f, 0.16f, 1.f}), 1.8f, ToolCategory::Pickaxe, 1);
+    t[CONCRETE_GREEN] = mine(with(cube("Green Concrete", tex::CONCRETE), {0.22f, 0.46f, 0.20f, 1.f}), 1.8f, ToolCategory::Pickaxe, 1);
+    t[CONCRETE_BLACK] = mine(with(cube("Black Concrete", tex::CONCRETE), {0.12f, 0.12f, 0.13f, 1.f}), 1.8f, ToolCategory::Pickaxe, 1);
+    t[CONCRETE_PANEL] = mine(cube("Concrete Panel", tex::CONCRETE_PANEL), 1.8f, ToolCategory::Pickaxe, 1);
+    t[OFFICE_WINDOW] = mine(cube("Office Window", tex::OFFICE_WINDOW), 0.6f);
+    t[ROOF_TILES_RED] = mine(cube("Red Roof Tiles", tex::ROOF_TILES_RED), 1.5f, ToolCategory::Pickaxe, 0);
+    t[ROOF_TILES_GREY] = mine(cube("Grey Roof Tiles", tex::ROOF_TILES_GREY), 1.5f, ToolCategory::Pickaxe, 0);
+    t[PLASTER] = mine(cube("Plaster", tex::PLASTER), 1.2f, ToolCategory::Pickaxe, 0);
+    t[TILE_FLOOR] = mine(cube("Tile Floor", tex::TILE_FLOOR), 1.5f, ToolCategory::Pickaxe, 0);
+    t[PARQUET] = mine(cube("Parquet", tex::PARQUET), 1.5f, ToolCategory::Axe, 0);
+    t[METRO_TILE] = mine(cube("Metro Tiles", tex::METRO_TILE), 1.5f, ToolCategory::Pickaxe, 0);
+    t[STEEL] = mine(cube("Steel", tex::STEEL), 4.f, ToolCategory::Pickaxe, 2);
+    t[MARBLE] = mine(cube("Marble", tex::MARBLE), 2.5f, ToolCategory::Pickaxe, 1);
+    t[BRONZE] = mine(cube("Bronze", tex::BRONZE), 4.f, ToolCategory::Pickaxe, 2);
+    t[BOOKSHELF] = mine(cube("Bookshelf", tex::PLANKS, tex::BOOKSHELF, tex::PLANKS), 1.5f, ToolCategory::Axe, 0);
+    BlockProperties lampGlow = mine(cube("Lamp", tex::LAMP_GLOW), 0.6f);
+    lampGlow.emissive = true;
+    lampGlow.lightEmission = {14, 13, 10};
+    lampGlow.emission = {2.2f, 1.95f, 1.45f};
+    t[LAMP_GLOW] = lampGlow;
+
+    // Furniture & fixtures: Boxes shape (furniture_defs.hpp), see-through for light and culling.
+    for (int k = 0; k < FURNITURE_COUNT; k++) {
+      const furniture_detail::Kind &kind = furniture_detail::kinds()[static_cast<size_t>(k)];
+      const uint32_t tile = kind.boxes.empty() ? tex::PLANKS : kind.boxes.front().tile;
+      BlockProperties f = mine(cube(kind.name, tile), kind.hardness, ToolCategory::Axe, 0);
+      f.shape = BlockShape::Boxes;
+      f.solid = kind.solid;
+      f.lightOpacity = 0;
+      if (kind.lightEmission != glm::u8vec3{0}) {
+        f.emissive = true;
+        f.lightEmission = kind.lightEmission;
+        f.emission = kind.emission;
+      }
+      for (int facing = 0; facing < 4; facing++)
+        t[furnitureState(static_cast<Furniture>(k), facing)] = f;
+    }
 
     return t;
   }();
@@ -581,6 +652,15 @@ inline int doorPanelEdge(BlockState state) {
 
 // Local-space selection/raycast AABB [lo, hi] within [-0.5, +0.5]^3 (-Y is up).
 inline void blockSelectionBounds(BlockState state, glm::vec3 &lo, glm::vec3 &hi) {
+  if (isFurniture(state)) {
+    lo = glm::vec3{0.5f};
+    hi = glm::vec3{-0.5f};
+    for (const ShapeBox &b : blockBoxes(state)) {
+      lo = glm::min(lo, b.lo);
+      hi = glm::max(hi, b.hi);
+    }
+    return;
+  }
   if (isDoor(state)) {
     constexpr float THICK = 3.f / 16.f;
     switch (doorPanelEdge(state)) {

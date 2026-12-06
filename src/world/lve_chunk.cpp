@@ -373,6 +373,42 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           continue;
         }
 
+        if (props.shape == BlockShape::Boxes) {
+          // Furniture & fixtures: every face of each box (they're small; no culling), lit by the
+          // block's own cell. Each box has its own tile, tint and material (lamp arms use steel's
+          // so only the lamp head glows).
+          const LightVolume::Level l = light.lightAt(x, y, z);
+          const glm::vec4 level = glm::vec4{l.sky, l.r, l.g, l.b} / 15.f;
+          const float jitter = 0.96f + 0.04f * blockNoise(x, y, z);
+          // Solid geometry lives in the per-section buckets (section culling), like cube faces.
+          std::vector<ChunkVertex> *outPtr = &layerVertices[static_cast<size_t>(props.layer)];
+          if (props.layer == RenderLayer::Solid) {
+            const int sec = std::clamp(y / ChunkMesh::SECTION_HEIGHT, 0, ChunkMesh::SECTION_COUNT - 1);
+            auto &meta = sectionMeta[sec];
+            meta.minY = std::min(meta.minY, y);
+            meta.maxY = std::max(meta.maxY, y);
+            meta.hasSkyLight |= l.sky > 0;
+            outPtr = &solidSections[sec];
+          }
+          auto &out = *outPtr;
+          const int order[6] = {0, 1, 2, 0, 4, 1};
+          const int orderFlip[6] = {0, 2, 1, 0, 1, 4};
+          for (const ShapeBox &box : blockBoxes(state)) {
+            const glm::vec4 tint{glm::vec3(props.tint) * box.tint * jitter, 1.f};
+            for (size_t i = 0; i < FACES.size(); i++) {
+              const FaceInfo &f = FACES[i];
+              const bool flipWinding = (f.face == Face::Bottom || f.face == Face::Right || f.face == Face::Tail);
+              const int *idx = flipWinding ? orderFlip : order;
+              for (int k = 0; k < 6; k++) {
+                const auto &vert = faceVertices[i][idx[k]];
+                const glm::vec3 p = glm::mix(box.lo, box.hi, vert.position + glm::vec3{0.5f}) + offset;
+                out.push_back(makeVertex(p, static_cast<uint32_t>(i), vert.uv, box.tile, box.material, tint, level, 3, 0.f));
+              }
+            }
+          }
+          continue;
+        }
+
         // Slight per-block brightness variation (not for fluids: it would show as stripes).
         const bool fluid = props.absorption > 0.f;
         const bool liquidSurface = props.surfaceDrop > 0.f && !sameFluid(state, getBlock(x, y - 1, z));
