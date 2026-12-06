@@ -98,7 +98,8 @@ public:
   // outline around `outlinedBlock` (projected with `viewProjection`). There's no depth test, so
   // only edges of faces in `visibleFaces` are drawn (bit axis * 2 + side, side 1 = + direction).
   void drawHud(const glm::mat4 &viewProjection, const std::optional<glm::ivec3> &outlinedBlock,
-               uint8_t visibleFaces, bool crosshair);
+               uint8_t visibleFaces, bool crosshair, glm::vec3 localLo = {-0.5f, -0.5f, -0.5f},
+               glm::vec3 localHi = {0.5f, 0.5f, 0.5f});
   // Hotbar (Minecraft-style, bottom centre): block icons from `textures`, `selected` highlighted,
   // the block's name shown for a moment after the selection changes.
   void drawHotbar(const LveTextureArray &textures, const std::array<BlockState, 9> &slots, int selected);

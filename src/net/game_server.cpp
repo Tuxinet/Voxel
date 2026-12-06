@@ -672,6 +672,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
 
   case PacketType::C2S_PlaceBlock: {
     const glm::ivec3 pos = r.readIVec3();
+    const glm::ivec3 faceNormal = r.remaining() >= 12 ? r.readIVec3() : glm::ivec3{0, -1, 0};
     if (!r.ok() || p.vitals.dead)
       break;
     if (pos.y <= 0 || pos.y >= CHUNK_SIZE_Y - 1)
@@ -683,12 +684,28 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     const ItemStack &held = p.inventory.held();
     if (held.empty())
       break;
-    const BlockState placing = itemDef(held.id).placesBlock;
+    BlockState placing = itemDef(held.id).placesBlock;
     if (placing == BlockState::AIR)
       break;
     const BlockState existing = world.getBlock(pos.x, pos.y, pos.z);
     if (existing != BlockState::AIR && !isFluid(existing) && !isPlant(existing))
       break;
+
+    // Attach torches to walls when placed on a horizontal face, or stand on solid floor (never on ceilings).
+    if (placing == BlockState::TORCH) {
+      if (faceNormal.y > 0)
+        break; // cannot hang torch upside down on a ceiling
+      if (faceNormal.x < 0)
+        placing = BlockState::TORCH_WALL_PX; // clicked -X face of wall at +X
+      else if (faceNormal.x > 0)
+        placing = BlockState::TORCH_WALL_NX; // clicked +X face of wall at -X
+      else if (faceNormal.z < 0)
+        placing = BlockState::TORCH_WALL_PZ; // clicked -Z face of wall at +Z
+      else if (faceNormal.z > 0)
+        placing = BlockState::TORCH_WALL_NZ; // clicked +Z face of wall at -Z
+      else if (!blockProperties(world.getBlock(pos.x, pos.y + 1, pos.z)).solid)
+        break; // floor torch needs solid support underneath
+    }
 
     world.setBlock(pos, placing);
     if (placing == BlockState::FURNACE)

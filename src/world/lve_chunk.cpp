@@ -273,22 +273,70 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
         }
 
         if (props.shape == BlockShape::Torch) {
-          // A 2/16 wide, 10/16 tall stick standing on the block below, lit by its own cell.
-          constexpr float HALF_WIDTH = 1.f / 16.f, HEIGHT = 10.f / 16.f;
+          // 3-part torch: non-emissive wooden stick + glowing orange ember + blazing flame tip.
+          // Standing on the floor (TORCH) or tilted 22 deg off the attached wall (TORCH_WALL_*).
           const LightVolume::Level l = light.lightAt(x, y, z);
           const glm::vec4 level = glm::vec4{l.sky, l.r, l.g, l.b} / 15.f;
           auto &out = layerVertices[static_cast<size_t>(props.layer)];
-          for (size_t i = 0; i < FACES.size(); i++) {
-            const uint32_t tile = textureForFace(props, FACES[i].face).tile;
-            for (const auto &vert : faceVertices[i]) {
-              glm::vec3 p = vert.position;
-              p.x *= HALF_WIDTH * 2.f;
-              p.z *= HALF_WIDTH * 2.f;
-              p.y = 0.5f - HEIGHT * (0.5f - p.y); // y in [0.5 - HEIGHT, 0.5]; +y is down
-              out.push_back(makeVertex(p + offset, static_cast<uint32_t>(i), vert.uv, tile, state, props.tint, level,
-                                       3, 0.f));
-            }
+
+          // Local transform: base of stick is at local (0, 0, 0), stick grows upward (-Y).
+          glm::vec3 basePos{0.f, 0.5f, 0.f};
+          glm::vec3 tiltAxis{0.f, 0.f, 1.f};
+          float tiltAngle = 0.f;
+          constexpr float WALL_TILT = 0.38f; // ~22 deg away from wall
+          if (state == BlockState::TORCH_WALL_PX) {
+            basePos = {0.48f, 0.28f, 0.f};
+            tiltAxis = {0.f, 0.f, 1.f};
+            tiltAngle = -WALL_TILT; // base on +X wall, top leans toward -X
+          } else if (state == BlockState::TORCH_WALL_NX) {
+            basePos = {-0.48f, 0.28f, 0.f};
+            tiltAxis = {0.f, 0.f, 1.f};
+            tiltAngle = WALL_TILT; // base on -X wall, top leans toward +X
+          } else if (state == BlockState::TORCH_WALL_PZ) {
+            basePos = {0.f, 0.28f, 0.48f};
+            tiltAxis = {1.f, 0.f, 0.f};
+            tiltAngle = WALL_TILT; // base on +Z wall, top leans toward -Z
+          } else if (state == BlockState::TORCH_WALL_NZ) {
+            basePos = {0.f, 0.28f, -0.48f};
+            tiltAxis = {1.f, 0.f, 0.f};
+            tiltAngle = -WALL_TILT; // base on -Z wall, top leans toward +Z
           }
+
+          auto rotateTilt = [&](glm::vec3 p) -> glm::vec3 {
+            if (tiltAngle == 0.f)
+              return p;
+            const float c = std::cos(tiltAngle), s = std::sin(tiltAngle);
+            if (tiltAxis.z != 0.f)
+              return {p.x * c - p.y * s, p.x * s + p.y * c, p.z};
+            return {p.x, p.y * c - p.z * s, p.y * s + p.z * c};
+          };
+
+          auto emitTorchBox = [&](float halfW, float hBottom, float hTop, uint32_t sideTile, uint32_t topTile,
+                                  BlockState matId, glm::vec4 tint) {
+            const float h = hTop - hBottom;
+            for (size_t i = 0; i < FACES.size(); i++) {
+              const uint32_t tile = (FACES[i].face == Face::Top || FACES[i].face == Face::Bottom) ? topTile : sideTile;
+              for (const auto &vert : faceVertices[i]) {
+                glm::vec3 p = vert.position;
+                p.x *= halfW * 2.f;
+                p.z *= halfW * 2.f;
+                // vert.position.y is -0.5 (top) .. +0.5 (bottom); -Y is up so height h maps to -h.
+                p.y = -hBottom - (0.5f - p.y) * h;
+                p = rotateTilt(p) + basePos + offset;
+                out.push_back(makeVertex(p, static_cast<uint32_t>(i), vert.uv, tile, matId, tint, level, 3, 0.f));
+              }
+            }
+          };
+
+          // 1. Wooden handle (non-emissive PLANKS material so the shaft shades like wood).
+          emitTorchBox(1.f / 16.f, 0.f, 8.f / 16.f, tex::LOG_SIDE, tex::LOG_TOP, BlockState::PLANKS,
+                       {1.f, 0.95f, 0.88f, 1.f});
+          // 2. Charred/glowing orange ember head (emissive TORCH material).
+          emitTorchBox(1.15f / 16.f, 7.8f / 16.f, 10.0f / 16.f, tex::LAVA, tex::LAVA, state,
+                       {1.6f, 0.85f, 0.25f, 1.f});
+          // 3. Blazing golden-white inner flame tip (HDR bright, triggers bloom cleanly).
+          emitTorchBox(0.75f / 16.f, 9.8f / 16.f, 11.8f / 16.f, tex::SNOW, tex::SNOW, state,
+                       {1.95f, 1.70f, 0.75f, 1.f});
           continue;
         }
 

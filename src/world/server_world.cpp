@@ -82,12 +82,34 @@ bool ServerWorld::breakBlock(glm::ivec3 pos, std::vector<BrokenBlock> *brokenOut
 
   const glm::ivec3 above = pos + glm::ivec3{0, -1, 0};
   const BlockState aboveState = getBlock(above.x, above.y, above.z);
-  if (isPlant(aboveState)) {
+  if (isPlant(aboveState) || aboveState == BlockState::TORCH) {
     if (brokenOut)
       brokenOut->push_back({above, aboveState});
     setBlock(above, BlockState::AIR);
     if (editsOut)
       editsOut->emplace_back(above, BlockState::AIR);
+  }
+
+  // Pop any wall-mounted torch attached to this broken block.
+  struct WallCheck {
+    glm::ivec3 offset;
+    BlockState attachedState;
+  };
+  static constexpr WallCheck WALL_TORCHES[] = {
+      {{1, 0, 0}, BlockState::TORCH_WALL_NX},
+      {{-1, 0, 0}, BlockState::TORCH_WALL_PX},
+      {{0, 0, 1}, BlockState::TORCH_WALL_NZ},
+      {{0, 0, -1}, BlockState::TORCH_WALL_PZ},
+  };
+  for (const auto &wc : WALL_TORCHES) {
+    const glm::ivec3 np = pos + wc.offset;
+    if (getBlock(np.x, np.y, np.z) == wc.attachedState) {
+      if (brokenOut)
+        brokenOut->push_back({np, wc.attachedState});
+      setBlock(np, BlockState::AIR);
+      if (editsOut)
+        editsOut->emplace_back(np, BlockState::AIR);
+    }
   }
   return true;
 }

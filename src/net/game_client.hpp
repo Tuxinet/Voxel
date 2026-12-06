@@ -87,7 +87,7 @@ public:
   void sendMove(glm::vec3 feet, glm::vec3 rot, bool onGround, bool inWater, bool eyesUnderwater, bool sprinting,
                 bool jumped);
   void sendBreakBlock(glm::ivec3 pos);
-  void sendPlaceBlock(glm::ivec3 pos);
+  void sendPlaceBlock(glm::ivec3 pos, glm::ivec3 faceNormal = {0, -1, 0});
   void sendInteractBlock(glm::ivec3 pos);
   void sendAttackMob(uint32_t mobId);
   void sendEatHeld();

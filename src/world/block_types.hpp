@@ -39,6 +39,7 @@ enum BlockState : uint8_t {
   CRAFTING_TABLE, FURNACE, FURNACE_LIT, CHEST,
   COAL_BLOCK, COPPER_BLOCK, IRON_BLOCK, GOLD_BLOCK, DIAMOND_BLOCK,
   HAY_BALE, WOOL_WHITE, CAMPFIRE,
+  TORCH_WALL_PX, TORCH_WALL_NX, TORCH_WALL_PZ, TORCH_WALL_NZ,
   BLOCK_STATE_COUNT
 };
 static_assert(BLOCK_STATE_COUNT <= 250, "BlockState must fit comfortably inside uint8_t");
@@ -349,6 +350,11 @@ inline const BlockProperties &blockProperties(BlockState state) {
     campfire.emission = {1.3f, 0.8f, 0.35f};
     t[CAMPFIRE] = campfire;
 
+    t[TORCH_WALL_PX] = torch;
+    t[TORCH_WALL_NX] = torch;
+    t[TORCH_WALL_PZ] = torch;
+    t[TORCH_WALL_NZ] = torch;
+
     return t;
   }();
   return table[state];
@@ -356,6 +362,37 @@ inline const BlockProperties &blockProperties(BlockState state) {
 
 inline bool isFluid(BlockState state) { return blockProperties(state).absorption > 0.f; }
 inline bool isPlant(BlockState state) { return blockProperties(state).shape == BlockShape::Cross; }
+inline bool isTorch(BlockState state) { return blockProperties(state).shape == BlockShape::Torch; }
+
+// Local-space selection/raycast AABB [lo, hi] within [-0.5, +0.5]^3 (-Y is up).
+inline void blockSelectionBounds(BlockState state, glm::vec3 &lo, glm::vec3 &hi) {
+  switch (state) {
+  case BlockState::TORCH:
+    lo = {-0.14f, -0.26f, -0.14f};
+    hi = {0.14f, 0.50f, 0.14f};
+    break;
+  case BlockState::TORCH_WALL_PX:
+    lo = {0.10f, -0.44f, -0.15f};
+    hi = {0.50f, 0.34f, 0.15f};
+    break;
+  case BlockState::TORCH_WALL_NX:
+    lo = {-0.50f, -0.44f, -0.15f};
+    hi = {-0.10f, 0.34f, 0.15f};
+    break;
+  case BlockState::TORCH_WALL_PZ:
+    lo = {-0.15f, -0.44f, 0.10f};
+    hi = {0.15f, 0.34f, 0.50f};
+    break;
+  case BlockState::TORCH_WALL_NZ:
+    lo = {-0.15f, -0.44f, -0.50f};
+    hi = {0.15f, 0.34f, -0.10f};
+    break;
+  default:
+    lo = {-0.5f, -0.5f, -0.5f};
+    hi = {0.5f, 0.5f, 0.5f};
+    break;
+  }
+}
 
 // Should `self` emit the face it shares with `neighbor`?
 inline bool shouldEmitFace(BlockState self, BlockState neighbor) {

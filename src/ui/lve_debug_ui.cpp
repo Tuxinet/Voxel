@@ -106,14 +106,14 @@ DebugActions LveDebugUi::build(Settings &settings, const DebugStats &stats) {
 void LveDebugUi::endFrame() { ImGui::Render(); }
 
 void LveDebugUi::drawHud(const glm::mat4 &viewProjection, const std::optional<glm::ivec3> &outlinedBlock,
-                         uint8_t visibleFaces, bool crosshair) {
+                         uint8_t visibleFaces, bool crosshair, glm::vec3 localLo, glm::vec3 localHi) {
   ImDrawList *draw = ImGui::GetBackgroundDrawList(); // behind the menu/overlay windows
   const ImVec2 size = ImGui::GetIO().DisplaySize;
 
   if (outlinedBlock) {
-    // The 12 edges of the block, slightly enlarged so the lines sit just outside its faces.
-    const glm::vec3 lo = glm::vec3(*outlinedBlock) - glm::vec3{0.505f};
-    const glm::vec3 hi = glm::vec3(*outlinedBlock) + glm::vec3{0.505f};
+    // The 12 edges of the selection box, slightly enlarged so the lines sit just outside its faces.
+    const glm::vec3 lo = glm::vec3(*outlinedBlock) + localLo - glm::vec3{0.005f};
+    const glm::vec3 hi = glm::vec3(*outlinedBlock) + localHi + glm::vec3{0.005f};
     glm::vec3 corners[8];
     for (int i = 0; i < 8; i++)
       corners[i] = {(i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z};

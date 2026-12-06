@@ -527,12 +527,13 @@ void GameClient::sendBreakBlock(glm::ivec3 pos) {
   send(Channel::Reliable, w.buf);
 }
 
-void GameClient::sendPlaceBlock(glm::ivec3 pos) {
+void GameClient::sendPlaceBlock(glm::ivec3 pos, glm::ivec3 faceNormal) {
   if (!isConnected())
     return;
   ByteWriter w;
   w.writeU8(static_cast<uint8_t>(PacketType::C2S_PlaceBlock));
   w.writeIVec3(pos);
+  w.writeIVec3(faceNormal);
   send(Channel::Reliable, w.buf);
 }
 

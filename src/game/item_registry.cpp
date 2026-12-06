@@ -319,6 +319,10 @@ ItemId itemForBlock(BlockState block) {
         m[static_cast<size_t>(table[i].placesBlock)] = static_cast<ItemId>(i);
     }
     m[static_cast<size_t>(BlockState::FURNACE_LIT)] = ItemId::FURNACE;
+    m[static_cast<size_t>(BlockState::TORCH_WALL_PX)] = ItemId::TORCH;
+    m[static_cast<size_t>(BlockState::TORCH_WALL_NX)] = ItemId::TORCH;
+    m[static_cast<size_t>(BlockState::TORCH_WALL_PZ)] = ItemId::TORCH;
+    m[static_cast<size_t>(BlockState::TORCH_WALL_NZ)] = ItemId::TORCH;
     return m;
   }();
   const auto idx = static_cast<size_t>(block);

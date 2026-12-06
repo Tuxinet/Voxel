@@ -472,7 +472,7 @@ void FirstApp::run() {
           const bool blocked = blockProperties(placing).solid &&
                                player.getMode() == PlayerController::Mode::Survival && player.overlapsBlock(cell);
           if (free && !blocked && cell.y > 0 && cell.y < CHUNK_SIZE_Y - 1)
-            client.sendPlaceBlock(cell);
+            client.sendPlaceBlock(cell, rc->target->normal);
         }
       }
     }
@@ -597,16 +597,22 @@ void FirstApp::run() {
 
     std::optional<glm::ivec3> outlined;
     uint8_t visibleFaces = 0;
+    glm::vec3 outlineLo{-0.5f}, outlineHi{0.5f};
     if (player.getTarget()) {
       outlined = player.getTarget()->block;
+      const BlockState hitState = world.getBlock(outlined->x, outlined->y, outlined->z);
+      blockSelectionBounds(hitState, outlineLo, outlineHi);
+      const bool subBlock = isTorch(hitState);
       for (int axis = 0; axis < 3; axis++) {
         for (int side = 0; side < 2; side++) {
           glm::ivec3 normal{0};
           normal[axis] = side ? 1 : -1;
           const glm::ivec3 n = *outlined + normal;
           const BlockProperties &neighbor = blockProperties(world.getBlock(n.x, n.y, n.z));
-          const bool covered = neighbor.layer == RenderLayer::Solid;
-          const glm::vec3 toCamera = camera.getPosition() - (glm::vec3(*outlined) + 0.5f * glm::vec3(normal));
+          const bool covered = !subBlock && neighbor.layer == RenderLayer::Solid;
+          glm::vec3 faceCentre = glm::vec3(*outlined) + 0.5f * (outlineLo + outlineHi);
+          faceCentre[axis] = static_cast<float>((*outlined)[axis]) + (side ? outlineHi[axis] : outlineLo[axis]);
+          const glm::vec3 toCamera = camera.getPosition() - faceCentre;
           if (!covered && glm::dot(toCamera, glm::vec3(normal)) > 0.f)
             visibleFaces |= static_cast<uint8_t>(1u << (axis * 2 + side));
         }
@@ -614,7 +620,7 @@ void FirstApp::run() {
     }
 
     const glm::mat4 vp = camera.getProjection() * camera.getView();
-    debugUi->drawHud(vp, outlined, visibleFaces, player.isMouseCaptured());
+    debugUi->drawHud(vp, outlined, visibleFaces, player.isMouseCaptured(), outlineLo, outlineHi);
     const HudActions hudActions =
         gameHud.draw(client, localServer.get(), vp, player.getMiningProgress(), player.isMouseCaptured(), username);
     if (hudActions.openHostNetwork && localServer)
