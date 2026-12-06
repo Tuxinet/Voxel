@@ -503,7 +503,7 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
 
     emitPart(baseKey + 0, plBody, root * glm::translate(glm::mat4(1.f), {0.f, -0.68f, 0.f}), light, shirtCol);
     const glm::mat4 headM = root * glm::translate(glm::mat4(1.f), {0.f, -1.36f, 0.f}) *
-                            glm::rotate(glm::mat4(1.f), -rp.pitch, glm::vec3{1.f, 0.f, 0.f});
+                            glm::rotate(glm::mat4(1.f), rp.pitch, glm::vec3{1.f, 0.f, 0.f});
     emitPart(baseKey + 1, plHead, headM, light, hurtMul);
     emitPart(baseKey + 2, plLeg,
              root * glm::translate(glm::mat4(1.f), {-0.12f, -0.68f, 0.f}) *
