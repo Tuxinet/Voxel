@@ -14,6 +14,8 @@
 
 // std
 #include <array>
+#include <chrono>
+#include <future>
 #include <memory>
 #include <vector>
 
@@ -88,8 +90,12 @@ private:
   };
 
   void createTlas(Tlas &tlas);
-  // Rebuilds `lightGrid` (CPU) if the emitters around the camera changed.
+  // Keeps `lightGrid` (CPU) current: swaps in a finished background build, and starts a new one
+  // (rate-limited, one at a time) when the emitters around the camera changed.
   void buildLightGrid(const std::vector<std::shared_ptr<LveChunk>> &chunks);
+  // Packs `lights` (trimmed to what fits in GRID_WORDS, nearest first) into the grid layout.
+  // Pure; runs on a worker thread.
+  static std::vector<uint32_t> packLightGrid(std::vector<glm::vec4> &lights, glm::ivec2 minChunk, glm::ivec2 maxChunk);
   void buildBlases(VkCommandBuffer cmd, const std::vector<LveChunk *> &chunks);
   // A single opaque-geometry BLAS for a mob mesh (cached per mesh).
   std::shared_ptr<ChunkBlas> meshBlas(VkCommandBuffer cmd, const std::shared_ptr<ChunkMesh> &mesh);
@@ -110,6 +116,13 @@ private:
   std::vector<uint32_t> lightGrid;
   uint64_t lightGridSignature = 0;
   uint64_t lightGridVersion = 0;
+  struct LightGridBuild {
+    std::vector<uint32_t> words;
+    uint32_t lights = 0;
+  };
+  static constexpr std::chrono::milliseconds LIGHT_GRID_INTERVAL{200};
+  std::future<LightGridBuild> lightGridJob;
+  std::chrono::steady_clock::time_point lastLightGridStart{};
   std::array<uint64_t, LveSwapChain::MAX_FRAMES_IN_FLIGHT> uploadedGridVersion{};
   std::array<uint64_t, LveSwapChain::MAX_FRAMES_IN_FLIGHT> builtTlasSignature{};
   std::array<uint32_t, LveSwapChain::MAX_FRAMES_IN_FLIGHT> builtInstanceCount{};
