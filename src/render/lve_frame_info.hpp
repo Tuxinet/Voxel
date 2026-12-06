@@ -63,7 +63,8 @@ struct GlobalUbo {
   // Sub-pixel camera jitter (DLSS): xy = NDC offset added to projection[2].xy,
   // zw = pixel-space jitter offset. Zero when jitter is off.
   alignas(16) glm::vec4 jitter{0.f};
-  // DLSS parameters: x = texture mip LOD bias (log2(renderWidth / displayWidth), <= 0).
+  // DLSS parameters: x = texture mip LOD bias (log2(renderWidth / displayWidth), <= 0),
+  // y = seconds since the previous frame's `time` (cloud drift in motion vectors).
   alignas(16) glm::vec4 dlssParams{0.f};
   // Volumetric clouds (sky.glsl): x enabled (0/1), y coverage (0..1), z wind speed, w shadow strength
   alignas(16) glm::vec4 cloudParams{0.f};

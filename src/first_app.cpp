@@ -236,6 +236,7 @@ void FirstApp::run() {
   int lastRtConfig = -1;
   uint32_t accumulatedFrames = 0;
   glm::mat4 previousViewProjection{1.f};
+  float previousUboTime = 0.f;
   bool sceneCut = true;
 
   LveCamera camera{};
@@ -789,7 +790,9 @@ void FirstApp::run() {
       ubo.previousViewProjection = previousViewProjection;
       previousViewProjection = camera.getProjection() * camera.getView();
       ubo.jitter = glm::vec4(jitterNdc, jitterPx);
-      ubo.dlssParams = glm::vec4(mipLodBias, 0.f, 0.f, 0.f);
+      // y: seconds since last frame's ubo.time (cloud drift for motion vectors)
+      ubo.dlssParams = glm::vec4(mipLodBias, ubo.time - previousUboTime, 0.f, 0.f);
+      previousUboTime = ubo.time;
       ubo.cloudParams = glm::vec4((settings.clouds && !inGarage) ? 1.f : 0.f, settings.cloudCoverage,
                                   settings.cloudSpeed, (settings.cloudShadows && !inGarage) ? 1.f : 0.f);
       float mistActive = 0.f;
