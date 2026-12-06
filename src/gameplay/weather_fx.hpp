@@ -21,7 +21,9 @@ class LveWorld;
 class WeatherFx {
 public:
   static constexpr int RAIN_MAP_SIZE = 64; // columns (1 block each), centred on the camera
-  static constexpr int MAX_SEGMENTS = 96;  // bolt segments uploaded per frame
+  static constexpr int MAX_SEGMENTS = 384; // bolt segments uploaded per frame
+  static constexpr int SEGMENT_GROUP = 16; // segments per culling group (weather.comp)
+  static constexpr int MAX_GROUPS = MAX_SEGMENTS / SEGMENT_GROUP;
   static constexpr float CLOUD_BASE_Y = -110.f; // sky.glsl CLOUD_BOTTOM_Y (-Y is up)
 
   struct Segment {
@@ -45,6 +47,8 @@ public:
   glm::vec3 boltLightDirection() const { return lightDir; }
   glm::vec3 boltLightRadiance() const { return lightRadiance; }
   const std::vector<Segment> &segments() const { return frameSegments; }
+  // Bounding sphere (xyz centre, w radius) of each run of SEGMENT_GROUP segments, for culling.
+  const std::vector<glm::vec4> &segmentGroups() const { return frameGroups; }
 
   // Rain reach: per column the world y of the top face of the highest block that stops rain
   // (1e4 = nothing), row-major [x][z] from `rainMapOrigin`.
@@ -54,11 +58,20 @@ public:
   float rainExposure() const { return exposure; }
 
 private:
+  struct Stroke {
+    float start, amplitude, decay; // seconds after the leader lands, 0..1, 1/s
+  };
   struct Bolt {
     glm::vec3 strike{0.f};
     float age = 0.f;
     float distance = 0.f;
+    float leaderTime = 0.06f; // stepped leader: top to ground
+    float lifetime = 1.f;
     std::vector<Segment> segments; // brightness in b.w is relative (1 main channel)
+    std::vector<float> arrival;    // 0..1: when the leader reaches each segment
+    std::vector<uint8_t> branch;   // 0 main channel, 1 branch, 2 sub-branch
+    std::vector<Stroke> strokes;
+    float envelope(float t, bool mainChannel) const; // t: seconds after the leader lands
   };
   struct PendingThunder {
     float delay = 0.f;
@@ -66,8 +79,8 @@ private:
     uint32_t seed = 0;
   };
 
-  static std::vector<Segment> makeBolt(glm::vec3 strike, uint32_t seed);
-  static float strokeEnvelope(float age); // return strokes: 0..1
+  static Bolt makeBolt(glm::vec3 strike, uint32_t seed);
+  static float strokeEnvelope(float age); // sheet lightning: 0..1
   void rebuildRainMap(LveWorld &world, glm::vec3 camera);
 
   WeatherLevels current{};
@@ -81,6 +94,7 @@ private:
   float skyFlash = 0.f, flashRange = 200.f;
   glm::vec3 flashPos{0.f}, lightDir{0.f, -1.f, 0.f}, lightRadiance{0.f};
   std::vector<Segment> frameSegments;
+  std::vector<glm::vec4> frameGroups;
 
   std::vector<float> rainHeights = std::vector<float>(RAIN_MAP_SIZE * RAIN_MAP_SIZE, 1e4f);
   glm::ivec2 rainOrigin{0};

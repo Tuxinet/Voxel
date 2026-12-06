@@ -80,7 +80,7 @@ public:
   void runDLSS(VkCommandBuffer cmd, VkDescriptorSet globalSet, glm::vec2 jitterOffset, float frameTimeMs, bool reset);
   // Rain streaks + lightning bolts into display-res hdr (weather.comp), before postProcess.
   // `data`: WeatherGpuData (WEATHER_DATA_BYTES). Skipped when nothing is visible.
-  static constexpr size_t WEATHER_DATA_BYTES = 32 + 96 * 32 + 64 * 64 * 4;
+  static constexpr size_t WEATHER_DATA_BYTES = 32 + 24 * 16 + 384 * 32 + 64 * 64 * 4;
   void weather(VkCommandBuffer cmd, VkDescriptorSet globalSet, int frameIndex, const void *data);
   void postProcess(VkCommandBuffer cmd, VkDescriptorSet globalSet, float deltaTime);
   // Inside the swapchain render pass.

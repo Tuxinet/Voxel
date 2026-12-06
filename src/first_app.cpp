@@ -222,6 +222,7 @@ void FirstApp::run() {
   struct WeatherGpuData {
     glm::vec4 header;
     glm::vec4 boltColor;
+    glm::vec4 groups[WeatherFx::MAX_GROUPS];
     WeatherFx::Segment segments[WeatherFx::MAX_SEGMENTS];
     float rainTop[WeatherFx::RAIN_MAP_SIZE * WeatherFx::RAIN_MAP_SIZE];
   };
@@ -989,8 +990,9 @@ void FirstApp::run() {
           const glm::ivec2 origin = weatherFx.rainMapOrigin();
           weatherGpu->header = glm::vec4(origin.x, origin.y, static_cast<float>(segments.size()),
                                          static_cast<float>(WeatherFx::RAIN_MAP_SIZE));
-          weatherGpu->boltColor = glm::vec4(glm::vec3{0.85f, 0.9f, 1.f} * 30.f, 0.f);
+          weatherGpu->boltColor = glm::vec4(glm::vec3{0.95f, 0.96f, 1.f} * 40.f, 0.f);
           std::copy(segments.begin(), segments.end(), weatherGpu->segments);
+          std::copy(weatherFx.segmentGroups().begin(), weatherFx.segmentGroups().end(), weatherGpu->groups);
           std::copy(weatherFx.rainMap().begin(), weatherFx.rainMap().end(), weatherGpu->rainTop);
           deferred.weather(commandBuffer, frameInfo.globaleDescriptorSet, frameIndex, weatherGpu.get());
         }
