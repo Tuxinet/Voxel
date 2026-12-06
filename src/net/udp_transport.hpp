@@ -10,8 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
-// POSIX sockets
-#include <netinet/in.h>
+#include "socket_compat.hpp"
 
 namespace lve {
 
@@ -36,7 +35,7 @@ public:
   bool connect(const std::string &host, uint16_t port);
   void close();
 
-  bool isOpen() const { return sockFd >= 0; }
+  bool isOpen() const { return sockFd != net::INVALID_SOCK; }
   bool isServer() const { return serverMode; }
   uint16_t boundPort() const { return localPort; }
 
@@ -100,7 +99,7 @@ private:
   static std::string makeAddrKey(const sockaddr_in6 &addr);
   static std::string formatAddr(const sockaddr_in6 &addr);
 
-  int sockFd = -1;
+  net::socket_t sockFd = net::INVALID_SOCK;
   bool serverMode = false;
   uint16_t localPort = 0;
   PeerId nextPeerId = 2;

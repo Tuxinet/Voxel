@@ -114,6 +114,13 @@ target_include_directories(voxel_core PUBLIC
   ${FASTNOISELITE_PATH}
 )
 target_link_libraries(voxel_core PUBLIC Threads::Threads)
+if (WIN32)
+  # glm comes from GLM_PATH (.env.cmake) on Windows; Winsock + IP Helper for src/net.
+  if (GLM_PATH)
+    target_include_directories(voxel_core PUBLIC ${GLM_PATH})
+  endif()
+  target_link_libraries(voxel_core PUBLIC ws2_32 iphlpapi)
+endif()
 if (MINIUPNPC_FOUND_LIB)
   message(STATUS "Found miniupnpc: ${MINIUPNPC_FOUND_LIB}")
   target_compile_definitions(voxel_core PUBLIC LVE_HAS_MINIUPNPC=1)
