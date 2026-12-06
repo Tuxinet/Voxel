@@ -316,6 +316,17 @@ const std::array<ItemDef, static_cast<size_t>(ItemId::ITEM_COUNT)> &registryTabl
       lBucket.iconTile = item_tex::LAVA_BUCKET;
       lBucket.fuelSeconds = 1000.f;
       set(lBucket);
+
+      ItemDef door{};
+      door.id = ItemId::OAK_DOOR;
+      door.name = "Oak Door";
+      door.category = ItemCategory::Block;
+      door.maxStack = 64;
+      door.placesBlock = BlockState::DOOR_BOT_N;
+      door.iconFromBlocks = false;
+      door.iconTile = item_tex::OAK_DOOR;
+      door.fuelSeconds = 10.f;
+      set(door);
     }
 
     return t;
@@ -347,6 +358,8 @@ ItemId itemForBlock(BlockState block) {
     m[static_cast<size_t>(BlockState::TORCH_WALL_NX)] = ItemId::TORCH;
     m[static_cast<size_t>(BlockState::TORCH_WALL_PZ)] = ItemId::TORCH;
     m[static_cast<size_t>(BlockState::TORCH_WALL_NZ)] = ItemId::TORCH;
+    for (int d = static_cast<int>(BlockState::DOOR_BOT_N); d <= static_cast<int>(BlockState::DOOR_TOP_E_OPEN); d++)
+      m[static_cast<size_t>(d)] = ItemId::OAK_DOOR;
     return m;
   }();
   const auto idx = static_cast<size_t>(block);

@@ -196,6 +196,7 @@ enum class ItemId : uint16_t {
   BUCKET,
   WATER_BUCKET,
   LAVA_BUCKET,
+  OAK_DOOR,
 
   ITEM_COUNT
 };

@@ -495,7 +495,9 @@ void FirstApp::run() {
           const BlockState existing = world.getBlock(cell.x, cell.y, cell.z);
           const bool free = existing == BlockState::AIR || isLiquid(existing) || isPlant(existing);
           const bool blocked = blockProperties(placing).solid &&
-                               player.getMode() == PlayerController::Mode::Survival && player.overlapsBlock(cell);
+                               player.getMode() == PlayerController::Mode::Survival &&
+                               (player.overlapsBlock(cell) ||
+                                (isDoorBottom(placing) && player.overlapsBlock(cell + glm::ivec3{0, -1, 0})));
           if (free && !blocked && cell.y > 0 && cell.y < CHUNK_SIZE_Y - 1)
             client.sendPlaceBlock(cell, rc->target->normal);
         }
@@ -627,7 +629,7 @@ void FirstApp::run() {
       outlined = player.getTarget()->block;
       const BlockState hitState = world.getBlock(outlined->x, outlined->y, outlined->z);
       blockSelectionBounds(hitState, outlineLo, outlineHi);
-      const bool subBlock = isTorch(hitState);
+      const bool subBlock = isTorch(hitState) || isDoor(hitState);
       for (int axis = 0; axis < 3; axis++) {
         for (int side = 0; side < 2; side++) {
           glm::ivec3 normal{0};

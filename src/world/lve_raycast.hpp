@@ -49,8 +49,8 @@ std::optional<BlockHit> raycastBlocks(World &world, glm::vec3 origin, glm::vec3 
   while (distance <= maxDistance) {
     const BlockState state = world.getBlock(cell.x, cell.y, cell.z);
     if (isTarget(state)) {
-      if (isTorch(state)) {
-        // Test against the tight torch AABB so rays pass cleanly through empty air around the stick.
+      if (isTorch(state) || isDoor(state)) {
+        // Test against the tight sub-block AABB so rays pass cleanly through empty air around torches/doors.
         glm::vec3 localLo{}, localHi{};
         blockSelectionBounds(state, localLo, localHi);
         const glm::vec3 lo = glm::vec3(cell) + localLo;

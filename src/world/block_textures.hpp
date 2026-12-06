@@ -7,7 +7,7 @@ namespace lve::tex {
 constexpr uint32_t TILE_SIZE = 16;
 constexpr uint32_t SHEET_COLUMNS = 8;
 constexpr uint32_t SHEET_ROWS = 11;
-constexpr uint32_t TILE_COUNT = 85;
+constexpr uint32_t TILE_COUNT = 87;
 
 constexpr uint32_t STONE = 0;
 constexpr uint32_t DIRT = 1;
@@ -94,4 +94,6 @@ constexpr uint32_t HAY_BALE_TOP = 81;
 constexpr uint32_t HAY_BALE_SIDE = 82;
 constexpr uint32_t WOOL_WHITE = 83;
 constexpr uint32_t CAMPFIRE_TOP = 84;
+constexpr uint32_t DOOR_OAK_BOTTOM = 85;
+constexpr uint32_t DOOR_OAK_TOP = 86;
 } // namespace lve::tex

@@ -411,3 +411,58 @@ TEST_CASE("BlockPhysics: gravity sand/gravel, torch breaking, flowing water/lava
   REQUIRE(f.fuel.id == ItemId::BUCKET);
   REQUIRE(f.fuel.count == 1);
 }
+
+TEST_CASE("Oak Door crafting, state helpers, paired breaking, and tight bounds", "[door]") {
+  // 6 Planks (2x3) -> 3 Oak Doors.
+  std::array<ItemStack, 9> grid{};
+  grid[0] = ItemStack::make(ItemId::OAK_PLANKS, 1);
+  grid[1] = ItemStack::make(ItemId::OAK_PLANKS, 1);
+  grid[3] = ItemStack::make(ItemId::OAK_PLANKS, 1);
+  grid[4] = ItemStack::make(ItemId::OAK_PLANKS, 1);
+  grid[6] = ItemStack::make(ItemId::OAK_PLANKS, 1);
+  grid[7] = ItemStack::make(ItemId::OAK_PLANKS, 1);
+  auto out = RecipeRegistry::instance().matchCrafting(grid.data(), 3, 3);
+  REQUIRE(out.has_value());
+  REQUIRE(out->id == ItemId::OAK_DOOR);
+  REQUIRE(out->count == 3);
+
+  // Open/close toggle flips solidity & panel edge cleanly.
+  const BlockState closedBot = doorState(false, 0, false);
+  const BlockState openBot = doorToggle(closedBot);
+  REQUIRE(closedBot == BlockState::DOOR_BOT_N);
+  REQUIRE(openBot == BlockState::DOOR_BOT_N_OPEN);
+  REQUIRE(blockProperties(closedBot).solid);
+  REQUIRE_FALSE(blockProperties(openBot).solid);
+  REQUIRE(doorToggle(openBot) == closedBot);
+  REQUIRE(doorPanelEdge(closedBot) != doorPanelEdge(openBot));
+
+  glm::vec3 lo{}, hi{};
+  blockSelectionBounds(closedBot, lo, hi);
+  REQUIRE(hi.z - lo.z == Catch::Approx(3.f / 16.f));
+
+  // Breaking either half removes both halves and drops exactly 1 Oak Door.
+  ServerWorld world(1337, 32);
+  world.setBlock({4, 42, 4}, BlockState::STONE);
+  world.setBlock({4, 41, 4}, BlockState::DOOR_BOT_N);
+  world.setBlock({4, 40, 4}, BlockState::DOOR_TOP_N);
+  std::vector<BrokenBlock> broken;
+  std::vector<std::pair<glm::ivec3, BlockState>> edits;
+  REQUIRE(world.breakBlock({4, 40, 4}, &broken, &edits));
+  REQUIRE(world.getBlock(4, 40, 4) == BlockState::AIR);
+  REQUIRE(world.getBlock(4, 41, 4) == BlockState::AIR);
+  REQUIRE(broken.size() == 1);
+  uint32_t rng = 7u;
+  auto drops = computeBlockDrops(broken[0].state, {}, rng);
+  REQUIRE(drops.size() == 1);
+  REQUIRE(drops[0].id == ItemId::OAK_DOOR);
+
+  // Breaking the supporting floor block pops both door halves for 1 drop.
+  world.setBlock({4, 41, 4}, BlockState::DOOR_BOT_S);
+  world.setBlock({4, 40, 4}, BlockState::DOOR_TOP_S);
+  broken.clear();
+  edits.clear();
+  REQUIRE(world.breakBlock({4, 42, 4}, &broken, &edits));
+  REQUIRE(world.getBlock(4, 41, 4) == BlockState::AIR);
+  REQUIRE(world.getBlock(4, 40, 4) == BlockState::AIR);
+  REQUIRE(broken.size() == 2); // stone + 1 door
+}

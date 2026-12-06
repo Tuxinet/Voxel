@@ -709,6 +709,38 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
         break; // floor torch needs solid support underneath
     }
 
+    // 2-block-tall Oak Door placement: requires solid floor + free cell above, oriented toward player.
+    if (isDoorBottom(placing)) {
+      if (pos.y <= 1)
+        break;
+      if (!blockProperties(world.getBlock(pos.x, pos.y + 1, pos.z)).solid)
+        break;
+      const glm::ivec3 above = pos + glm::ivec3{0, -1, 0};
+      const BlockState aboveCur = world.getBlock(above.x, above.y, above.z);
+      if (aboveCur != BlockState::AIR && !isLiquid(aboveCur) && !isPlant(aboveCur))
+        break;
+      const float fx = std::sin(p.rotation.y);
+      const float fz = std::cos(p.rotation.y);
+      int facing = 0;
+      if (std::abs(fz) >= std::abs(fx))
+        facing = (fz >= 0.f) ? 0 : 1; // N (-Z) or S (+Z)
+      else
+        facing = (fx >= 0.f) ? 2 : 3; // W (-X) or E (+X)
+      const BlockState bot = doorState(false, facing, false);
+      const BlockState top = doorState(true, facing, false);
+      world.setBlock(pos, bot);
+      world.setBlock(above, top);
+      if (!p.creative) {
+        p.inventory.consumeHeld(1);
+        sendSelfState(p);
+      }
+      broadcastBlockUpdate(pos, bot);
+      broadcastBlockUpdate(above, top);
+      blockPhysics.notifyAround(world, pos);
+      blockPhysics.notifyAround(world, above);
+      break;
+    }
+
     world.setBlock(pos, placing);
     if (placing == BlockState::FURNACE)
       blockEntities.getOrCreate(pos, BlockEntity::Kind::Furnace);
@@ -729,6 +761,24 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     if (!r.ok() || p.vitals.dead)
       break;
     const BlockState b = world.getBlock(pos.x, pos.y, pos.z);
+    if (isDoor(b)) {
+      const glm::vec3 eye = p.feet - glm::vec3{0.f, EYE_HEIGHT, 0.f};
+      if (!p.creative && glm::distance(eye, glm::vec3(pos)) > MAX_INTERACT_REACH)
+        break;
+      const BlockState toggled = doorToggle(b);
+      world.setBlock(pos, toggled);
+      broadcastBlockUpdate(pos, toggled);
+      blockPhysics.notifyAround(world, pos);
+      const glm::ivec3 otherPos = pos + glm::ivec3{0, isDoorBottom(b) ? -1 : 1, 0};
+      const BlockState other = world.getBlock(otherPos.x, otherPos.y, otherPos.z);
+      if (isDoor(other)) {
+        const BlockState otherToggled = doorToggle(other);
+        world.setBlock(otherPos, otherToggled);
+        broadcastBlockUpdate(otherPos, otherToggled);
+        blockPhysics.notifyAround(world, otherPos);
+      }
+      break;
+    }
     returnCraftingGridToPlayer(p);
     if (b == BlockState::CRAFTING_TABLE) {
       p.openContainer = OpenContainerKind::CraftingTable;

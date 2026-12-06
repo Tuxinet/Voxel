@@ -340,6 +340,34 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           continue;
         }
 
+        if (props.shape == BlockShape::Door) {
+          // 3/16-thick openable vertical door leaf flush against one edge of the cell.
+          glm::vec3 lo{}, hi{};
+          blockSelectionBounds(state, lo, hi);
+          const int edge = doorPanelEdge(state);
+          const bool broadOnZ = (edge == 0 || edge == 1);
+          const LightVolume::Level l = light.lightAt(x, y, z);
+          const glm::vec4 level = glm::vec4{l.sky, l.r, l.g, l.b} / 15.f;
+          const float jitter = 0.94f + 0.06f * blockNoise(x, y, z);
+          const glm::vec4 tint{glm::vec3(props.tint) * jitter, 1.f};
+          auto &out = layerVertices[static_cast<size_t>(props.layer)];
+          for (size_t i = 0; i < FACES.size(); i++) {
+            const FaceInfo &f = FACES[i];
+            const bool isBroad = broadOnZ ? (f.dz != 0) : (f.dx != 0);
+            const uint32_t tile = isBroad ? props.side.tile : tex::PLANKS;
+            const bool flipWinding = (f.face == Face::Bottom || f.face == Face::Right || f.face == Face::Tail);
+            const int order[6] = {0, 1, 2, 0, 4, 1};
+            const int orderFlip[6] = {0, 2, 1, 0, 1, 4};
+            const int *idx = flipWinding ? orderFlip : order;
+            for (int k = 0; k < 6; k++) {
+              const auto &vert = faceVertices[i][idx[k]];
+              const glm::vec3 p = glm::mix(lo, hi, vert.position + glm::vec3{0.5f}) + offset;
+              out.push_back(makeVertex(p, static_cast<uint32_t>(i), vert.uv, tile, state, tint, level, 3, 0.f));
+            }
+          }
+          continue;
+        }
+
         // Slight per-block brightness variation (not for fluids: it would show as stripes).
         const bool fluid = props.absorption > 0.f;
         const bool liquidSurface = props.surfaceDrop > 0.f && !sameFluid(state, getBlock(x, y - 1, z));

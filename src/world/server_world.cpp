@@ -71,6 +71,16 @@ bool ServerWorld::breakBlock(glm::ivec3 pos, std::vector<BrokenBlock> *brokenOut
   if (editsOut)
     editsOut->emplace_back(pos, BlockState::AIR);
 
+  // If breaking either half of a 2-block-tall door, remove the paired half too (without double-dropping).
+  if (isDoor(current)) {
+    const glm::ivec3 paired = pos + glm::ivec3{0, isDoorBottom(current) ? -1 : 1, 0};
+    if (isDoor(getBlock(paired.x, paired.y, paired.z))) {
+      setBlock(paired, BlockState::AIR);
+      if (editsOut)
+        editsOut->emplace_back(paired, BlockState::AIR);
+    }
+  }
+
   const glm::ivec3 above = pos + glm::ivec3{0, -1, 0};
   const BlockState aboveState = getBlock(above.x, above.y, above.z);
   if (isPlant(aboveState) || aboveState == BlockState::TORCH) {
@@ -79,6 +89,19 @@ bool ServerWorld::breakBlock(glm::ivec3 pos, std::vector<BrokenBlock> *brokenOut
     setBlock(above, BlockState::AIR);
     if (editsOut)
       editsOut->emplace_back(above, BlockState::AIR);
+  } else if (isDoorBottom(aboveState)) {
+    // Breaking the floor block beneath a door pops the entire door (1 drop).
+    if (brokenOut)
+      brokenOut->push_back({above, aboveState});
+    setBlock(above, BlockState::AIR);
+    if (editsOut)
+      editsOut->emplace_back(above, BlockState::AIR);
+    const glm::ivec3 doorTopPos = above + glm::ivec3{0, -1, 0};
+    if (isDoorTop(getBlock(doorTopPos.x, doorTopPos.y, doorTopPos.z))) {
+      setBlock(doorTopPos, BlockState::AIR);
+      if (editsOut)
+        editsOut->emplace_back(doorTopPos, BlockState::AIR);
+    }
   }
 
   // Pop any wall-mounted torch attached to this broken block.

@@ -43,6 +43,11 @@ enum BlockState : uint8_t {
   // Flowing fluids (1..7 horizontal water spread, 8 falling; 1..3 lava spread, 4 falling)
   WATER_FLOW_1, WATER_FLOW_2, WATER_FLOW_3, WATER_FLOW_4, WATER_FLOW_5, WATER_FLOW_6, WATER_FLOW_7, WATER_FALL,
   LAVA_FLOW_1, LAVA_FLOW_2, LAVA_FLOW_3, LAVA_FALL,
+  // Openable 2-block-tall Oak Doors (4 cardinal edges x open/closed x bottom/top)
+  DOOR_BOT_N, DOOR_BOT_S, DOOR_BOT_W, DOOR_BOT_E,
+  DOOR_BOT_N_OPEN, DOOR_BOT_S_OPEN, DOOR_BOT_W_OPEN, DOOR_BOT_E_OPEN,
+  DOOR_TOP_N, DOOR_TOP_S, DOOR_TOP_W, DOOR_TOP_E,
+  DOOR_TOP_N_OPEN, DOOR_TOP_S_OPEN, DOOR_TOP_W_OPEN, DOOR_TOP_E_OPEN,
   BLOCK_STATE_COUNT
 };
 static_assert(BLOCK_STATE_COUNT <= 250, "BlockState must fit comfortably inside uint8_t");
@@ -57,8 +62,8 @@ enum class RenderLayer : uint8_t { None, Solid, Cutout, Translucent };
 constexpr size_t RENDER_LAYER_COUNT = 4;
 
 // Geometry: Cube (full block), Cross (two crossed quads for plants), Torch (thin upright stick),
-// Entity (not a block; mob/entity geometry uses it as its material id).
-enum class BlockShape : uint8_t { Cube, Cross, Torch, Entity };
+// Door (3/16-thick openable vertical panel), Entity (not a block; mob/entity geometry uses it).
+enum class BlockShape : uint8_t { Cube, Cross, Torch, Door, Entity };
 
 // Preferred mining/combat tool categories shared with ItemRegistry.
 enum class ToolCategory : uint8_t { None, Pickaxe, Axe, Shovel, Hoe, Sword };
@@ -389,6 +394,28 @@ inline const BlockProperties &blockProperties(BlockState state) {
       t[LAVA_FALL] = lfall;
     }
 
+    // Openable 2-block-tall Oak Doors (closed = solid, open = pass-through; all interactable).
+    auto makeDoor = [](bool top, bool open) {
+      BlockProperties d = mine(cube("Oak Door", tex::PLANKS, top ? tex::DOOR_OAK_TOP : tex::DOOR_OAK_BOTTOM,
+                                    tex::PLANKS, RenderLayer::Cutout),
+                               2.0f, ToolCategory::Axe, 0);
+      d.shape = BlockShape::Door;
+      d.interactable = true;
+      d.solid = !open;
+      d.lightOpacity = open ? 0 : 1;
+      return d;
+    };
+    const BlockProperties doorBotClosed = makeDoor(false, false);
+    const BlockProperties doorBotOpen = makeDoor(false, true);
+    const BlockProperties doorTopClosed = makeDoor(true, false);
+    const BlockProperties doorTopOpen = makeDoor(true, true);
+    for (int f = 0; f < 4; f++) {
+      t[static_cast<size_t>(DOOR_BOT_N) + f] = doorBotClosed;
+      t[static_cast<size_t>(DOOR_BOT_N_OPEN) + f] = doorBotOpen;
+      t[static_cast<size_t>(DOOR_TOP_N) + f] = doorTopClosed;
+      t[static_cast<size_t>(DOOR_TOP_N_OPEN) + f] = doorTopOpen;
+    }
+
     return t;
   }();
   return table[state];
@@ -446,9 +473,69 @@ inline BlockState lavaStateForLevel(int level) {
 }
 inline bool isPlant(BlockState state) { return blockProperties(state).shape == BlockShape::Cross; }
 inline bool isTorch(BlockState state) { return blockProperties(state).shape == BlockShape::Torch; }
+inline bool isDoor(BlockState state) {
+  return state >= BlockState::DOOR_BOT_N && state <= BlockState::DOOR_TOP_E_OPEN;
+}
+inline bool isDoorBottom(BlockState state) {
+  return state >= BlockState::DOOR_BOT_N && state <= BlockState::DOOR_BOT_E_OPEN;
+}
+inline bool isDoorTop(BlockState state) {
+  return state >= BlockState::DOOR_TOP_N && state <= BlockState::DOOR_TOP_E_OPEN;
+}
+inline bool isDoorOpen(BlockState state) {
+  return (state >= BlockState::DOOR_BOT_N_OPEN && state <= BlockState::DOOR_BOT_E_OPEN) ||
+         (state >= BlockState::DOOR_TOP_N_OPEN && state <= BlockState::DOOR_TOP_E_OPEN);
+}
+// Door facing: 0 = N (-Z), 1 = S (+Z), 2 = W (-X), 3 = E (+X).
+inline int doorFacing(BlockState state) {
+  if (!isDoor(state))
+    return 0;
+  return (static_cast<int>(state) - static_cast<int>(BlockState::DOOR_BOT_N)) & 3;
+}
+inline BlockState doorState(bool top, int facing, bool open) {
+  const int f = facing & 3;
+  const int base = top ? (open ? static_cast<int>(BlockState::DOOR_TOP_N_OPEN) : static_cast<int>(BlockState::DOOR_TOP_N))
+                       : (open ? static_cast<int>(BlockState::DOOR_BOT_N_OPEN) : static_cast<int>(BlockState::DOOR_BOT_N));
+  return static_cast<BlockState>(base + f);
+}
+inline BlockState doorToggle(BlockState state) {
+  if (!isDoor(state))
+    return state;
+  return doorState(isDoorTop(state), doorFacing(state), !isDoorOpen(state));
+}
+// Edge of the cell where the 3/16-thick door leaf currently sits (0=-Z, 1=+Z, 2=-X, 3=+X).
+inline int doorPanelEdge(BlockState state) {
+  const int f = doorFacing(state);
+  if (!isDoorOpen(state))
+    return f;
+  // Swing 90 deg around hinge when opened: N->E, E->S, S->W, W->N.
+  static constexpr int OPEN_EDGE[4] = {3, 2, 0, 1};
+  return OPEN_EDGE[f];
+}
 
 // Local-space selection/raycast AABB [lo, hi] within [-0.5, +0.5]^3 (-Y is up).
 inline void blockSelectionBounds(BlockState state, glm::vec3 &lo, glm::vec3 &hi) {
+  if (isDoor(state)) {
+    constexpr float THICK = 3.f / 16.f;
+    switch (doorPanelEdge(state)) {
+    case 0: // -Z edge
+      lo = {-0.5f, -0.5f, -0.5f};
+      hi = {0.5f, 0.5f, -0.5f + THICK};
+      return;
+    case 1: // +Z edge
+      lo = {-0.5f, -0.5f, 0.5f - THICK};
+      hi = {0.5f, 0.5f, 0.5f};
+      return;
+    case 2: // -X edge
+      lo = {-0.5f, -0.5f, -0.5f};
+      hi = {-0.5f + THICK, 0.5f, 0.5f};
+      return;
+    default: // +X edge
+      lo = {0.5f - THICK, -0.5f, -0.5f};
+      hi = {0.5f, 0.5f, 0.5f};
+      return;
+    }
+  }
   switch (state) {
   case BlockState::TORCH:
     lo = {-0.14f, -0.26f, -0.14f};

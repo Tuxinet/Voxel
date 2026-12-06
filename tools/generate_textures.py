@@ -569,6 +569,66 @@ def make_campfire_top():
     return img
 
 
+def make_door_tile(is_top: bool):
+    img = new_tile((0, 0, 0, 0))
+    px = img.load()
+    r = make_rng("door_top" if is_top else "door_bot")
+    frame = (158, 118, 70)
+    frame_hi = (178, 136, 84)
+    frame_lo = (116, 82, 46)
+    panel = (146, 108, 62)
+    panel_lo = (128, 92, 50)
+    iron = (78, 82, 90)
+    iron_hi = (128, 134, 144)
+    knob = (212, 182, 86)
+    knob_lo = (154, 124, 46)
+
+    for y in range(16):
+        for x in range(16):
+            grain = r.randint(-7, 7)
+            col = shade(frame, 1.0, grain)
+            # Outer dark bevel border
+            if x == 0 or x == 15 or (is_top and y == 0) or (not is_top and y == 15):
+                col = shade(frame_lo, 1.0, grain // 2)
+            elif x == 1 or x == 14 or (is_top and y == 1) or (not is_top and y == 14):
+                col = shade(frame_hi, 1.0, grain // 2)
+            elif not is_top:
+                # Bottom half: two recessed vertical oak panels with center mullion
+                if 3 <= x <= 12 and (1 <= y <= 6 or 9 <= y <= 13):
+                    if x == 7 or x == 8:
+                        col = shade(frame, 1.0, grain // 2)
+                    elif x in (3, 9) or y in (1, 9):
+                        col = shade(frame_lo, 1.0, grain // 2)
+                    elif x in (6, 12) or y in (6, 13):
+                        col = shade(frame_hi, 1.0, grain // 2)
+                    else:
+                        col = shade(panel if (x + y) % 3 != 0 else panel_lo, 1.0, grain)
+            else:
+                # Top half: 2x2 alpha-transparent cutout window panes (y=2..10, x=3..12)
+                in_win_x = (3 <= x <= 6) or (9 <= x <= 12)
+                in_win_y = (2 <= y <= 5) or (7 <= y <= 10)
+                if in_win_x and in_win_y:
+                    px[x, y] = (0, 0, 0, 0)
+                    continue
+                # Window frame shading around panes
+                if 2 <= x <= 13 and 1 <= y <= 11:
+                    if x in (2, 7, 8, 13) or y in (6, 11):
+                        col = shade(frame_lo if (x in (7, 13) or y == 11) else frame_hi, 1.0, grain // 2)
+            px[x, y] = col
+
+    # Iron hinge strap on left edge
+    hy = 3 if is_top else 11
+    for x in range(0, 3):
+        px[x, hy] = (*iron_hi, 255)
+        px[x, hy + 1] = (*iron, 255)
+    # Brass door handle on bottom of top half (right side)
+    if is_top:
+        for y in (13, 14):
+            px[12, y] = (*knob, 255)
+            px[13, y] = (*knob_lo, 255)
+    return img
+
+
 def build_blocks():
     dirt = make_dirt()
     stone = make_stone()
@@ -665,6 +725,8 @@ def build_blocks():
         ("HAY_BALE_SIDE", make_hay_side()),
         ("WOOL_WHITE", noisy_fill((236, 234, 228), 10, "wool", horiz_bias=0.3, vert_bias=0.3)),
         ("CAMPFIRE_TOP", make_campfire_top()),
+        ("DOOR_OAK_BOTTOM", make_door_tile(False)),
+        ("DOOR_OAK_TOP", make_door_tile(True)),
     ]
     return tiles
 
@@ -1200,6 +1262,33 @@ def build_items():
     add("BUCKET", draw_mask(bucket_mask, {**iron_b, "F": (96, 100, 108), "f": (72, 76, 84)}))
     add("WATER_BUCKET", draw_mask(bucket_mask, {**iron_b, "F": (48, 132, 232), "f": (118, 192, 252)}))
     add("LAVA_BUCKET", draw_mask(bucket_mask, {**iron_b, "F": (242, 112, 24), "f": (255, 224, 92)}))
+
+    # Oak Door item icon
+    door_mask = [
+        "....DDDDDDDD....",
+        "....DhhhhhhD....",
+        "....Dh.hh.hD....",
+        "....Dh.hh.hD....",
+        "....DhhhhhhD....",
+        "....Dh.hh.hD....",
+        "....Dh.hh.hD....",
+        "....DHHHHHHD....",
+        "....DHHHHKHD....",
+        "....DHhHHhHD....",
+        "....DHdHHdHD....",
+        "....DHdHHdHD....",
+        "....DHhHHhHD....",
+        "....DHHHHHHD....",
+        "....DDDDDDDD....",
+        "................",
+    ]
+    add("OAK_DOOR", draw_mask(door_mask, {
+        "h": (192, 150, 94),
+        "H": (158, 118, 70),
+        "d": (124, 88, 48),
+        "D": (92, 62, 32),
+        "K": (228, 196, 88),
+    }))
 
     return items
 
