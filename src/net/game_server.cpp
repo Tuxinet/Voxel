@@ -149,11 +149,11 @@ void GameServer::startBackground() {
 }
 
 void GameServer::stop() {
-  const bool wasRunning = running.exchange(false);
+  running.exchange(false);
   if (serverThread.joinable())
     serverThread.join();
   std::lock_guard<std::mutex> lock(stateMutex);
-  if (wasRunning || !sessions.empty())
+  if (tickCount > 0 && !cfg.worldDir.empty())
     saveWorldLocked();
   natMapper.stop();
   udp.close();

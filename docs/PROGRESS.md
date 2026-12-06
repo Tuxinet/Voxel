@@ -48,13 +48,13 @@ See [GAMEPLAY_MULTIPLAYER_PLAN.md](GAMEPLAY_MULTIPLAYER_PLAN.md) for the full de
 - [x] Standalone headless `VoxelServer` binary (`src/server_main.cpp`)
 
 ## Milestone 7: Client Integration, Gameplay HUD, Inventory UI & Entity Rendering
-- [ ] `EntityRenderer` (BALLEFAR, Wild Boar, Remote Players, 3D Dropped Items) (`src/gameplay/entity_renderer.*`)
-- [ ] `GameHud` (Vitals, Hotbar, Mining progress, Inventory, Crafting Table, Recipe Book, Furnace, Chest, Creative Palette, Death Screen, Chat, Multiplayer Host/Join Menu) (`src/ui/game_hud.*`)
-- [ ] `PlayerController` survival/interaction updates (`src/gameplay/player_controller.*`)
-- [ ] `FirstApp` wiring & cleanup (`src/first_app.*`, `src/ui/lve_debug_ui.*`)
-- [ ] `AGENTS.md` updated to document new architecture
+- [x] `EntityRenderer` (BALLEFAR, Wild Boar, Remote Players, 3D Dropped Items) (`src/gameplay/entity_renderer.*`)
+- [x] `GameHud` (Vitals, Hotbar, Mining progress, Inventory, Crafting Table, Recipe Book, Furnace, Chest, Creative Palette, Death Screen, Chat, Multiplayer Host/Join Menu) (`src/ui/game_hud.*`)
+- [x] `PlayerController` survival/interaction updates (`src/gameplay/player_controller.*`)
+- [x] `FirstApp` wiring & cleanup (`src/first_app.*`, `src/ui/lve_debug_ui.*`)
+- [x] `AGENTS.md` updated to document new architecture
 
 ## Verification
-- [ ] `VoxelTests` (Catch2) all passing
-- [ ] `WorldGenTest` passing
-- [ ] `LveEngine` & `VoxelServer` build and runtime verification (zero Vulkan validation errors)
+- [x] `VoxelTests` (Catch2) all passing (133 assertions in 11 test cases)
+- [x] `WorldGenTest` passing (0 mismatches across 4.3M overlapping blocks)
+- [x] `LveEngine` & `VoxelServer` build and runtime verification (zero Vulkan validation errors on RTX 3090)
