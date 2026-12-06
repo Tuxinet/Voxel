@@ -19,8 +19,8 @@ See [GAMEPLAY_MULTIPLAYER_PLAN.md](GAMEPLAY_MULTIPLAYER_PLAN.md) for the full de
 - [x] `CMakeLists.txt` refactored with `voxel_core` static lib, `miniupnpc`, `Catch2` (`VoxelTests`)
 
 ## Milestone 2: Blocks, Worldgen Additions & Unified Procedural Texture Pack
-- [ ] Procedural 16×16 pixel-art generator (`tools/generate_textures.py`) for `blocks.png` + `items.png`
-- [ ] `LveTextureArray` nearest magFilter + `LveTexture2D` atlas loader (`src/engine/lve_texture.*`)
+- [x] Procedural 16×16 pixel-art generator (`tools/generate_textures.py`) for `blocks.png` + `items.png`
+- [x] `LveTextureArray` nearest magFilter + `LveTexture2D` atlas loader (`src/engine/lve_texture.*`)
 - [ ] Expanded `BlockState` & `BlockProperties` (hardness, tools, harvest tier, front face, workstations)
 - [ ] `lve_chunk.cpp` front-face texture support
 - [ ] `WorldGenerator` updates (bedrock, copper ore, clay, sandstone, spruce trees) + `WorldGenTest` pass

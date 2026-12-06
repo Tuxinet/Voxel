@@ -1,20 +1,13 @@
 # Texture credits
 
-`blocks.png` is assembled by `tools/build_sheet.py` from two CC0 packs by Kenney
-(www.kenney.nl). Credit is appreciated but not required by either licence.
+`blocks.png` and `items.png` are procedurally generated 16×16 pixel-art sheets produced by
+`tools/generate_textures.py` (original procedural artwork, CC0 / public domain).
 
-**Voxel Pack** by Kenney Vleugels
-- Source: https://www.kenney.nl/assets/voxel-pack
-- License: Creative Commons Zero (CC0), http://creativecommons.org/publicdomain/zero/1.0/
+To regenerate both sheets and their C++ index headers (`src/world/block_textures.hpp` and
+`src/game/item_textures.hpp`):
 
-**Foliage Sprites** by Kenney (grass tufts and flowers; flowers recoloured by the script)
-- Source: https://www.kenney.nl/assets/foliage-sprites
-- License: Creative Commons Zero (CC0), http://creativecommons.org/publicdomain/zero/1.0/
+```sh
+python3 tools/generate_textures.py
+```
 
-From the packs' `License.txt`:
-
-> You may use these graphics in personal and commercial projects.
-> Credit (Kenney or www.kenney.nl) would be nice but is not mandatory.
-
-To rebuild the sheet: download and extract both packs, then run
-`python3 tools/build_sheet.py <Voxel Pack>/PNG/Tiles <Foliage Sprites>/PNG/Shaded`.
+The legacy Kenney CC0 tile sheet builder remains in `tools/build_sheet.py` for reference.

@@ -63,4 +63,32 @@ private:
   VkSampler sampler = VK_NULL_HANDLE;
 };
 
+// A single 2D nearest-filtered RGBA8 sRGB texture (e.g. textures/items.png for UI item icons).
+class LveTexture2D {
+public:
+  static std::unique_ptr<LveTexture2D> createFromFile(LveDevice &device, const std::string &path);
+
+  LveTexture2D(LveDevice &device, const unsigned char *rgbaPixels, uint32_t width, uint32_t height);
+  ~LveTexture2D();
+
+  LveTexture2D(const LveTexture2D &) = delete;
+  LveTexture2D &operator=(const LveTexture2D &) = delete;
+
+  uint32_t getWidth() const { return width; }
+  uint32_t getHeight() const { return height; }
+  VkImageView getImageView() const { return imageView; }
+  VkSampler getSampler() const { return sampler; }
+
+private:
+  static constexpr VkFormat FORMAT = VK_FORMAT_R8G8B8A8_SRGB;
+
+  LveDevice &lveDevice;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  VkImage image = VK_NULL_HANDLE;
+  VkDeviceMemory imageMemory = VK_NULL_HANDLE;
+  VkImageView imageView = VK_NULL_HANDLE;
+  VkSampler sampler = VK_NULL_HANDLE;
+};
+
 } // namespace lve
