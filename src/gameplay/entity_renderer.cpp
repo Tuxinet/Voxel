@@ -448,6 +448,26 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
                            const std::vector<BoatSnapshot> &boats, std::vector<EntityDraw> &drawsOut,
                            std::vector<EntityInstance> &instancesOut, std::vector<Light> &lightsOut) {
   std::map<uint64_t, glm::mat4> nextHistory;
+  std::map<uint64_t, AnimBlend> nextBlends;
+  const float dt = std::clamp(lastDt, 1e-4f, 0.1f);
+
+  // Smoothly ramps animation amplitude to 1 while `phase` is advancing and decays back to 0 when stopped.
+  auto blendAmplitude = [&](uint64_t key, float phase) -> float {
+    AnimBlend st{};
+    if (auto it = animBlends.find(key); it != animBlends.end()) {
+      st = it->second;
+      const bool moving = std::abs(phase - st.lastPhase) > 1e-4f;
+      if (moving)
+        st.amp += (1.f - st.amp) * (1.f - std::exp(-14.f * dt));
+      else
+        st.amp *= std::exp(-10.f * dt);
+      if (st.amp < 1e-3f)
+        st.amp = 0.f;
+    }
+    st.lastPhase = phase;
+    nextBlends[key] = st;
+    return st.amp;
+  };
 
   auto emitPart = [&](uint64_t key, const std::shared_ptr<ChunkMesh> &mesh, const glm::mat4 &model, glm::vec4 light,
                       glm::vec4 tint) {
@@ -465,8 +485,8 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
     const glm::mat4 root = mobRootTransform(m);
     const glm::vec4 light = entityVoxelLight(world, m.feet - glm::vec3{0.f, MobSim::heightOf(m.kind) * 0.5f, 0.f});
     const glm::vec4 tint = m.hurtTimer > 0.f ? glm::vec4{1.8f, 0.45f, 0.45f, 1.f} : glm::vec4{1.f};
-    const float swing = std::sin(m.walkPhase) * 0.55f;
     const uint64_t baseKey = (1ull << 56) | (static_cast<uint64_t>(m.id) << 8);
+    const float swing = std::sin(m.walkPhase) * 0.55f * blendAmplitude(baseKey, m.walkPhase);
 
     if (m.kind == MobKind::Ballefar) {
       emitPart(baseKey + 0, bfBody, root, light, tint);
@@ -520,14 +540,24 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
   for (const auto &rp : players) {
     if (rp.dead)
       continue;
+    bool seatedInBoat = false;
+    for (const auto &b : boats) {
+      if (b.riderPlayerId == rp.id) {
+        seatedInBoat = true;
+        break;
+      }
+    }
+    const glm::vec3 drawFeet = seatedInBoat ? (rp.feet + glm::vec3{0.f, 0.34f, 0.f}) : rp.feet;
     const glm::mat4 root =
-        glm::translate(glm::mat4(1.f), rp.feet) * glm::rotate(glm::mat4(1.f), rp.yaw, glm::vec3{0.f, 1.f, 0.f});
+        glm::translate(glm::mat4(1.f), drawFeet) * glm::rotate(glm::mat4(1.f), rp.yaw, glm::vec3{0.f, 1.f, 0.f});
     const glm::vec4 light = entityVoxelLight(world, rp.feet - glm::vec3{0.f, 1.f, 0.f});
     const glm::vec3 shirtTint = playerColorForId(rp.id);
     const glm::vec4 hurtMul = rp.hurtTimer > 0.f ? glm::vec4{1.8f, 0.45f, 0.45f, 1.f} : glm::vec4{1.f};
     const glm::vec4 shirtCol = glm::vec4(shirtTint, 1.f) * hurtMul;
-    const float swing = std::sin(rp.walkPhase) * 0.55f;
     const uint64_t baseKey = (2ull << 56) | (static_cast<uint64_t>(rp.id) << 8);
+    const float swing = seatedInBoat ? 0.f : (std::sin(rp.walkPhase) * 0.55f * blendAmplitude(baseKey, rp.walkPhase));
+    const float leftLegAngle = seatedInBoat ? 1.35f : swing;
+    const float rightLegAngle = seatedInBoat ? 1.35f : -swing;
 
     emitPart(baseKey + 0, plBody, root * glm::translate(glm::mat4(1.f), {0.f, -0.68f, 0.f}), light, shirtCol);
     const glm::mat4 headM = root * glm::translate(glm::mat4(1.f), {0.f, -1.36f, 0.f}) *
@@ -535,11 +565,11 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
     emitPart(baseKey + 1, plHead, headM, light, hurtMul);
     emitPart(baseKey + 2, plLeg,
              root * glm::translate(glm::mat4(1.f), {-0.12f, -0.68f, 0.f}) *
-                 glm::rotate(glm::mat4(1.f), swing, glm::vec3{1.f, 0.f, 0.f}),
+                 glm::rotate(glm::mat4(1.f), leftLegAngle, glm::vec3{1.f, 0.f, 0.f}),
              light, hurtMul);
     emitPart(baseKey + 3, plLeg,
              root * glm::translate(glm::mat4(1.f), {0.12f, -0.68f, 0.f}) *
-                 glm::rotate(glm::mat4(1.f), -swing, glm::vec3{1.f, 0.f, 0.f}),
+                 glm::rotate(glm::mat4(1.f), rightLegAngle, glm::vec3{1.f, 0.f, 0.f}),
              light, hurtMul);
     emitPart(baseKey + 4, plArm,
              root * glm::translate(glm::mat4(1.f), {-0.34f, -1.32f, 0.f}) *
@@ -576,9 +606,10 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
     const uint64_t baseKey = (4ull << 56) | (static_cast<uint64_t>(b.id) << 8);
 
     emitPart(baseKey + 0, boatHull, root, light, tint);
-    // Animated left & right oars sweeping forward/back and dipping in water.
-    const float sweep = std::sin(b.paddlePhase) * 0.55f;
-    const float dip = 0.28f + std::cos(b.paddlePhase) * 0.16f;
+    // Animated left & right oars sweeping forward/back and settling smoothly when parked.
+    const float oarAmp = blendAmplitude(baseKey, b.paddlePhase);
+    const float sweep = std::sin(b.paddlePhase) * 0.55f * oarAmp;
+    const float dip = 0.28f + std::cos(b.paddlePhase) * 0.16f * oarAmp;
     const glm::mat4 rightOar = root * glm::translate(glm::mat4(1.f), {0.64f, -0.44f, 0.08f}) *
                                glm::rotate(glm::mat4(1.f), sweep, glm::vec3{0.f, 1.f, 0.f}) *
                                glm::rotate(glm::mat4(1.f), dip, glm::vec3{0.f, 0.f, 1.f});
@@ -592,6 +623,7 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
   }
 
   previousTransforms = std::move(nextHistory);
+  animBlends = std::move(nextBlends);
 }
 
 } // namespace lve

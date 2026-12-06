@@ -36,7 +36,10 @@ public:
 
   EntityRenderer(LveDevice &device, LveUploadQueue &uploadQueue);
 
-  void advanceClock(float dt) { clock += dt; }
+  void advanceClock(float dt) {
+    lastDt = dt;
+    clock += dt;
+  }
 
   // Raycast client-side against current mob snapshots so left-click picks the targeted mob id.
   static std::optional<std::pair<uint32_t, float>> raycastMobs(const std::vector<MobSnapshot> &mobs, glm::vec3 origin,
@@ -80,7 +83,13 @@ private:
 
   // Motion-vector previous-frame transform history (keyed by unique tagged entity key).
   std::map<uint64_t, glm::mat4> previousTransforms;
+  struct AnimBlend {
+    float lastPhase = 0.f;
+    float amp = 0.f;
+  };
+  std::map<uint64_t, AnimBlend> animBlends;
   float clock = 0.f;
+  float lastDt = 1.f / 60.f;
 };
 
 } // namespace lve
