@@ -1,0 +1,144 @@
+#pragma once
+
+#include "game/block_entity.hpp"
+#include "game/dropped_items.hpp"
+#include "game/inventory.hpp"
+#include "game/mob_sim.hpp"
+#include "game/player_vitals.hpp"
+#include "local_transport.hpp"
+#include "protocol.hpp"
+#include "udp_transport.hpp"
+
+// std
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace lve {
+
+// Network client replica talking to either an embedded GameServer (LocalTransportPair)
+// or a remote host over dual-stack UDP (UdpTransport).
+class GameClient {
+public:
+  enum class State : uint8_t { Disconnected, Connecting, Connected, Failed };
+
+  GameClient() = default;
+  ~GameClient() { disconnect(); }
+
+  void connectLocal(std::shared_ptr<LocalTransportPair> pair, const std::string &username);
+  bool connectRemote(const std::string &host, uint16_t port, const std::string &username);
+  void disconnect();
+
+  void poll(float dt);
+
+  State state() const { return connState; }
+  bool isLocal() const { return localPair != nullptr; }
+  bool isConnected() const { return connState == State::Connected; }
+  const std::string &statusMessage() const { return statusMsg; }
+  const std::string &connectedAddress() const { return remoteAddr; }
+  uint32_t selfPlayerId() const { return playerId; }
+  int32_t worldSeed() const { return seed; }
+  float worldTimeOfDay() const { return timeOfDay; }
+  bool hasServerTime() const { return receivedTime; }
+
+  // Authoritative local player replica.
+  const Inventory &inventory() const { return inv; }
+  Inventory &inventoryMut() { return inv; }
+  const PlayerVitals &vitals() const { return vit; }
+  bool isCreative() const { return creative; }
+
+  // Open container replica.
+  OpenContainerKind openContainer() const { return containerKind; }
+  glm::ivec3 openContainerPos() const { return containerPos; }
+  const std::array<ItemStack, 9> &craftGrid() const { return craft; }
+  const FurnaceState &furnaceState() const { return furnace; }
+  const ChestState &chestState() const { return chest; }
+
+  // Open local player 2x2 inventory screen immediately (does not need server block).
+  void openPlayerInventoryLocally() {
+    if (containerKind == OpenContainerKind::None)
+      containerKind = OpenContainerKind::PlayerInventory;
+  }
+
+  // World & entity replicas.
+  const std::vector<RemotePlayerSnapshot> &remotePlayers() const { return remotes; }
+  const std::vector<MobSnapshot> &mobs() const { return mobSnaps; }
+  const std::vector<DroppedItem> &droppedItems() const { return drops; }
+  const std::vector<ChatLine> &chatLog() const { return chat; }
+
+  // One-shot world events drained by FirstApp each frame.
+  struct TeleportEvent {
+    glm::vec3 feet{0.f};
+    glm::vec3 rotation{0.f};
+  };
+  std::optional<int32_t> takeWorldReset();
+  std::optional<TeleportEvent> takeTeleport();
+  std::vector<std::pair<glm::ivec3, BlockState>> takeBlockUpdates();
+
+  // Outgoing actions (Client -> Server).
+  void sendMove(glm::vec3 feet, glm::vec3 rot, bool onGround, bool inWater, bool eyesUnderwater, bool sprinting,
+                bool jumped);
+  void sendBreakBlock(glm::ivec3 pos);
+  void sendPlaceBlock(glm::ivec3 pos);
+  void sendInteractBlock(glm::ivec3 pos);
+  void sendAttackMob(uint32_t mobId);
+  void sendEatHeld();
+  void sendDropHeld(bool dropAll);
+  void sendSelectHotbar(uint8_t slot);
+  void sendSlotClick(SlotRegion region, uint8_t index, ClickAction action);
+  void sendCraftTake(bool shiftAll);
+  void sendCloseContainer();
+  void sendCreativeGive(ItemId id, uint16_t count);
+  void sendSetCreative(bool creativeMode);
+  void sendRespawn();
+  void sendChat(const std::string &text);
+  void sendAdminResetWorld(int32_t newSeed);
+  void sendAdminSaveWorld();
+  void sendAdminTeleport(int32_t x, int32_t z);
+  void sendAdminSetTime(float tod, bool paused, float dayLenMinutes);
+
+private:
+  void send(Channel channel, const std::vector<uint8_t> &payload);
+  void sendHello();
+  void handlePacket(const std::vector<uint8_t> &payload);
+
+  std::shared_ptr<LocalTransportPair> localPair;
+  UdpTransport udp;
+
+  State connState = State::Disconnected;
+  std::string user;
+  std::string remoteAddr;
+  std::string statusMsg;
+  float connectTimer = 0.f;
+  float helloRetryTimer = 0.f;
+  float moveSendTimer = 0.f;
+
+  uint32_t playerId = 0;
+  int32_t seed = 1337;
+  float timeOfDay = 10.f;
+  bool receivedTime = false;
+  bool creative = false;
+  Inventory inv{};
+  PlayerVitals vit{};
+
+  OpenContainerKind containerKind = OpenContainerKind::None;
+  glm::ivec3 containerPos{0};
+  std::array<ItemStack, 9> craft{};
+  FurnaceState furnace{};
+  ChestState chest{};
+
+  std::vector<RemotePlayerSnapshot> remotes;
+  std::vector<MobSnapshot> mobSnaps;
+  std::vector<DroppedItem> drops;
+  std::vector<ChatLine> chat;
+
+  std::optional<int32_t> pendingWorldReset;
+  std::optional<TeleportEvent> pendingTeleport;
+  std::vector<std::pair<glm::ivec3, BlockState>> pendingBlockUpdates;
+};
+
+} // namespace lve

@@ -1,0 +1,490 @@
+#include "game_client.hpp"
+
+#include "binary_codec.hpp"
+
+// std
+#include <algorithm>
+#include <iostream>
+
+namespace lve {
+
+void GameClient::disconnect() {
+  if (localPair) {
+    localPair->disconnect();
+    localPair.reset();
+  }
+  udp.close();
+  connState = State::Disconnected;
+  remotes.clear();
+  mobSnaps.clear();
+  drops.clear();
+  containerKind = OpenContainerKind::None;
+  craft.fill({});
+  pendingBlockUpdates.clear();
+  pendingWorldReset.reset();
+  pendingTeleport.reset();
+}
+
+void GameClient::connectLocal(std::shared_ptr<LocalTransportPair> pair, const std::string &username) {
+  disconnect();
+  localPair = std::move(pair);
+  user = username.empty() ? "Player" : username;
+  remoteAddr = "local";
+  statusMsg = "Connecting...";
+  connState = State::Connecting;
+  connectTimer = 0.f;
+  helloRetryTimer = 0.f;
+  localPair->connect();
+  sendHello();
+}
+
+bool GameClient::connectRemote(const std::string &host, uint16_t port, const std::string &username) {
+  disconnect();
+  user = username.empty() ? "Player" : username;
+  remoteAddr = host + ":" + std::to_string(port);
+  if (!udp.connect(host, port)) {
+    connState = State::Failed;
+    statusMsg = "Could not resolve or connect to " + remoteAddr;
+    return false;
+  }
+  connState = State::Connecting;
+  statusMsg = "Connecting to " + remoteAddr + "...";
+  connectTimer = 0.f;
+  helloRetryTimer = 0.f;
+  sendHello();
+  return true;
+}
+
+void GameClient::send(Channel channel, const std::vector<uint8_t> &payload) {
+  if (localPair)
+    localPair->sendToServer(payload);
+  else if (udp.isOpen())
+    udp.send(UdpTransport::SERVER_PEER_ID, channel, payload);
+}
+
+void GameClient::sendHello() {
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_Hello));
+  w.writeU16(PROTOCOL_VERSION);
+  w.writeString(user);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::poll(float dt) {
+  for (auto &line : chat)
+    line.age += dt;
+  if (chat.size() > 64)
+    chat.erase(chat.begin(), chat.begin() + static_cast<ptrdiff_t>(chat.size() - 64));
+
+  if (connState == State::Connecting) {
+    connectTimer += dt;
+    helloRetryTimer += dt;
+    if (!localPair && helloRetryTimer >= 1.5f) {
+      helloRetryTimer = 0.f;
+      sendHello();
+    }
+    if (connectTimer >= 8.f) {
+      statusMsg = "Connection timed out (" + remoteAddr + ")";
+      disconnect();
+      connState = State::Failed;
+      return;
+    }
+  }
+
+  std::vector<TransportEvent> events;
+  if (localPair)
+    localPair->pollClient(events);
+  else if (udp.isOpen())
+    udp.poll(events);
+
+  for (const auto &ev : events) {
+    if (ev.type == TransportEvent::Type::Disconnected) {
+      statusMsg = "Disconnected from server";
+      connState = State::Disconnected;
+      remotes.clear();
+      mobSnaps.clear();
+      drops.clear();
+      return;
+    }
+    if (ev.type == TransportEvent::Type::Packet)
+      handlePacket(ev.payload);
+  }
+}
+
+void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
+  if (payload.empty())
+    return;
+  ByteReader r(payload);
+  const auto type = static_cast<PacketType>(r.readU8());
+
+  switch (type) {
+  case PacketType::S2C_Welcome: {
+    playerId = r.readU32();
+    seed = r.readI32();
+    timeOfDay = r.readF32();
+    receivedTime = true;
+    const glm::vec3 feet = r.readVec3();
+    const glm::vec3 rot = r.readVec3();
+    creative = r.readBool();
+    if (!r.ok())
+      break;
+    connState = State::Connected;
+    statusMsg = "Connected to " + remoteAddr;
+    pendingWorldReset = seed;
+    pendingTeleport = TeleportEvent{feet, rot};
+    break;
+  }
+
+  case PacketType::S2C_WorldEditsBatch: {
+    const uint16_t count = r.readU16();
+    for (uint16_t i = 0; i < count && r.ok(); i++) {
+      const glm::ivec3 pos = r.readIVec3();
+      const uint8_t b = r.readU8();
+      if (r.ok() && b < static_cast<uint8_t>(BlockState::BLOCK_STATE_COUNT))
+        pendingBlockUpdates.emplace_back(pos, static_cast<BlockState>(b));
+    }
+    break;
+  }
+
+  case PacketType::S2C_BlockUpdate: {
+    const glm::ivec3 pos = r.readIVec3();
+    const uint8_t b = r.readU8();
+    if (r.ok() && b < static_cast<uint8_t>(BlockState::BLOCK_STATE_COUNT))
+      pendingBlockUpdates.emplace_back(pos, static_cast<BlockState>(b));
+    break;
+  }
+
+  case PacketType::S2C_SelfState: {
+    const bool cr = r.readBool();
+    const PlayerVitals v = r.readVitals();
+    const Inventory i = r.readInventory();
+    if (!r.ok())
+      break;
+    creative = cr;
+    vit = v;
+    inv = i;
+    break;
+  }
+
+  case PacketType::S2C_TeleportSelf: {
+    const glm::vec3 feet = r.readVec3();
+    const glm::vec3 rot = r.readVec3();
+    if (r.ok())
+      pendingTeleport = TeleportEvent{feet, rot};
+    break;
+  }
+
+  case PacketType::S2C_ContainerState: {
+    const auto kind = static_cast<OpenContainerKind>(r.readU8());
+    const glm::ivec3 pos = r.readIVec3();
+    std::array<ItemStack, 9> g{};
+    for (auto &s : g)
+      s = r.readStack();
+    FurnaceState f{};
+    ChestState c{};
+    if (kind == OpenContainerKind::Furnace)
+      f = r.readFurnace();
+    else if (kind == OpenContainerKind::Chest)
+      c = r.readChest();
+    if (!r.ok())
+      break;
+    containerKind = kind;
+    containerPos = pos;
+    craft = g;
+    if (kind == OpenContainerKind::Furnace)
+      furnace = f;
+    else if (kind == OpenContainerKind::Chest)
+      chest = c;
+    break;
+  }
+
+  case PacketType::S2C_RemotePlayers: {
+    const uint16_t count = r.readU16();
+    std::vector<RemotePlayerSnapshot> next;
+    next.reserve(count);
+    for (uint16_t i = 0; i < count && r.ok(); i++) {
+      RemotePlayerSnapshot rp{};
+      rp.id = r.readU32();
+      rp.name = r.readString();
+      rp.feet = r.readVec3();
+      rp.yaw = r.readF32();
+      rp.pitch = r.readF32();
+      rp.walkPhase = r.readF32();
+      rp.hurtTimer = r.readF32();
+      const uint16_t heldId = r.readU16();
+      rp.heldItem = heldId < static_cast<uint16_t>(ItemId::ITEM_COUNT) ? static_cast<ItemId>(heldId) : ItemId::NONE;
+      rp.dead = r.readBool();
+      if (r.ok())
+        next.push_back(std::move(rp));
+    }
+    if (r.ok())
+      remotes = std::move(next);
+    break;
+  }
+
+  case PacketType::S2C_MobSnapshots: {
+    const uint16_t count = r.readU16();
+    std::vector<MobSnapshot> next;
+    next.reserve(count);
+    for (uint16_t i = 0; i < count && r.ok(); i++)
+      next.push_back(r.readMob());
+    if (r.ok())
+      mobSnaps = std::move(next);
+    break;
+  }
+
+  case PacketType::S2C_DroppedItems: {
+    const uint16_t count = r.readU16();
+    std::vector<DroppedItem> next;
+    next.reserve(count);
+    for (uint16_t i = 0; i < count && r.ok(); i++)
+      next.push_back(r.readDroppedItem());
+    if (r.ok())
+      drops = std::move(next);
+    break;
+  }
+
+  case PacketType::S2C_WorldTime: {
+    const float tod = r.readF32();
+    if (r.ok()) {
+      timeOfDay = tod;
+      receivedTime = true;
+    }
+    break;
+  }
+
+  case PacketType::S2C_Chat: {
+    const std::string sender = r.readString();
+    const std::string text = r.readString();
+    if (r.ok())
+      chat.push_back(ChatLine{sender, text, 0.f});
+    break;
+  }
+
+  case PacketType::S2C_WorldReset: {
+    const int32_t newSeed = r.readI32();
+    const glm::vec3 sp = r.readVec3();
+    if (r.ok()) {
+      seed = newSeed;
+      pendingWorldReset = newSeed;
+      pendingTeleport = TeleportEvent{sp, {-0.2f, 1.5707963f, 0.f}};
+      pendingBlockUpdates.clear();
+      containerKind = OpenContainerKind::None;
+    }
+    break;
+  }
+
+  case PacketType::S2C_Reject: {
+    const std::string reason = r.readString();
+    statusMsg = "Disconnected: " + reason;
+    disconnect();
+    connState = State::Failed;
+    break;
+  }
+
+  default:
+    break;
+  }
+}
+
+std::optional<int32_t> GameClient::takeWorldReset() {
+  auto out = pendingWorldReset;
+  pendingWorldReset.reset();
+  return out;
+}
+
+std::optional<GameClient::TeleportEvent> GameClient::takeTeleport() {
+  auto out = pendingTeleport;
+  pendingTeleport.reset();
+  return out;
+}
+
+std::vector<std::pair<glm::ivec3, BlockState>> GameClient::takeBlockUpdates() {
+  auto out = std::move(pendingBlockUpdates);
+  pendingBlockUpdates.clear();
+  return out;
+}
+
+void GameClient::sendMove(glm::vec3 feet, glm::vec3 rot, bool onGround, bool inWater, bool eyesUnderwater,
+                          bool sprinting, bool jumped) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_PlayerMove));
+  w.writeVec3(feet);
+  w.writeVec3(rot);
+  w.writeBool(onGround);
+  w.writeBool(inWater);
+  w.writeBool(eyesUnderwater);
+  w.writeBool(sprinting);
+  w.writeBool(jumped);
+  send(Channel::Unreliable, w.buf);
+}
+
+void GameClient::sendBreakBlock(glm::ivec3 pos) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_BreakBlock));
+  w.writeIVec3(pos);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendPlaceBlock(glm::ivec3 pos) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_PlaceBlock));
+  w.writeIVec3(pos);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendInteractBlock(glm::ivec3 pos) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_InteractBlock));
+  w.writeIVec3(pos);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendAttackMob(uint32_t mobId) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_AttackMob));
+  w.writeU32(mobId);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendEatHeld() {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_EatHeld));
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendDropHeld(bool dropAll) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_DropHeld));
+  w.writeBool(dropAll);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendSelectHotbar(uint8_t slot) {
+  inv.selectedHotbar = slot % Inventory::HOTBAR_SIZE;
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_SelectHotbar));
+  w.writeU8(inv.selectedHotbar);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendSlotClick(SlotRegion region, uint8_t index, ClickAction action) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_SlotClick));
+  w.writeU8(static_cast<uint8_t>(region));
+  w.writeU8(index);
+  w.writeU8(static_cast<uint8_t>(action));
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendCraftTake(bool shiftAll) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_CraftTake));
+  w.writeBool(shiftAll);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendCloseContainer() {
+  containerKind = OpenContainerKind::None;
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_CloseContainer));
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendCreativeGive(ItemId id, uint16_t count) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_CreativeGive));
+  w.writeU16(static_cast<uint16_t>(id));
+  w.writeU16(count);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendSetCreative(bool creativeMode) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_SetCreative));
+  w.writeBool(creativeMode);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendRespawn() {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_Respawn));
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendChat(const std::string &text) {
+  if (!isConnected() || text.empty())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_Chat));
+  w.writeString(text);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendAdminResetWorld(int32_t newSeed) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_AdminResetWorld));
+  w.writeI32(newSeed);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendAdminSaveWorld() {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_AdminSaveWorld));
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendAdminTeleport(int32_t x, int32_t z) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_AdminTeleport));
+  w.writeI32(x);
+  w.writeI32(z);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendAdminSetTime(float tod, bool paused, float dayLenMinutes) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_AdminSetTime));
+  w.writeF32(tod);
+  w.writeBool(paused);
+  w.writeF32(dayLenMinutes);
+  send(Channel::Reliable, w.buf);
+}
+
+} // namespace lve

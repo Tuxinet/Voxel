@@ -44,8 +44,8 @@ See [GAMEPLAY_MULTIPLAYER_PLAN.md](GAMEPLAY_MULTIPLAYER_PLAN.md) for the full de
 - [x] `BinaryCodec` & `Protocol` (`src/net/binary_codec.hpp`, `src/net/protocol.hpp`)
 - [x] `LocalTransport` & dual-stack reliable `UdpTransport` (`src/net/*transport*`)
 - [x] `NatMapper` (UPnP IGD via `miniupnpc` + raw NAT-PMP + LAN/IPv6 + CGNAT warning) (`src/net/nat_mapper.*`)
-- [ ] Authoritative `GameServer` (20 TPS, runtime listen hosting) & `GameClient` (`src/net/game_server.*`, `src/net/game_client.*`)
-- [ ] Standalone headless `VoxelServer` binary (`src/server_main.cpp`)
+- [x] Authoritative `GameServer` (20 TPS, runtime listen hosting) & `GameClient` (`src/net/game_server.*`, `src/net/game_client.*`)
+- [x] Standalone headless `VoxelServer` binary (`src/server_main.cpp`)
 
 ## Milestone 7: Client Integration, Gameplay HUD, Inventory UI & Entity Rendering
 - [ ] `EntityRenderer` (BALLEFAR, Wild Boar, Remote Players, 3D Dropped Items) (`src/gameplay/entity_renderer.*`)
