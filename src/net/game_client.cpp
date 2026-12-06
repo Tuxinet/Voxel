@@ -4,9 +4,23 @@
 
 // std
 #include <algorithm>
+#include <cmath>
 #include <iostream>
+#include <unordered_set>
 
 namespace lve {
+
+namespace {
+float lerpAngle(float a, float b, float t) {
+  constexpr float PI = 3.14159265358979323846f;
+  constexpr float TWO_PI = 6.28318530717958647692f;
+  float diff = std::fmod(b - a + PI, TWO_PI);
+  if (diff < 0.f)
+    diff += TWO_PI;
+  diff -= PI;
+  return a + diff * t;
+}
+} // namespace
 
 void GameClient::disconnect() {
   if (localPair) {
@@ -18,6 +32,10 @@ void GameClient::disconnect() {
   remotes.clear();
   mobSnaps.clear();
   drops.clear();
+  remoteTracks.clear();
+  mobTracks.clear();
+  dropTracks.clear();
+  remoteSinceSnap = mobSinceSnap = dropSinceSnap = 0.05f;
   containerKind = OpenContainerKind::None;
   craft.fill({});
   pendingBlockUpdates.clear();
@@ -104,10 +122,62 @@ void GameClient::poll(float dt) {
       remotes.clear();
       mobSnaps.clear();
       drops.clear();
+      remoteTracks.clear();
+      mobTracks.clear();
+      dropTracks.clear();
       return;
     }
     if (ev.type == TransportEvent::Type::Packet)
       handlePacket(ev.payload);
+  }
+
+  updateEntityInterpolation(dt);
+}
+
+void GameClient::updateEntityInterpolation(float dt) {
+  remoteSinceSnap = std::min(remoteSinceSnap + dt, 0.5f);
+  mobSinceSnap = std::min(mobSinceSnap + dt, 0.5f);
+  dropSinceSnap = std::min(dropSinceSnap + dt, 0.5f);
+
+  remotes.clear();
+  remotes.reserve(remoteTracks.size());
+  for (auto &[id, tr] : remoteTracks) {
+    tr.elapsed += dt;
+    const float t = tr.duration > 1e-4f ? std::clamp(tr.elapsed / tr.duration, 0.f, 1.f) : 1.f;
+    tr.rendered = tr.target;
+    tr.rendered.feet = glm::mix(tr.prev.feet, tr.target.feet, t);
+    tr.rendered.yaw = lerpAngle(tr.prev.yaw, tr.target.yaw, t);
+    tr.rendered.pitch = glm::mix(tr.prev.pitch, tr.target.pitch, t);
+    tr.rendered.walkPhase = glm::mix(tr.prev.walkPhase, tr.target.walkPhase, t);
+    tr.rendered.hurtTimer = std::max(0.f, glm::mix(tr.prev.hurtTimer, tr.target.hurtTimer, t));
+    remotes.push_back(tr.rendered);
+  }
+
+  mobSnaps.clear();
+  mobSnaps.reserve(mobTracks.size());
+  for (auto &[id, tr] : mobTracks) {
+    tr.elapsed += dt;
+    const float t = tr.duration > 1e-4f ? std::clamp(tr.elapsed / tr.duration, 0.f, 1.f) : 1.f;
+    tr.rendered = tr.target;
+    tr.rendered.feet = glm::mix(tr.prev.feet, tr.target.feet, t);
+    tr.rendered.yaw = lerpAngle(tr.prev.yaw, tr.target.yaw, t);
+    tr.rendered.headYaw = lerpAngle(tr.prev.headYaw, tr.target.headYaw, t);
+    tr.rendered.walkPhase = glm::mix(tr.prev.walkPhase, tr.target.walkPhase, t);
+    tr.rendered.lighterRaise = glm::mix(tr.prev.lighterRaise, tr.target.lighterRaise, t);
+    tr.rendered.hurtTimer = std::max(0.f, glm::mix(tr.prev.hurtTimer, tr.target.hurtTimer, t));
+    if (tr.prev.deathTimer >= 0.f && tr.target.deathTimer >= 0.f)
+      tr.rendered.deathTimer = glm::mix(tr.prev.deathTimer, tr.target.deathTimer, t);
+    mobSnaps.push_back(tr.rendered);
+  }
+
+  drops.clear();
+  drops.reserve(dropTracks.size());
+  for (auto &[id, tr] : dropTracks) {
+    tr.elapsed += dt;
+    const float t = tr.duration > 1e-4f ? std::clamp(tr.elapsed / tr.duration, 0.f, 1.f) : 1.f;
+    tr.rendered = tr.target;
+    tr.rendered.pos = glm::mix(tr.prev.pos, tr.target.pos, t);
+    drops.push_back(tr.rendered);
   }
 }
 
@@ -217,8 +287,30 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
       if (r.ok())
         next.push_back(std::move(rp));
     }
-    if (r.ok())
-      remotes = std::move(next);
+    if (r.ok()) {
+      const float interval = std::clamp(remoteSinceSnap, 0.035f, 0.12f);
+      remoteSinceSnap = 0.f;
+      std::unordered_set<uint32_t> seen;
+      seen.reserve(next.size());
+      for (const auto &rp : next) {
+        seen.insert(rp.id);
+        auto it = remoteTracks.find(rp.id);
+        if (it == remoteTracks.end() || glm::distance(it->second.rendered.feet, rp.feet) > 6.f) {
+          remoteTracks[rp.id] = InterpTrack<RemotePlayerSnapshot>{rp, rp, rp, 0.f, interval};
+        } else {
+          it->second.prev = it->second.rendered;
+          it->second.target = rp;
+          it->second.elapsed = 0.f;
+          it->second.duration = interval;
+        }
+      }
+      for (auto it = remoteTracks.begin(); it != remoteTracks.end();) {
+        if (!seen.count(it->first))
+          it = remoteTracks.erase(it);
+        else
+          ++it;
+      }
+    }
     break;
   }
 
@@ -228,8 +320,30 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
     next.reserve(count);
     for (uint16_t i = 0; i < count && r.ok(); i++)
       next.push_back(r.readMob());
-    if (r.ok())
-      mobSnaps = std::move(next);
+    if (r.ok()) {
+      const float interval = std::clamp(mobSinceSnap, 0.035f, 0.12f);
+      mobSinceSnap = 0.f;
+      std::unordered_set<uint32_t> seen;
+      seen.reserve(next.size());
+      for (const auto &m : next) {
+        seen.insert(m.id);
+        auto it = mobTracks.find(m.id);
+        if (it == mobTracks.end() || glm::distance(it->second.rendered.feet, m.feet) > 6.f) {
+          mobTracks[m.id] = InterpTrack<MobSnapshot>{m, m, m, 0.f, interval};
+        } else {
+          it->second.prev = it->second.rendered;
+          it->second.target = m;
+          it->second.elapsed = 0.f;
+          it->second.duration = interval;
+        }
+      }
+      for (auto it = mobTracks.begin(); it != mobTracks.end();) {
+        if (!seen.count(it->first))
+          it = mobTracks.erase(it);
+        else
+          ++it;
+      }
+    }
     break;
   }
 
@@ -239,8 +353,30 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
     next.reserve(count);
     for (uint16_t i = 0; i < count && r.ok(); i++)
       next.push_back(r.readDroppedItem());
-    if (r.ok())
-      drops = std::move(next);
+    if (r.ok()) {
+      const float interval = std::clamp(dropSinceSnap, 0.035f, 0.12f);
+      dropSinceSnap = 0.f;
+      std::unordered_set<uint32_t> seen;
+      seen.reserve(next.size());
+      for (const auto &d : next) {
+        seen.insert(d.id);
+        auto it = dropTracks.find(d.id);
+        if (it == dropTracks.end() || glm::distance(it->second.rendered.pos, d.pos) > 6.f) {
+          dropTracks[d.id] = InterpTrack<DroppedItem>{d, d, d, 0.f, interval};
+        } else {
+          it->second.prev = it->second.rendered;
+          it->second.target = d;
+          it->second.elapsed = 0.f;
+          it->second.duration = interval;
+        }
+      }
+      for (auto it = dropTracks.begin(); it != dropTracks.end();) {
+        if (!seen.count(it->first))
+          it = dropTracks.erase(it);
+        else
+          ++it;
+      }
+    }
     break;
   }
 

@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -105,6 +106,16 @@ private:
   void send(Channel channel, const std::vector<uint8_t> &payload);
   void sendHello();
   void handlePacket(const std::vector<uint8_t> &payload);
+  void updateEntityInterpolation(float dt);
+
+  template <typename T>
+  struct InterpTrack {
+    T prev{};
+    T target{};
+    T rendered{};
+    float elapsed = 0.f;
+    float duration = 0.05f;
+  };
 
   std::shared_ptr<LocalTransportPair> localPair;
   UdpTransport udp;
@@ -134,6 +145,12 @@ private:
   std::vector<RemotePlayerSnapshot> remotes;
   std::vector<MobSnapshot> mobSnaps;
   std::vector<DroppedItem> drops;
+  std::unordered_map<uint32_t, InterpTrack<RemotePlayerSnapshot>> remoteTracks;
+  std::unordered_map<uint32_t, InterpTrack<MobSnapshot>> mobTracks;
+  std::unordered_map<uint32_t, InterpTrack<DroppedItem>> dropTracks;
+  float remoteSinceSnap = 0.05f;
+  float mobSinceSnap = 0.05f;
+  float dropSinceSnap = 0.05f;
   std::vector<ChatLine> chat;
 
   std::optional<int32_t> pendingWorldReset;
