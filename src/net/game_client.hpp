@@ -147,7 +147,10 @@ private:
   uint32_t playerId = 0;
   int32_t seed = 1337;
   Dimension currentDimension = Dimension::Overworld;
+  // Server clock, advanced locally between S2C_WorldTime syncs (every 2 s).
   float timeOfDay = 10.f;
+  bool timePaused = false;
+  float dayLengthMinutes = 20.f;
   bool receivedTime = false;
   bool creative = false;
   Inventory inv{};

@@ -50,6 +50,15 @@ std::shared_ptr<LocalTransportPair> GameServer::attachLocalClient() {
   return localTransport;
 }
 
+std::vector<uint8_t> GameServer::worldTimePacket() const {
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::S2C_WorldTime));
+  w.writeF32(timeOfDay);
+  w.writeBool(cfg.timePaused);
+  w.writeF32(cfg.dayLengthMinutes);
+  return w.buf;
+}
+
 void GameServer::loadWorldIfPresent() {
   if (cfg.worldDir.empty())
     return;
@@ -79,7 +88,8 @@ void GameServer::loadWorldIfPresent() {
   restoreDim(dim(Dimension::BallefarGarage), Dimension::BallefarGarage, loaded.garage.edits, loaded.garage.blockEntities,
              loaded.garage.droppedItems, loaded.garage.boats);
 
-  timeOfDay = loaded.timeOfDay;
+  if (!cfg.initialTimeOverridesSave)
+    timeOfDay = loaded.timeOfDay;
   tickCount = loaded.tickCount;
   savedPlayers = std::move(loaded.players);
   std::cout << "[Server] Loaded world from " << cfg.worldDir << " (seed=" << loaded.seed
@@ -677,6 +687,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
       w.writeBool(p.creative);
       w.writeU8(static_cast<uint8_t>(p.dimension));
       sendToPeer(peer, isLocal, Channel::Reliable, w.buf);
+      sendToPeer(peer, isLocal, Channel::Reliable, worldTimePacket());
     }
 
     // Stream existing block edits for the player's current dimension.
@@ -1141,6 +1152,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     timeOfDay = std::fmod(std::max(0.f, tod), 24.f);
     cfg.timePaused = paused;
     cfg.dayLengthMinutes = std::max(0.5f, dayLen);
+    broadcast(Channel::Reliable, worldTimePacket());
     break;
   }
 
@@ -1580,10 +1592,7 @@ void GameServer::tickOnce(float dt) {
   timeSyncTimer += dt;
   if (timeSyncTimer >= 2.f) {
     timeSyncTimer = 0.f;
-    ByteWriter w;
-    w.writeU8(static_cast<uint8_t>(PacketType::S2C_WorldTime));
-    w.writeF32(timeOfDay);
-    broadcast(Channel::Unreliable, w.buf);
+    broadcast(Channel::Unreliable, worldTimePacket());
   }
 
   // Periodic autosave.

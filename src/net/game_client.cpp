@@ -93,6 +93,9 @@ void GameClient::sendHello() {
 }
 
 void GameClient::poll(float dt) {
+  if (receivedTime && !timePaused && dayLengthMinutes > 0.f)
+    timeOfDay = std::fmod(timeOfDay + dt * 24.f / (dayLengthMinutes * 60.f), 24.f);
+
   for (auto &line : chat)
     line.age += dt;
   if (chat.size() > 64)
@@ -423,6 +426,14 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
       timeOfDay = tod;
       receivedTime = true;
     }
+    if (r.remaining() >= 5) {
+      const bool paused = r.readBool();
+      const float dayLen = r.readF32();
+      if (r.ok()) {
+        timePaused = paused;
+        dayLengthMinutes = dayLen;
+      }
+    }
     break;
   }
 
@@ -734,6 +745,10 @@ void GameClient::sendAdminSetTime(float tod, bool paused, float dayLenMinutes) {
   w.writeBool(paused);
   w.writeF32(dayLenMinutes);
   send(Channel::Reliable, w.buf);
+  // Apply right away so the host's sky follows the slider without waiting for the server echo.
+  timeOfDay = std::fmod(std::max(0.f, tod), 24.f);
+  timePaused = paused;
+  dayLengthMinutes = std::max(0.5f, dayLenMinutes);
 }
 
 void GameClient::sendPlaceBoat(glm::vec3 pos, float yaw) {

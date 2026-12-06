@@ -37,6 +37,7 @@ struct ServerConfig {
   float dayLengthMinutes = 20.f;
   bool timePaused = false;
   float initialTimeOfDay = 10.f;
+  bool initialTimeOverridesSave = false; // VOXEL_TIME: ignore the time stored in the world save
 };
 
 // Authoritative 20 TPS voxel survival server.
@@ -148,6 +149,7 @@ private:
   void sendContainerState(const PlayerSession &p);
   void syncContainerViewers(Dimension d, glm::ivec3 pos);
   void broadcastSnapshots();
+  std::vector<uint8_t> worldTimePacket() const;
 
   void loadWorldIfPresent();
   bool saveWorldLocked();

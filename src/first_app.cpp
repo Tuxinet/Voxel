@@ -205,6 +205,7 @@ void FirstApp::run() {
   serverCfg.initialTimeOfDay = settings.timeOfDay;
   serverCfg.dayLengthMinutes = settings.dayLengthMinutes;
   serverCfg.timePaused = settings.timePaused;
+  serverCfg.initialTimeOverridesSave = std::getenv("VOXEL_TIME") != nullptr;
 
   auto localServer = std::make_unique<GameServer>(serverCfg);
   if (std::getenv("VOXEL_MOB_TEST"))
@@ -548,8 +549,8 @@ void FirstApp::run() {
     const float aspect = lveRenderer.getAspectRatio();
     camera.setPerspectiveProjection(glm::radians(settings.fovDegrees + sprintFovOffset), aspect, 0.1f, 10000.f);
 
-    // Sync world time (authoritative from remote server, or smoothly advanced locally).
-    if (!client.isLocal() && client.hasServerTime()) {
+    // World time is the server's (embedded or remote), advanced smoothly by the client between syncs.
+    if (client.hasServerTime()) {
       settings.timeOfDay = client.worldTimeOfDay();
     } else if (!settings.timePaused) {
       settings.timeOfDay = std::fmod(settings.timeOfDay + frameTime * 24.f / (settings.dayLengthMinutes * 60.f), 24.f);

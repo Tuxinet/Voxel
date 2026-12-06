@@ -5,6 +5,7 @@
 #include "net/udp_transport.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <thread>
 
 using namespace lve;
@@ -150,4 +151,40 @@ TEST_CASE("GameServer + 2 Clients multiplayer sync: blocks, crafting, shared che
       sawChat = true;
   }
   REQUIRE(sawChat);
+}
+
+TEST_CASE("GameServer world time is shared by the listen host and a remote client", "[net]") {
+  ServerConfig cfg{};
+  cfg.seed = 1337;
+  cfg.openNetworkOnStart = true;
+  cfg.port = 0;
+  cfg.enableUpnp = false;
+  cfg.initialTimeOfDay = 22.f; // night (e.g. loaded from the save)
+  cfg.timePaused = true;
+
+  GameServer server(cfg);
+  REQUIRE(server.isNetworkOpen());
+  GameClient host;
+  host.connectLocal(server.attachLocalClient(), "HostPlayer");
+  GameClient friendCli;
+  REQUIRE(friendCli.connectRemote("127.0.0.1", server.activeNetworkPort(), "FriendPlayer"));
+  pump(server, host, friendCli, 20);
+  REQUIRE(host.isConnected());
+  REQUIRE(friendCli.isConnected());
+
+  REQUIRE(host.hasServerTime());
+  REQUIRE(friendCli.hasServerTime());
+  REQUIRE(std::abs(host.worldTimeOfDay() - 22.f) < 0.01f);
+  REQUIRE(std::abs(friendCli.worldTimeOfDay() - 22.f) < 0.01f);
+
+  // Host sets the time to noon and unpauses: the friend follows without waiting for the 2 s sync.
+  host.sendAdminSetTime(12.f, false, 1.f);
+  pump(server, host, friendCli, 5);
+  REQUIRE(std::abs(host.worldTimeOfDay() - 12.f) < 0.15f); // 5 ticks at 0.4 h/s
+  REQUIRE(std::abs(friendCli.worldTimeOfDay() - 12.f) < 0.15f);
+
+  // Both keep advancing at the server's day length (1 min/day → 0.4 h/s) and stay together.
+  pump(server, host, friendCli, 40); // 2 s
+  REQUIRE(host.worldTimeOfDay() > 12.5f);
+  REQUIRE(std::abs(host.worldTimeOfDay() - friendCli.worldTimeOfDay()) < 0.1f);
 }
