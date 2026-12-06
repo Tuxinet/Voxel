@@ -148,6 +148,10 @@ std::string settingsDirectory() {
     return dir;
   if (const char *xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
     return std::string(xdg) + "/voxel";
+#ifdef _WIN32
+  if (const char *appData = std::getenv("APPDATA"); appData && *appData)
+    return std::string(appData) + "/voxel";
+#endif
   if (const char *home = std::getenv("HOME"))
     return std::string(home) + "/.config/voxel";
   return "."; // last resort: working directory

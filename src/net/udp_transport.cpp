@@ -1,13 +1,6 @@
 #include "udp_transport.hpp"
 
-// POSIX / Linux
-#include <arpa/inet.h>
-#include <cerrno>
 #include <cstring>
-#include <fcntl.h>
-#include <netdb.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 // std
 #include <algorithm>
@@ -54,18 +47,15 @@ UdpTransport::~UdpTransport() { close(); }
 
 bool UdpTransport::openDualStackSocket(uint16_t port) {
   close();
+  if (!net::ensureSocketsInitialized())
+    return false;
   sockFd = ::socket(AF_INET6, SOCK_DGRAM, 0);
-  if (sockFd < 0)
+  if (sockFd == net::INVALID_SOCK)
     return false;
 
-  int v6only = 0;
-  ::setsockopt(sockFd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
-  int reuse = 1;
-  ::setsockopt(sockFd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-
-  int flags = ::fcntl(sockFd, F_GETFL, 0);
-  if (flags >= 0)
-    ::fcntl(sockFd, F_SETFL, flags | O_NONBLOCK);
+  net::setIntOption(sockFd, IPPROTO_IPV6, IPV6_V6ONLY, 0);
+  net::setIntOption(sockFd, SOL_SOCKET, SO_REUSEADDR, 1);
+  net::setNonBlocking(sockFd);
 
   sockaddr_in6 bindAddr{};
   bindAddr.sin6_family = AF_INET6;
@@ -153,11 +143,11 @@ bool UdpTransport::connect(const std::string &host, uint16_t port) {
 }
 
 void UdpTransport::close() {
-  if (sockFd >= 0) {
+  if (sockFd != net::INVALID_SOCK) {
     for (auto &[id, peer] : peers)
       sendFrame(peer, FLAG_DISCONNECT, 0, 0, 0, 0, nullptr, 0);
-    ::close(sockFd);
-    sockFd = -1;
+    net::closeSocket(sockFd);
+    sockFd = net::INVALID_SOCK;
   }
   localPort = 0;
   peers.clear();
@@ -199,9 +189,9 @@ std::string UdpTransport::formatAddr(const sockaddr_in6 &addr) {
 }
 
 void UdpTransport::sendRaw(const sockaddr_in6 &to, const std::vector<uint8_t> &bytes) {
-  if (sockFd < 0 || bytes.empty())
+  if (sockFd == net::INVALID_SOCK || bytes.empty())
     return;
-  ::sendto(sockFd, bytes.data(), bytes.size(), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
+  net::sendTo(sockFd, bytes.data(), bytes.size(), reinterpret_cast<const sockaddr *>(&to), sizeof(to));
 }
 
 void UdpTransport::sendFrame(PeerState &peer, uint8_t flags, uint16_t seq, uint16_t fragGroup, uint8_t fragIdx,
@@ -444,19 +434,16 @@ void UdpTransport::handleIncoming(const sockaddr_in6 &from, const uint8_t *data,
 }
 
 void UdpTransport::poll(std::vector<TransportEvent> &out) {
-  if (sockFd < 0)
+  if (sockFd == net::INVALID_SOCK)
     return;
 
   uint8_t buf[2048];
   while (true) {
     sockaddr_in6 from{};
     socklen_t fromLen = sizeof(from);
-    const ssize_t n = ::recvfrom(sockFd, buf, sizeof(buf), 0, reinterpret_cast<sockaddr *>(&from), &fromLen);
-    if (n <= 0) {
-      if (errno == EAGAIN || errno == EWOULDBLOCK)
-        break;
-      break;
-    }
+    const net::ssize_type n = net::recvFrom(sockFd, buf, sizeof(buf), reinterpret_cast<sockaddr *>(&from), &fromLen);
+    if (n <= 0)
+      break; // would block (no more datagrams) or error
     handleIncoming(from, buf, static_cast<size_t>(n), out);
   }
 

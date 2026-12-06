@@ -1,12 +1,13 @@
 #include "nat_mapper.hpp"
 
-// POSIX / Linux
-#include <arpa/inet.h>
+#include "socket_compat.hpp"
+
+#ifdef _WIN32
+#include <iphlpapi.h>
+#else
 #include <ifaddrs.h>
 #include <net/if.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#endif
 
 #if LVE_HAS_MINIUPNPC
 #include <miniupnpc/miniupnpc.h>
@@ -18,13 +19,52 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <vector>
 
 namespace lve {
 
 namespace {
 
-// Parses Linux /proc/net/route to find the default IPv4 gateway address (dotted string).
+#ifdef _WIN32
+// Walks the operational, non-loopback adapters (with their gateways) and calls fn(adapter) on each.
+template <typename Fn> void forEachUpAdapter(Fn &&fn) {
+  ULONG size = 16 * 1024;
+  std::vector<unsigned char> buffer;
+  ULONG result = ERROR_BUFFER_OVERFLOW;
+  for (int attempt = 0; attempt < 3 && result == ERROR_BUFFER_OVERFLOW; attempt++) {
+    buffer.resize(size);
+    result = ::GetAdaptersAddresses(AF_UNSPEC,
+                                    GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+                                        GAA_FLAG_SKIP_DNS_SERVER,
+                                    nullptr, reinterpret_cast<IP_ADAPTER_ADDRESSES *>(buffer.data()), &size);
+  }
+  if (result != NO_ERROR)
+    return;
+  for (auto *a = reinterpret_cast<IP_ADAPTER_ADDRESSES *>(buffer.data()); a != nullptr; a = a->Next) {
+    if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK)
+      continue;
+    fn(*a);
+  }
+}
+#endif
+
+// Finds the default IPv4 gateway address (dotted string).
 std::string findDefaultGatewayIpv4() {
+#ifdef _WIN32
+  std::string gateway;
+  forEachUpAdapter([&](const IP_ADAPTER_ADDRESSES &a) {
+    for (auto *g = a.FirstGatewayAddress; g != nullptr && gateway.empty(); g = g->Next) {
+      if (g->Address.lpSockaddr && g->Address.lpSockaddr->sa_family == AF_INET) {
+        char buf[INET_ADDRSTRLEN]{};
+        const auto *sa = reinterpret_cast<const sockaddr_in *>(g->Address.lpSockaddr);
+        if (sa->sin_addr.s_addr != 0 && ::inet_ntop(AF_INET, &sa->sin_addr, buf, sizeof(buf)))
+          gateway = buf;
+      }
+    }
+  });
+  return gateway;
+#else
+  // Parses Linux /proc/net/route.
   std::ifstream f("/proc/net/route");
   if (!f)
     return {};
@@ -45,6 +85,27 @@ std::string findDefaultGatewayIpv4() {
     }
   }
   return {};
+#endif
+}
+
+// Keeps the first usable LAN IPv4 (not link-local) and the first global unicast IPv6 (2000::/3).
+void considerAddress(const sockaddr *addr, std::string &outIpv4, std::string &outIpv6) {
+  if (addr->sa_family == AF_INET && outIpv4.empty()) {
+    char buf[INET_ADDRSTRLEN]{};
+    const auto *sa = reinterpret_cast<const sockaddr_in *>(addr);
+    if (::inet_ntop(AF_INET, &sa->sin_addr, buf, sizeof(buf))) {
+      const std::string ip(buf);
+      if (ip.rfind("169.254.", 0) != 0)
+        outIpv4 = ip;
+    }
+  } else if (addr->sa_family == AF_INET6 && outIpv6.empty()) {
+    const auto *sa = reinterpret_cast<const sockaddr_in6 *>(addr);
+    if ((sa->sin6_addr.s6_addr[0] & 0xE0) == 0x20) {
+      char buf[INET6_ADDRSTRLEN]{};
+      if (::inet_ntop(AF_INET6, &sa->sin6_addr, buf, sizeof(buf)))
+        outIpv6 = buf;
+    }
+  }
 }
 
 } // namespace
@@ -83,31 +144,24 @@ void NatMapper::stop() {
 }
 
 void NatMapper::discoverLocalAddresses(std::string &outIpv4, std::string &outIpv6) {
+#ifdef _WIN32
+  forEachUpAdapter([&](const IP_ADAPTER_ADDRESSES &a) {
+    for (auto *u = a.FirstUnicastAddress; u != nullptr; u = u->Next) {
+      if (u->Address.lpSockaddr)
+        considerAddress(u->Address.lpSockaddr, outIpv4, outIpv6);
+    }
+  });
+#else
   ifaddrs *ifaddr = nullptr;
   if (::getifaddrs(&ifaddr) != 0 || !ifaddr)
     return;
   for (ifaddrs *ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
     if (!ifa->ifa_addr || (ifa->ifa_flags & IFF_LOOPBACK) || !(ifa->ifa_flags & IFF_UP))
       continue;
-    if (ifa->ifa_addr->sa_family == AF_INET && outIpv4.empty()) {
-      char buf[INET_ADDRSTRLEN]{};
-      const auto *sa = reinterpret_cast<const sockaddr_in *>(ifa->ifa_addr);
-      if (::inet_ntop(AF_INET, &sa->sin_addr, buf, sizeof(buf))) {
-        const std::string ip(buf);
-        if (ip.rfind("169.254.", 0) != 0)
-          outIpv4 = ip;
-      }
-    } else if (ifa->ifa_addr->sa_family == AF_INET6 && outIpv6.empty()) {
-      const auto *sa = reinterpret_cast<const sockaddr_in6 *>(ifa->ifa_addr);
-      // Global unicast IPv6 starts with 2000::/3 (first byte 0x20..0x3F).
-      if ((sa->sin6_addr.s6_addr[0] & 0xE0) == 0x20) {
-        char buf[INET6_ADDRSTRLEN]{};
-        if (::inet_ntop(AF_INET6, &sa->sin6_addr, buf, sizeof(buf)))
-          outIpv6 = buf;
-      }
-    }
+    considerAddress(ifa->ifa_addr, outIpv4, outIpv6);
   }
   ::freeifaddrs(ifaddr);
+#endif
 }
 
 bool NatMapper::isCgnatOrPrivate(const std::string &ipv4) {
@@ -201,13 +255,12 @@ bool NatMapper::tryNatPmpMap(uint16_t udpPort, std::string &extIp, std::string &
     return false;
   }
 
-  int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-  if (fd < 0)
+  if (!net::ensureSocketsInitialized())
     return false;
-  timeval tv{};
-  tv.tv_sec = 1;
-  tv.tv_usec = 500000;
-  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  net::socket_t fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd == net::INVALID_SOCK)
+    return false;
+  net::setRecvTimeoutMs(fd, 1500);
 
   sockaddr_in dst{};
   dst.sin_family = AF_INET;
@@ -216,9 +269,9 @@ bool NatMapper::tryNatPmpMap(uint16_t udpPort, std::string &extIp, std::string &
 
   // Request 1: Public address (RFC 6886 op 0).
   uint8_t reqAddr[2] = {0, 0};
-  ::sendto(fd, reqAddr, sizeof(reqAddr), 0, reinterpret_cast<sockaddr *>(&dst), sizeof(dst));
+  net::sendTo(fd, reqAddr, sizeof(reqAddr), reinterpret_cast<sockaddr *>(&dst), sizeof(dst));
   uint8_t respAddr[16]{};
-  ssize_t n = ::recvfrom(fd, respAddr, sizeof(respAddr), 0, nullptr, nullptr);
+  net::ssize_type n = net::recvFrom(fd, respAddr, sizeof(respAddr), nullptr, nullptr);
   if (n >= 12 && respAddr[0] == 0 && respAddr[1] == 128 && respAddr[2] == 0 && respAddr[3] == 0) {
     in_addr ext{};
     std::memcpy(&ext.s_addr, &respAddr[8], 4);
@@ -237,10 +290,10 @@ bool NatMapper::tryNatPmpMap(uint16_t udpPort, std::string &extIp, std::string &
   const uint32_t lease = htonl(3600);
   std::memcpy(&reqMap[8], &lease, 4);
 
-  ::sendto(fd, reqMap, sizeof(reqMap), 0, reinterpret_cast<sockaddr *>(&dst), sizeof(dst));
+  net::sendTo(fd, reqMap, sizeof(reqMap), reinterpret_cast<sockaddr *>(&dst), sizeof(dst));
   uint8_t respMap[16]{};
-  n = ::recvfrom(fd, respMap, sizeof(respMap), 0, nullptr, nullptr);
-  ::close(fd);
+  n = net::recvFrom(fd, respMap, sizeof(respMap), nullptr, nullptr);
+  net::closeSocket(fd);
 
   if (n >= 16 && respMap[0] == 0 && respMap[1] == 129 && respMap[2] == 0 && respMap[3] == 0) {
     natPmpGateway = gw;
@@ -255,8 +308,10 @@ bool NatMapper::tryNatPmpMap(uint16_t udpPort, std::string &extIp, std::string &
 void NatMapper::unmapNatPmp() {
   if (!mappedViaNatPmp || natPmpGateway.empty() || activePort == 0)
     return;
-  int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-  if (fd < 0)
+  if (!net::ensureSocketsInitialized())
+    return;
+  net::socket_t fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd == net::INVALID_SOCK)
     return;
   sockaddr_in dst{};
   dst.sin_family = AF_INET;
@@ -268,8 +323,8 @@ void NatMapper::unmapNatPmp() {
   req[1] = 1;
   const uint16_t netPort = htons(activePort);
   std::memcpy(&req[4], &netPort, 2);
-  ::sendto(fd, req, sizeof(req), 0, reinterpret_cast<sockaddr *>(&dst), sizeof(dst));
-  ::close(fd);
+  net::sendTo(fd, req, sizeof(req), reinterpret_cast<sockaddr *>(&dst), sizeof(dst));
+  net::closeSocket(fd);
 }
 
 void NatMapper::workerMain(uint16_t udpPort) {
