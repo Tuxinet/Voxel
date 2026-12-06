@@ -19,6 +19,7 @@ enum class MobKind : uint8_t {
   WildBoar = 1,
   BallefarWelder = 2,
   BallefarMechanic = 3,
+  Villager = 4, // simulated by VillagerSim, not MobSim
 };
 
 struct MobPlayerTarget {
@@ -46,6 +47,8 @@ struct MobSnapshot {
   float deathTimer = -1.f;
   float lighterRaise = 0.f; // 0..1 (BALLEFAR lighter / Welder arc / Mechanic wrench swing)
   float health = 10.f;
+  uint32_t variant = 0; // villagers: look seed + role (villager_look.hpp)
+  uint8_t pose = 0;     // villagers: VillagerPose
 };
 
 // Headless Vulkan-free mob simulation running on GameServer.

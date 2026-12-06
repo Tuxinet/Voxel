@@ -106,6 +106,8 @@ public:
     writeF32(m.deathTimer);
     writeF32(m.lighterRaise);
     writeF32(m.health);
+    writeU32(m.variant);
+    writeU8(m.pose);
   }
   void writeDroppedItem(const DroppedItem &d) {
     writeU32(d.id);
@@ -256,6 +258,8 @@ public:
     m.deathTimer = readF32();
     m.lighterRaise = readF32();
     m.health = readF32();
+    m.variant = readU32();
+    m.pose = readU8();
     return m;
   }
   DroppedItem readDroppedItem() {

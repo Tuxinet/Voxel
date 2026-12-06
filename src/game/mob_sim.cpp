@@ -80,6 +80,8 @@ const char *MobSim::displayName(MobKind kind) {
     return "Sveise-Ballefar";
   case MobKind::BallefarMechanic:
     return "Garasje-Ballefar";
+  case MobKind::Villager:
+    return "Villager";
   default:
     return "BALLEFAR";
   }
