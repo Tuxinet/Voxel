@@ -21,9 +21,9 @@ See [GAMEPLAY_MULTIPLAYER_PLAN.md](GAMEPLAY_MULTIPLAYER_PLAN.md) for the full de
 ## Milestone 2: Blocks, Worldgen Additions & Unified Procedural Texture Pack
 - [x] Procedural 16×16 pixel-art generator (`tools/generate_textures.py`) for `blocks.png` + `items.png`
 - [x] `LveTextureArray` nearest magFilter + `LveTexture2D` atlas loader (`src/engine/lve_texture.*`)
-- [ ] Expanded `BlockState` & `BlockProperties` (hardness, tools, harvest tier, front face, workstations)
-- [ ] `lve_chunk.cpp` front-face texture support
-- [ ] `WorldGenerator` updates (bedrock, copper ore, clay, sandstone, spruce trees) + `WorldGenTest` pass
+- [x] Expanded `BlockState` & `BlockProperties` (hardness, tools, harvest tier, front face, workstations)
+- [x] `lve_chunk.cpp` front-face texture support
+- [x] `WorldGenerator` updates (bedrock, copper ore, clay, sandstone, spruce trees) + `WorldGenTest` pass
 
 ## Milestone 3: Item Registry, Inventory, Crafting, Smelting & Block Entities
 - [ ] `ItemRegistry` (~125+ items + block drop tables) (`src/game/item_types.*`)

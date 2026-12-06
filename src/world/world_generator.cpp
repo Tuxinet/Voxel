@@ -211,10 +211,10 @@ void stampFeature(FeatureCanvas &c, Feature feature, int lx, int ground, int lz,
       for (int dx = -radius; dx <= radius; dx++)
         for (int dz = -radius; dz <= radius; dz++)
           if (std::abs(dx) + std::abs(dz) <= radius + 1)
-            c.leaves(lx + dx, h, lz + dz, BlockState::LEAVES);
+            c.leaves(lx + dx, h, lz + dz, BlockState::SPRUCE_LEAVES);
     }
     for (int h = ground + 1; h <= top; h++)
-      c.wood(lx, h, lz, BlockState::LOG);
+      c.wood(lx, h, lz, BlockState::SPRUCE_LOG);
     break;
   }
   case Feature::Cactus: {
@@ -393,14 +393,16 @@ BlockState chooseOre(float r, int height, Biome biome) {
     return BlockState::EMERALD_ORE;
   if (biome == Biome::Mountains && height > 130 && r < 0.12f)
     return BlockState::RUBY_ORE;
-  // Cumulative bands: rare deep ores first, then coal (most common), then iron.
+  // Cumulative bands: rare deep ores first, then coal, copper, iron.
   if (height <= 20 && r < 0.12f)
     return BlockState::DIAMOND_ORE;
   if (height <= 50 && r < 0.22f)
     return BlockState::GOLD_ORE;
-  if (height >= 30 && r < 0.6f)
+  if (height >= 30 && r < 0.55f)
     return BlockState::COAL_ORE;
-  if (height <= 140 && r < 0.85f)
+  if (height >= 25 && height <= 115 && r < 0.72f)
+    return BlockState::COPPER_ORE;
+  if (height <= 140 && r < 0.90f)
     return BlockState::IRON_ORE;
   return BlockState::AIR;
 }
@@ -877,6 +879,8 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
           if (depth < 3) {
             if (biome == Biome::Badlands)
               out = BlockState::RED_SAND;
+            else if ((biome == Biome::River || height >= SEA_LEVEL - 8) && sn < -0.25f)
+              out = BlockState::CLAY;
             else
               out = (biome == Biome::DeepOcean || sn > 0.4f) ? BlockState::GRAVEL : BlockState::SAND;
           }
@@ -885,6 +889,8 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
         } else if (biome == Biome::Desert || biome == Biome::Beach || biome == Biome::River) {
           if (depth < 4)
             out = BlockState::SAND;
+          else if (biome == Biome::Desert && depth < 8)
+            out = BlockState::SANDSTONE;
         } else if (height >= snowLine && (biome == Biome::Mountains || biome == Biome::SnowyTundra)) {
           if (depth == 0)
             out = steep ? BlockState::SNOWY_STONE : BlockState::SNOW;
@@ -920,9 +926,16 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
   for (int lx = 0; lx < WORK; lx++)
     for (int lz = 0; lz < WORK; lz++) {
       BlockState *blocks = column(lx, lz);
+      const int x = x0 + lx, z = z0 + lz;
       for (int height = 5; height <= LAVA_LEVEL; height++)
         if (blocks[CHUNK_SIZE_Y - height] == BlockState::AIR)
           blocks[CHUNK_SIZE_Y - height] = BlockState::LAVA;
+      // Unbreakable bedrock floor (solid at bottom layer, jagged heights 2..4).
+      blocks[CHUNK_SIZE_Y - 1] = BlockState::BEDROCK;
+      for (int height = 2; height <= 4; height++) {
+        if ((hash(x, height, z, seed + 555) % 4u) < static_cast<uint32_t>(5 - height))
+          blocks[CHUNK_SIZE_Y - height] = BlockState::BEDROCK;
+      }
     }
 
   // --- 3b. Ore veins: one candidate per world-aligned 8x8x8 cell, radius <= 2 (within the margin,
