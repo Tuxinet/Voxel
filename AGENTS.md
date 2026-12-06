@@ -269,6 +269,9 @@ mob count. Hitbox 0.6 × 1.8, own copy of the player's axis-separated collision.
   use `MASK_TERRAIN`, so a mob doesn't shadow its own lighter (the beard sits in front of the
   face); from everything else they include mobs, so bodies cast lighter shadows on the world.
   Sun/emitter rays always include mobs (hit normals use the instance's object-to-world). 
+- `VOXEL_DISABLE_BALLEFAR=1` (or `DISABLE_BALLEFAR=1`) at launch stops all natural Ballefar spawning
+  (every variant, overworld and garage; checked in `MobSim::trySpawn`, so it works for `VoxelServer`
+  too); wild boars still spawn. Mobs aren't saved, so none come back.
 - `VOXEL_MOB_TEST=1` (+ `VOXEL_TEST_STRUCTURES=1`) places three on the pavilion floor, standing still
   for 30 s (pose `41,138.6,41,-0.2,0.8`). Approach test: `VOXEL_CAMERA="44,138.6,28,-0.1,0"
   VOXEL_AUTOFLY="0,1.2"` walks the camera up to them, lighters come out ~8 s in.

@@ -1,5 +1,8 @@
 #include "mob_sim.hpp"
 
+#include <cstdlib>
+#include <string_view>
+
 // libs
 #include <glm/gtc/constants.hpp>
 
@@ -125,15 +128,28 @@ void MobSim::spawnAt(MobKind kind, glm::vec3 feet, float yaw) {
   mobs.push_back(m);
 }
 
+// VOXEL_DISABLE_BALLEFAR=1 (or DISABLE_BALLEFAR=1) at launch: no Ballefar (any variant) spawns
+// naturally, in the overworld or the garage. Wild boars still spawn.
+static bool ballefarSpawningDisabled() {
+  static const bool disabled = [] {
+    for (const char *name : {"VOXEL_DISABLE_BALLEFAR", "DISABLE_BALLEFAR"})
+      if (const char *v = std::getenv(name); v && *v && std::string_view{v} != "0")
+        return true;
+    return false;
+  }();
+  return disabled;
+}
+
 void MobSim::trySpawn(ServerWorld &world, const std::vector<MobPlayerTarget> &players, float dl) {
   if (players.empty())
     return;
+  const bool noBallefar = ballefarSpawningDisabled();
 
   const glm::vec3 anchor = players[static_cast<size_t>(random01(spawnRng) * players.size()) % players.size()].feet;
 
   // Ballefars Garasje: exclusively spawns Ballefar variants across all 3 concrete levels!
   if (world.getDimension() == Dimension::BallefarGarage) {
-    if (mobs.size() >= MAX_GARAGE_MOBS)
+    if (noBallefar || mobs.size() >= MAX_GARAGE_MOBS)
       return;
     size_t classicCount = 0, welderCount = 0, mechCount = 0;
     for (const auto &m : mobs) {
@@ -203,7 +219,7 @@ void MobSim::trySpawn(ServerWorld &world, const std::vector<MobPlayerTarget> &pl
   }
 
   // Try spawning a BALLEFAR underground in the darkest of up to 4 candidates.
-  if (ballefarCount < MAX_BALLEFAR) {
+  if (!noBallefar && ballefarCount < MAX_BALLEFAR) {
     bool found = false;
     float bestBright = 2.f;
     glm::vec3 bestFeet{0.f};
