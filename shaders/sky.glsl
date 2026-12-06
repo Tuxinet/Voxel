@@ -86,7 +86,7 @@ vec3 skyRadiance(vec3 dir, bool withDiscs) {
     color += ubo.sunRadiance.rgb * 50.0 * smoothstep(0.99994, 0.99997, cosSun);
     float moonUp = smoothstep(-0.05, 0.05, -ubo.moonDirection.y);
     float cosMoon = dot(dir, ubo.moonDirection.xyz);
-    color += vec3(0.75, 0.8, 0.9) * 0.6 * moonUp * smoothstep(0.99990, 0.99994, cosMoon);
+    color += vec3(0.78, 0.84, 0.95) * 0.95 * moonUp * smoothstep(0.99990, 0.99994, cosMoon);
     float stars = ubo.skyHorizon.w * smoothstep(0.0, 0.15, up);
     if (stars > 0.0) {
       vec3 p = dir * 350.0;
@@ -95,7 +95,7 @@ vec3 skyRadiance(vec3 dir, bool withDiscs) {
       if (r > 0.997) {
         float d = length(p - cell - 0.5);
         float twinkle = 0.75 + 0.25 * sin(ubo.time * (2.0 + 6.0 * fract(r * 97.0)) + r * 50.0);
-        color += vec3(0.9, 0.95, 1.0) * 0.25 * stars * twinkle * smoothstep(0.45, 0.0, d) * fract(r * 1000.0);
+        color += vec3(0.9, 0.95, 1.0) * 0.42 * stars * twinkle * smoothstep(0.45, 0.0, d) * fract(r * 1000.0);
       }
     }
   }
@@ -278,14 +278,16 @@ vec3 skyWithClouds(vec3 origin, vec3 dir, bool withDiscs) {
   return skyWithClouds(origin, dir, withDiscs, 28, 0.5);
 }
 
-// Soft drifting cloud shadow multiplier (0.35..1.0) on direct sun/moon light at `worldPos`.
+// Drifting cloud shadow multiplier (0.14..1.0) on direct sun/moon light at `worldPos`.
 float cloudShadowFactor(vec3 worldPos, vec3 toLight) {
   if (ubo.cloudParams.x < 0.5 || ubo.cloudParams.w <= 0.001 || ubo.cloudParams.y <= 0.001)
     return 1.0;
-  if (toLight.y >= -0.05 || worldPos.y < CLOUD_TOP_Y)
+  if (toLight.y >= -0.03 || worldPos.y < CLOUD_TOP_Y)
     return 1.0;
   float t = (CLOUD_MID_Y - worldPos.y) / toLight.y;
   float cov = cloudCoverageAt(worldPos.xz + toLight.xz * t);
-  float sunFade = smoothstep(0.05, 0.25, -toLight.y);
-  return 1.0 - cov * 0.62 * ubo.cloudParams.w * sunFade;
+  // Sharpen coverage slightly so dense cumulus clouds cast clearly readable moving shadows on terrain & water.
+  float density = pow(clamp(cov, 0.0, 1.0), 0.65);
+  float sunFade = smoothstep(0.03, 0.20, -toLight.y);
+  return 1.0 - density * 0.86 * ubo.cloudParams.w * sunFade;
 }

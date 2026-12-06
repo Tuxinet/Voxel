@@ -48,12 +48,12 @@ inline SkyState skyAt(float hours) {
   const float airMass = std::min(1.f / (std::max(sunUp, 0.f) + 0.032f), 40.f);
   const glm::vec3 extinction{0.020f, 0.085f, 0.22f};
   s.sunRadiance = 3.35f * glm::exp(-extinction * airMass) * smoothstepf(-0.045f, 0.055f, sunUp);
-  s.moonRadiance = glm::vec3{0.045f, 0.06f, 0.09f} * smoothstepf(-0.04f, 0.15f, moonUp);
+  s.moonRadiance = glm::vec3{0.014f, 0.020f, 0.036f} * smoothstepf(-0.04f, 0.15f, moonUp);
 
   s.daylight = smoothstepf(-0.18f, 0.22f, sunUp);
   s.stars = 1.f - smoothstepf(-0.25f, 0.02f, sunUp);
   const glm::vec3 dayZenith{0.16f, 0.34f, 0.82f}, dayHorizon{0.55f, 0.72f, 0.98f};
-  const glm::vec3 nightZenith{0.0025f, 0.004f, 0.011f}, nightHorizon{0.008f, 0.012f, 0.025f};
+  const glm::vec3 nightZenith{0.0012f, 0.0020f, 0.0060f}, nightHorizon{0.0035f, 0.0055f, 0.013f};
   s.zenith = glm::mix(nightZenith, dayZenith, s.daylight);
   s.horizon = glm::mix(nightHorizon, dayHorizon, s.daylight);
 

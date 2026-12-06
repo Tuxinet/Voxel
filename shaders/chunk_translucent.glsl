@@ -55,7 +55,10 @@ void main() {
 #endif
 #ifdef RT_REFLECTIONS
   vec3 toLight = ubo.lightDirection.xyz;
-  vec3 shadow = dot(n, toLight) > 0.0 ? traceTransmittance(fragPosWorld + n * 0.01, toLight, 1000.0) : vec3(0.0);
+  vec3 shadow = dot(n, toLight) > 0.0
+                    ? traceTransmittance(fragPosWorld + n * 0.01, toLight, 1000.0) *
+                          cloudShadowFactor(fragPosWorld, toLight)
+                    : vec3(0.0);
 #else
   float viewDepth = (ubo.view * vec4(fragPosWorld, 1.0)).z;
   float shadow = sunShadow(fragPosWorld, n, viewDepth, fragLight.x, gl_FragCoord.xy);
@@ -90,7 +93,8 @@ void main() {
                             ubo.lightParams.x;
         if (dot(hit.normal, toLight) > 0.0)
           hitLight += ubo.lightRadiance.rgb * dot(hit.normal, toLight) *
-                      traceOpaqueVisibility(hit.position + hit.normal * 0.002, toLight, 512.0);
+                      traceOpaqueVisibility(hit.position + hit.normal * 0.002, toLight, 512.0) *
+                      cloudShadowFactor(hit.position, toLight);
         reflected = hit.albedo * hitLight + hit.albedo * materials[hit.block].emission.rgb * ubo.lightParams.y;
         reflected = through * applyDistanceFogOnly(reflected, hit.position, cameraPos);
       } else {

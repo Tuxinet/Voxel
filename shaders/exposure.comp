@@ -43,8 +43,8 @@ void main() {
     barrier();
   }
   if (id == 0u) {
-    // Clamped so nights and caves stay dark-ish instead of being brightened to grey.
-    float average = clamp(exp(sums[0] / weights[0]), 0.045, 3.0);
+    // Clamped so nights and caves stay genuinely dark instead of being boosted to daytime brightness.
+    float average = clamp(exp(sums[0] / weights[0]), 0.075, 3.0);
     float previous = adaptedLuminance;
     if (!(previous > 0.0) || isinf(previous))
       previous = average; // first frame

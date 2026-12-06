@@ -454,8 +454,8 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   origin slightly up (`-0.02` in Y), and skips crossed-quad plant hits on rays originating on
   plants so thin foliage never self-shadows across its vertical quads (while still casting
   shadows onto terrain and receiving shadows from terrain/trees/leaves/mobs).
-- Exposure: `exposure.comp` adapts to a centre-weighted log average clamped to [0.045, 3] so nights
-  and caves stay dark; key 0.11, plus `exposureCompensation` EV.
+- Exposure: `exposure.comp` adapts to a centre-weighted log average clamped to [0.075, 3] so nights
+  and caves stay genuinely dark; key 0.11, plus `exposureCompensation` EV.
 
 ## Fog, sky, day/night
 
@@ -472,8 +472,9 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   slicing without temporal flicker under DLSS-SR/RR), 2-step self-shadowing with dual-octave Beer
   + powder shading, and dual-lobe Henyey-Greenstein silver lining. Composited over sky/discs/stars
   in `lighting.comp`, `rt_resolve.comp`, and `rr_prep.comp`; 12-step reflections/Snell's window in
-  `chunk_translucent.glsl`; soft drifting cloud shadows (`cloudShadowFactor`) on direct sun/moon
-  light in `lighting.glsl` and `rt_common.glsl`. Controlled via `GlobalUbo::cloudParams` and
+  `chunk_translucent.glsl`; drifting cloud shadows (`cloudShadowFactor`, up to 86% direct sun/moon
+  occlusion) on direct sun/moon light in `lighting.glsl`, `rt_common.glsl`, and RT water/reflections
+  in `chunk_translucent.glsl`. Controlled via `GlobalUbo::cloudParams` and
   F1 → World (`world.clouds`, `world.cloud_coverage`, `world.cloud_speed`, `world.cloud_shadows`;
   env `VOXEL_NO_CLOUDS`, `VOXEL_CLOUDS=0|1`).
 - **Morning valley & river mist** (`valley_mist_map.hpp`, `lighting.glsl::marchValleyMist`): a
@@ -494,7 +495,7 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   `GlobalUbo::mistParams` / `mistMapBounds` and F1 → World (`world.morning_fog`,
   `world.morning_fog_only`, `world.morning_fog_density`, `world.morning_fog_speed`; env
   `VOXEL_NO_MORNING_FOG`, `VOXEL_MORNING_FOG=0|1|always`).
-- HDR units: noon sun ~3.2, night moon ~0.05; emissive = albedo × `emission` ×
+- HDR units: noon sun ~3.35, night moon ~0.02; emissive = albedo × `emission` ×
   `Settings::emissiveIntensity`; block light × `blockLightIntensity`.
 - `FirstApp` (`fogFor`) picks fog each frame: above water, linear distance fog towards the sky
   radiance in that direction, ending one chunk before the render-distance edge (hides chunk
