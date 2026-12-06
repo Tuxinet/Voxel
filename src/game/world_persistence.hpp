@@ -23,6 +23,14 @@ struct SavedPlayerRecord {
   bool creative = false;
   PlayerVitals vitals{};
   Inventory inventory{};
+  Dimension dimension = Dimension::Overworld;
+};
+
+struct DimensionSaveData {
+  std::vector<std::pair<glm::ivec3, BlockState>> edits;
+  BlockEntityMap blockEntities;
+  std::vector<DroppedItem> droppedItems;
+  std::vector<BoatSnapshot> boats;
 };
 
 struct WorldSaveData {
@@ -34,6 +42,7 @@ struct WorldSaveData {
   std::vector<DroppedItem> droppedItems;
   std::vector<BoatSnapshot> boats;
   std::unordered_map<std::string, SavedPlayerRecord> players;
+  DimensionSaveData garage{};
 };
 
 // Default world save directory: $VOXEL_WORLD_DIR, else $XDG_DATA_HOME/voxel/worlds/default,

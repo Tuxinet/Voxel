@@ -44,6 +44,7 @@ public:
   const std::string &connectedAddress() const { return remoteAddr; }
   uint32_t selfPlayerId() const { return playerId; }
   int32_t worldSeed() const { return seed; }
+  Dimension dimension() const { return currentDimension; }
   float worldTimeOfDay() const { return timeOfDay; }
   bool hasServerTime() const { return receivedTime; }
 
@@ -75,12 +76,17 @@ public:
   const std::vector<ChatLine> &chatLog() const { return chat; }
 
   // One-shot world events drained by FirstApp each frame.
+  struct WorldResetEvent {
+    int32_t seed = 1337;
+    Dimension dimension = Dimension::Overworld;
+  };
   struct TeleportEvent {
     glm::vec3 feet{0.f};
     glm::vec3 rotation{0.f};
   };
-  std::optional<int32_t> takeWorldReset();
+  std::optional<WorldResetEvent> takeWorldReset();
   std::optional<TeleportEvent> takeTeleport();
+  std::optional<glm::vec3> takeKnockback();
   std::vector<std::pair<glm::ivec3, BlockState>> takeBlockUpdates();
 
   // Outgoing actions (Client -> Server).
@@ -109,6 +115,8 @@ public:
   void sendBoatInput(float throttle, float steer, bool dismount);
   void sendAttackBoat(uint32_t boatId);
   void sendUseBucket(glm::ivec3 pos);
+  void sendUseLighter(glm::ivec3 insidePos);
+  void sendAdminSwitchDimension(Dimension targetDim);
 
 private:
   void send(Channel channel, const std::vector<uint8_t> &payload);
@@ -138,6 +146,7 @@ private:
 
   uint32_t playerId = 0;
   int32_t seed = 1337;
+  Dimension currentDimension = Dimension::Overworld;
   float timeOfDay = 10.f;
   bool receivedTime = false;
   bool creative = false;
@@ -164,8 +173,9 @@ private:
   float boatSinceSnap = 0.05f;
   std::vector<ChatLine> chat;
 
-  std::optional<int32_t> pendingWorldReset;
+  std::optional<WorldResetEvent> pendingWorldReset;
   std::optional<TeleportEvent> pendingTeleport;
+  std::optional<glm::vec3> pendingKnockback;
   std::vector<std::pair<glm::ivec3, BlockState>> pendingBlockUpdates;
 };
 

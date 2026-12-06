@@ -82,6 +82,14 @@ constexpr glm::vec3 BOOTS{0.06f, 0.035f, 0.02f};
 constexpr glm::vec3 BEARD{0.16f, 0.075f, 0.03f};
 constexpr glm::vec3 EYES{0.01f, 0.01f, 0.01f};
 constexpr glm::vec3 CAP{0.04f, 0.16f, 0.05f};
+constexpr glm::vec3 COVERALLS{0.035f, 0.10f, 0.26f};
+constexpr glm::vec3 WELD_HOOD{0.06f, 0.065f, 0.075f};
+constexpr glm::vec3 WELD_VISOR{0.02f, 0.14f, 0.08f};
+constexpr glm::vec3 HIVIS_YELLOW{0.82f, 0.68f, 0.04f};
+constexpr glm::vec3 HIVIS_STRIPE{0.82f, 0.85f, 0.88f};
+constexpr glm::vec3 MECH_CAP{0.58f, 0.05f, 0.04f};
+constexpr glm::vec3 WORK_GREY{0.20f, 0.22f, 0.25f};
+constexpr glm::vec3 CHROME{0.70f, 0.74f, 0.80f};
 
 // WildBoar linear colours.
 constexpr glm::vec3 BOAR_FUR{0.22f, 0.12f, 0.07f};
@@ -182,6 +190,8 @@ glm::vec3 itemDropTint(ItemId id) {
   case ItemId::DIAMOND: return {0.26f, 0.88f, 0.86f};
   case ItemId::EMERALD: return {0.18f, 0.82f, 0.32f};
   case ItemId::RUBY: return {0.86f, 0.14f, 0.22f};
+  case ItemId::RED_LIGHTER: return {0.82f, 0.06f, 0.05f};
+  case ItemId::GARAGE_WRENCH: return {0.72f, 0.76f, 0.82f};
   default: return {0.65f, 0.48f, 0.32f};
   }
 }
@@ -242,6 +252,67 @@ EntityRenderer::EntityRenderer(LveDevice &device, LveUploadQueue &uploadQueue)
     bfArmBoxes(v, bfLeftArmPivot);
     bfArmBoxes(v, bfRightArmPivot);
     bfRestPose = uploadPart(v);
+
+    // --- Sveise-Ballefar (blue coveralls + dark welding helmet + blue arc torch) ---
+    v.clear();
+    appendBox(v, {-0.26f, -1.35f, -0.13f}, {0.26f, -0.7f, 0.13f}, COVERALLS);
+    appendBox(v, {-0.265f, -0.80f, -0.135f}, {0.265f, -0.74f, 0.135f}, BOOTS); // tool belt
+    appendBox(v, {-0.18f, -1.30f, 0.12f}, {-0.10f, -0.95f, 0.145f}, HIVIS_STRIPE); // bib strap
+    appendBox(v, {0.10f, -1.30f, 0.12f}, {0.18f, -0.95f, 0.145f}, HIVIS_STRIPE);
+    welderBody = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.225f, -0.45f, -0.225f}, {0.225f, 0.f, 0.225f}, SKIN_COLOUR);
+    appendBox(v, {-0.23f, -0.16f, 0.12f}, {0.23f, 0.06f, 0.28f}, BEARD); // beard peeking below helmet
+    appendBox(v, {-0.255f, -0.50f, -0.24f}, {0.255f, -0.10f, 0.285f}, WELD_HOOD); // welding hood
+    appendBox(v, {-0.19f, -0.36f, 0.275f}, {0.19f, -0.22f, 0.305f}, WELD_VISOR);  // dark green visor glass
+    welderHead = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.1f, -0.05f, -0.1f}, {0.1f, 0.45f, 0.1f}, COVERALLS);
+    appendBox(v, {-0.095f, 0.45f, -0.095f}, {0.095f, 0.60f, 0.095f}, BOOTS); // welding gloves
+    welderArm = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.04f, 0.50f, -0.04f}, {0.04f, 0.62f, 0.34f}, WORK_GREY);
+    appendBox(v, {-0.025f, 0.52f, 0.32f}, {0.025f, 0.58f, 0.48f}, {0.72f, 0.42f, 0.18f}); // copper nozzle
+    welderTorch = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.06f, 0.49f, 0.45f}, {0.06f, 0.61f, 0.57f}, {0.35f, 0.78f, 1.0f}, BlockState::GLOW_CRYSTAL, tex::SNOW);
+    appendBox(v, {-0.03f, 0.52f, 0.48f}, {0.03f, 0.58f, 0.60f}, {0.95f, 0.98f, 1.0f}, BlockState::GLOW_CRYSTAL, tex::SNOW);
+    welderArc = uploadPart(v);
+    welderRestPose = bfRestPose;
+
+    // --- Garasje-Ballefar (hi-vis vest + red cap + heavy chrome wrench) ---
+    v.clear();
+    appendBox(v, {-0.26f, -1.35f, -0.13f}, {0.26f, -0.7f, 0.13f}, HIVIS_YELLOW);
+    appendBox(v, {-0.268f, -1.04f, -0.138f}, {0.268f, -0.97f, 0.138f}, HIVIS_STRIPE);
+    appendBox(v, {-0.268f, -0.84f, -0.138f}, {0.268f, -0.77f, 0.138f}, HIVIS_STRIPE);
+    mechBody = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.225f, -0.45f, -0.225f}, {0.225f, 0.f, 0.225f}, SKIN_COLOUR);
+    appendBox(v, {-0.23f, -0.2f, 0.12f}, {0.23f, 0.06f, 0.29f}, BEARD);
+    appendBox(v, {-0.23f, -0.27f, 0.2f}, {0.23f, -0.2f, 0.245f}, BEARD);
+    appendBox(v, {-0.04f, -0.3f, 0.225f}, {0.04f, -0.2f, 0.27f}, SKIN_COLOUR);
+    appendBox(v, {-0.15f, -0.34f, 0.225f}, {-0.07f, -0.28f, 0.235f}, EYES);
+    appendBox(v, {0.07f, -0.34f, 0.225f}, {0.15f, -0.28f, 0.235f}, EYES);
+    appendBox(v, {-0.24f, -0.5f, -0.24f}, {0.24f, -0.39f, 0.24f}, MECH_CAP);
+    appendBox(v, {-0.24f, -0.43f, 0.24f}, {0.24f, -0.39f, 0.40f}, MECH_CAP);
+    mechHead = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.1f, -0.05f, -0.1f}, {0.1f, 0.45f, 0.1f}, WORK_GREY);
+    appendBox(v, {-0.09f, 0.45f, -0.09f}, {0.09f, 0.6f, 0.09f}, SKIN_COLOUR);
+    mechArm = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.03f, 0.50f, -0.05f}, {0.03f, 0.58f, 0.46f}, CHROME);  // shaft
+    appendBox(v, {-0.05f, 0.46f, 0.40f}, {0.05f, 0.62f, 0.56f}, CHROME);  // wrench jaw
+    appendBox(v, {-0.03f, 0.50f, 0.52f}, {0.03f, 0.58f, 0.57f}, WORK_GREY); // jaw notch
+    mechWrench = uploadPart(v);
+    mechRestPose = bfRestPose;
   }
 
   // --- WildBoar ---
@@ -518,6 +589,62 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
       }
       if (bfRestPose)
         instancesOut.push_back(EntityInstance{bfRestPose, root});
+    } else if (m.kind == MobKind::BallefarWelder) {
+      emitPart(baseKey + 0, welderBody, root, light, tint);
+      const glm::mat4 headM = root * glm::translate(glm::mat4(1.f), bfHeadPivot) *
+                              glm::rotate(glm::mat4(1.f), m.headYaw, glm::vec3{0.f, 1.f, 0.f});
+      emitPart(baseKey + 1, welderHead, headM, light, tint);
+      emitPart(baseKey + 2, bfLeftLeg,
+               root * glm::translate(glm::mat4(1.f), bfLeftLegPivot) *
+                   glm::rotate(glm::mat4(1.f), swing, glm::vec3{1.f, 0.f, 0.f}),
+               light, tint);
+      emitPart(baseKey + 3, bfRightLeg,
+               root * glm::translate(glm::mat4(1.f), bfRightLegPivot) *
+                   glm::rotate(glm::mat4(1.f), -swing, glm::vec3{1.f, 0.f, 0.f}),
+               light, tint);
+      emitPart(baseKey + 4, welderArm,
+               root * glm::translate(glm::mat4(1.f), bfLeftArmPivot) *
+                   glm::rotate(glm::mat4(1.f), -swing, glm::vec3{1.f, 0.f, 0.f}),
+               light, tint);
+      const float weldRaise = -1.25f * m.lighterRaise + swing * (1.f - m.lighterRaise);
+      const glm::mat4 rArm = root * glm::translate(glm::mat4(1.f), bfRightArmPivot) *
+                             glm::rotate(glm::mat4(1.f), weldRaise, glm::vec3{1.f, 0.f, 0.f});
+      emitPart(baseKey + 5, welderArm, rArm, light, tint);
+      emitPart(baseKey + 6, welderTorch, rArm, light, tint);
+      if (m.lighterRaise > 0.1f) {
+        // Staccato welding spark flicker!
+        const float pulse = std::sin(clock * 43.f + m.id * 5.f) * std::sin(clock * 19.f + m.id * 11.f);
+        const float arcOn = pulse > -0.25f ? (0.65f + 0.35f * std::abs(pulse)) : 0.12f;
+        emitPart(baseKey + 7, welderArc, rArm, light, {1.f, 1.f, 1.f, 1.f});
+        const glm::vec3 arcPos = glm::vec3(rArm * glm::vec4{0.f, 0.55f, 0.54f, 1.f});
+        lightsOut.push_back(Light{arcPos, glm::vec3{0.32f, 0.72f, 1.0f} * (0.85f * m.lighterRaise * arcOn)});
+      }
+      if (welderRestPose)
+        instancesOut.push_back(EntityInstance{welderRestPose, root});
+    } else if (m.kind == MobKind::BallefarMechanic) {
+      emitPart(baseKey + 0, mechBody, root, light, tint);
+      const glm::mat4 headM = root * glm::translate(glm::mat4(1.f), bfHeadPivot) *
+                              glm::rotate(glm::mat4(1.f), m.headYaw, glm::vec3{0.f, 1.f, 0.f});
+      emitPart(baseKey + 1, mechHead, headM, light, tint);
+      emitPart(baseKey + 2, bfLeftLeg,
+               root * glm::translate(glm::mat4(1.f), bfLeftLegPivot) *
+                   glm::rotate(glm::mat4(1.f), swing, glm::vec3{1.f, 0.f, 0.f}),
+               light, tint);
+      emitPart(baseKey + 3, bfRightLeg,
+               root * glm::translate(glm::mat4(1.f), bfRightLegPivot) *
+                   glm::rotate(glm::mat4(1.f), -swing, glm::vec3{1.f, 0.f, 0.f}),
+               light, tint);
+      emitPart(baseKey + 4, mechArm,
+               root * glm::translate(glm::mat4(1.f), bfLeftArmPivot) *
+                   glm::rotate(glm::mat4(1.f), -swing, glm::vec3{1.f, 0.f, 0.f}),
+               light, tint);
+      const float wrenchAngle = swing * (1.f - m.lighterRaise) - (0.35f + m.lighterRaise * 1.65f);
+      const glm::mat4 rArm = root * glm::translate(glm::mat4(1.f), bfRightArmPivot) *
+                             glm::rotate(glm::mat4(1.f), wrenchAngle, glm::vec3{1.f, 0.f, 0.f});
+      emitPart(baseKey + 5, mechArm, rArm, light, tint);
+      emitPart(baseKey + 6, mechWrench, rArm, light, tint);
+      if (mechRestPose)
+        instancesOut.push_back(EntityInstance{mechRestPose, root});
     } else {
       // WildBoar
       emitPart(baseKey + 0, boarBody, root, light, tint);

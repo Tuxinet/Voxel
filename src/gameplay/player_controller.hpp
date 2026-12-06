@@ -103,6 +103,13 @@ public:
   void spawnOnSurface(int32_t x, int32_t z);
   void setRotation(glm::vec3 newRotation) { rotation = newRotation; }
   void translate(glm::vec3 offset) { feet += offset; }
+  void applyKnockback(glm::vec3 delta) {
+    if (mode == Mode::Survival) {
+      velocity += delta;
+      if (delta.y < 0.f)
+        onGround = false;
+    }
+  }
   void setMode(Mode newMode);
   Mode getMode() const { return mode; }
 

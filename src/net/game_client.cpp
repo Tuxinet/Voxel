@@ -43,6 +43,8 @@ void GameClient::disconnect() {
   pendingBlockUpdates.clear();
   pendingWorldReset.reset();
   pendingTeleport.reset();
+  pendingKnockback.reset();
+  currentDimension = Dimension::Overworld;
 }
 
 void GameClient::connectLocal(std::shared_ptr<LocalTransportPair> pair, const std::string &username) {
@@ -224,11 +226,18 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
     const glm::vec3 feet = r.readVec3();
     const glm::vec3 rot = r.readVec3();
     creative = r.readBool();
+    Dimension dimVal = Dimension::Overworld;
+    if (r.remaining() >= 1) {
+      const uint8_t d = r.readU8();
+      if (d < static_cast<uint8_t>(Dimension::Count))
+        dimVal = static_cast<Dimension>(d);
+    }
     if (!r.ok())
       break;
+    currentDimension = dimVal;
     connState = State::Connected;
     statusMsg = "Connected to " + remoteAddr;
-    pendingWorldReset = seed;
+    pendingWorldReset = WorldResetEvent{seed, currentDimension};
     pendingTeleport = TeleportEvent{feet, rot};
     break;
   }
@@ -430,10 +439,46 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
     const glm::vec3 sp = r.readVec3();
     if (r.ok()) {
       seed = newSeed;
-      pendingWorldReset = newSeed;
+      currentDimension = Dimension::Overworld;
+      pendingWorldReset = WorldResetEvent{newSeed, Dimension::Overworld};
       pendingTeleport = TeleportEvent{sp, {-0.2f, 1.5707963f, 0.f}};
       pendingBlockUpdates.clear();
       containerKind = OpenContainerKind::None;
+    }
+    break;
+  }
+
+  case PacketType::S2C_ChangeDimension: {
+    const uint8_t dimVal = r.readU8();
+    const int32_t dimSeed = r.readI32();
+    const glm::vec3 feet = r.readVec3();
+    const glm::vec3 rot = r.readVec3();
+    if (r.ok() && dimVal < static_cast<uint8_t>(Dimension::Count)) {
+      currentDimension = static_cast<Dimension>(dimVal);
+      seed = dimSeed;
+      remotes.clear();
+      mobSnaps.clear();
+      drops.clear();
+      boatSnaps.clear();
+      remoteTracks.clear();
+      mobTracks.clear();
+      dropTracks.clear();
+      boatTracks.clear();
+      pendingBlockUpdates.clear();
+      containerKind = OpenContainerKind::None;
+      pendingWorldReset = WorldResetEvent{dimSeed, currentDimension};
+      pendingTeleport = TeleportEvent{feet, rot};
+    }
+    break;
+  }
+
+  case PacketType::S2C_PlayerKnockback: {
+    const glm::vec3 kb = r.readVec3();
+    if (r.ok()) {
+      if (pendingKnockback)
+        *pendingKnockback += kb;
+      else
+        pendingKnockback = kb;
     }
     break;
   }
@@ -484,7 +529,7 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
   }
 }
 
-std::optional<int32_t> GameClient::takeWorldReset() {
+std::optional<GameClient::WorldResetEvent> GameClient::takeWorldReset() {
   auto out = pendingWorldReset;
   pendingWorldReset.reset();
   return out;
@@ -493,6 +538,12 @@ std::optional<int32_t> GameClient::takeWorldReset() {
 std::optional<GameClient::TeleportEvent> GameClient::takeTeleport() {
   auto out = pendingTeleport;
   pendingTeleport.reset();
+  return out;
+}
+
+std::optional<glm::vec3> GameClient::takeKnockback() {
+  auto out = pendingKnockback;
+  pendingKnockback.reset();
   return out;
 }
 
@@ -730,6 +781,24 @@ void GameClient::sendUseBucket(glm::ivec3 pos) {
   ByteWriter w;
   w.writeU8(static_cast<uint8_t>(PacketType::C2S_UseBucket));
   w.writeIVec3(pos);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendUseLighter(glm::ivec3 insidePos) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_UseLighter));
+  w.writeIVec3(insidePos);
+  send(Channel::Reliable, w.buf);
+}
+
+void GameClient::sendAdminSwitchDimension(Dimension targetDim) {
+  if (!isConnected())
+    return;
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::C2S_AdminSwitchDimension));
+  w.writeU8(static_cast<uint8_t>(targetDim));
   send(Channel::Reliable, w.buf);
 }
 

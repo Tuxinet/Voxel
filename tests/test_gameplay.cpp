@@ -10,8 +10,11 @@
 #include "game/mining_system.hpp"
 #include "game/mob_sim.hpp"
 #include "game/player_vitals.hpp"
+#include "game/portal_utils.hpp"
 #include "game/recipe_registry.hpp"
 #include "game/world_persistence.hpp"
+#include "net/game_client.hpp"
+#include "net/game_server.hpp"
 
 #include <filesystem>
 
@@ -465,4 +468,137 @@ TEST_CASE("Oak Door crafting, state helpers, paired breaking, and tight bounds",
   REQUIRE(world.getBlock(4, 41, 4) == BlockState::AIR);
   REQUIRE(world.getBlock(4, 40, 4) == BlockState::AIR);
   REQUIRE(broken.size() == 2); // stone + 1 door
+}
+
+TEST_CASE("Ballefars Garasje: crafting, portal ignition/extinguish, dimension travel, mobs, and v3 save", "[garage]") {
+  // 1. Ballefars Lighter (Iron Ingot + Flint) and Garage Wrench crafting.
+  {
+    std::array<ItemStack, 4> g2{};
+    g2[0] = ItemStack::make(ItemId::IRON_INGOT, 1);
+    g2[3] = ItemStack::make(ItemId::FLINT, 1);
+    auto out = RecipeRegistry::instance().matchCrafting(g2.data(), 2, 2);
+    REQUIRE(out.has_value());
+    REQUIRE(out->id == ItemId::RED_LIGHTER);
+  }
+  {
+    std::array<ItemStack, 9> g3{};
+    g3[0] = ItemStack::make(ItemId::IRON_INGOT, 1);
+    g3[2] = ItemStack::make(ItemId::IRON_INGOT, 1);
+    g3[4] = ItemStack::make(ItemId::IRON_INGOT, 1);
+    g3[7] = ItemStack::make(ItemId::IRON_INGOT, 1);
+    auto out = RecipeRegistry::instance().matchCrafting(g3.data(), 3, 3);
+    REQUIRE(out.has_value());
+    REQUIRE(out->id == ItemId::GARAGE_WRENCH);
+  }
+
+  // 2. Cardboard Box drops random Garasjefunn loot.
+  {
+    uint32_t rng = 123u;
+    int droppedCount = 0;
+    for (int i = 0; i < 20; i++) {
+      auto drops = computeBlockDrops(BlockState::CARDBOARD_BOX, {}, rng);
+      if (!drops.empty())
+        droppedCount++;
+    }
+    REQUIRE(droppedCount == 20);
+  }
+
+  // 3. Portal frame ignition & extinguishing.
+  {
+    ServerWorld w(1337, 32, Dimension::Overworld);
+    for (int x = -3; x <= 6; x++)
+      for (int y = 30; y <= 45; y++)
+        for (int z = -2; z <= 2; z++)
+          w.setBlock({x, y, z}, BlockState::AIR);
+    // Build a 4-wide x 5-tall Deepslate frame at z=0, x=0..3, y=36..40 (2x3 interior).
+    for (int x = 0; x <= 3; x++) {
+      w.setBlock({x, 36, 0}, BlockState::GREYSTONE);
+      w.setBlock({x, 40, 0}, BlockState::GREYSTONE);
+    }
+    for (int y = 37; y <= 39; y++) {
+      w.setBlock({0, y, 0}, BlockState::GREYSTONE);
+      w.setBlock({3, y, 0}, BlockState::GREYSTONE);
+    }
+    std::vector<std::pair<glm::ivec3, BlockState>> edits;
+    REQUIRE(tryIgniteGaragePortal(w, {1, 39, 0}, edits));
+    REQUIRE(edits.size() == 6);
+    REQUIRE(w.getBlock(1, 38, 0) == BlockState::GARAGE_PORTAL);
+    REQUIRE(w.getBlock(2, 37, 0) == BlockState::GARAGE_PORTAL);
+
+    // Breaking a frame block extinguishes all 6 portal blocks.
+    edits.clear();
+    w.setBlock({0, 38, 0}, BlockState::AIR);
+    extinguishConnectedPortals(w, {0, 38, 0}, edits);
+    REQUIRE(edits.size() == 6);
+    REQUIRE(w.getBlock(1, 38, 0) == BlockState::AIR);
+  }
+
+  // 4. Garasje-Ballefar retaliates with melee damage + knockback when provoked.
+  {
+    ServerWorld gw(1337, 32, Dimension::BallefarGarage);
+    MobSim mobs;
+    const glm::vec3 spawnPos{10.f, static_cast<float>(GARAGE_MAIN_FLOOR_Y) - 0.5f - 1e-3f, 10.f};
+    mobs.spawnAt(MobKind::BallefarMechanic, spawnPos, 0.f);
+    auto snaps = mobs.snapshots();
+    REQUIRE(snaps.size() == 1);
+
+    std::vector<ItemStack> loot;
+    glm::vec3 deathPos{0.f};
+    REQUIRE(mobs.hit(snaps[0].id, spawnPos + glm::vec3{0.f, 0.f, 1.5f}, 2.f, loot, deathPos, 77u));
+    REQUIRE(loot.empty()); // still alive (16 HP -> 14 HP)
+
+    std::vector<MobAttackEvent> attacks;
+    std::vector<MobPlayerTarget> targets{{77u, spawnPos + glm::vec3{0.f, 0.f, 1.4f}, false}};
+    for (int i = 0; i < 30 && attacks.empty(); i++)
+      mobs.update(0.05f, gw, targets, 0.f, &attacks);
+    REQUIRE_FALSE(attacks.empty());
+    REQUIRE(attacks[0].playerId == 77u);
+    REQUIRE(attacks[0].damage >= 4.f);
+    REQUIRE(glm::length(attacks[0].knockback) > 1.f);
+  }
+
+  // 5. Server/Client dimension switching + automatic return portal + v3 persistence round-trip.
+  {
+    const std::string dir = "/tmp/voxel_test_garage_dim";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+
+    {
+      ServerConfig cfg{};
+      cfg.seed = 2026;
+      cfg.worldDir = dir;
+      GameServer server(cfg);
+      GameClient client;
+      client.connectLocal(server.attachLocalClient(), "BalleTest");
+      for (int i = 0; i < 5; i++) {
+        server.tickOnce(0.05f);
+        client.poll(0.05f);
+      }
+      REQUIRE(client.isConnected());
+      REQUIRE(client.dimension() == Dimension::Overworld);
+      client.takeWorldReset();
+
+      client.sendAdminSwitchDimension(Dimension::BallefarGarage);
+      for (int i = 0; i < 5; i++) {
+        server.tickOnce(0.05f);
+        client.poll(0.05f);
+      }
+      REQUIRE(client.dimension() == Dimension::BallefarGarage);
+      auto reset = client.takeWorldReset();
+      REQUIRE(reset.has_value());
+      REQUIRE(reset->dimension == Dimension::BallefarGarage);
+      auto updates = client.takeBlockUpdates();
+      REQUIRE_FALSE(updates.empty()); // return portal built automatically!
+
+      REQUIRE(server.saveWorldNow());
+    }
+
+    WorldSaveData loaded;
+    REQUIRE(loadWorldFromDirectory(dir, loaded));
+    REQUIRE(loaded.players.count("BalleTest") == 1);
+    REQUIRE(loaded.players["BalleTest"].dimension == Dimension::BallefarGarage);
+    REQUIRE_FALSE(loaded.garage.edits.empty());
+
+    std::filesystem::remove_all(dir, ec);
+  }
 }

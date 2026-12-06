@@ -77,18 +77,30 @@ public:
   void kickPlayer(const std::string &username);
   std::vector<std::string> connectedPlayerNames() const;
   size_t connectedPlayerCount() const;
-  int32_t worldSeed() const { return world.getSeed(); }
+  int32_t worldSeed() const { return overworld().world.getSeed(); }
 
   // Dev aid for VOXEL_MOB_TEST.
   void spawnTestBallefars();
 
 private:
+  struct DimensionState {
+    ServerWorld world;
+    BlockEntityMap blockEntities;
+    BlockPhysics blockPhysics;
+    DroppedItemSim droppedItems;
+    MobSim mobs;
+    BoatSim boats;
+
+    DimensionState(int seed, Dimension dim) : world{seed, 512, dim} {}
+  };
+
   struct PlayerSession {
     uint32_t id = 0;
     PeerId peer = INVALID_PEER;
     bool isLocal = false;
     bool authenticated = false;
     std::string name;
+    Dimension dimension = Dimension::Overworld;
     glm::vec3 feet{0.f};
     glm::vec3 rotation{0.f};
     glm::vec3 lastFeet{0.f};
@@ -98,6 +110,8 @@ private:
     bool sprinting = false;
     bool creative = false;
     float walkPhase = 0.f;
+    float portalTimer = 0.f;
+    float portalCooldown = 0.f;
 
     PlayerVitals vitals{};
     Inventory inventory{};
@@ -107,6 +121,11 @@ private:
     std::array<ItemStack, 9> craftGrid{};
   };
 
+  DimensionState &dim(Dimension d) { return *dimensions[static_cast<size_t>(d)]; }
+  const DimensionState &dim(Dimension d) const { return *dimensions[static_cast<size_t>(d)]; }
+  DimensionState &overworld() { return dim(Dimension::Overworld); }
+  const DimensionState &overworld() const { return dim(Dimension::Overworld); }
+
   void threadMain();
   void processEvents();
   void handlePacket(PeerId peer, bool isLocal, const std::vector<uint8_t> &payload);
@@ -114,15 +133,20 @@ private:
   void handleSlotClick(PlayerSession &p, SlotRegion region, uint8_t index, ClickAction action);
   void handleCraftTake(PlayerSession &p, bool shiftAll);
   void returnCraftingGridToPlayer(PlayerSession &p);
+  void transferPlayerDimension(PlayerSession &p, Dimension targetDim, bool createReturnPortal);
 
   void sendToPeer(PeerId peer, bool isLocal, Channel channel, const std::vector<uint8_t> &payload);
   void broadcast(Channel channel, const std::vector<uint8_t> &payload, PeerId exclude = INVALID_PEER);
+  void broadcastToDimension(Dimension d, Channel channel, const std::vector<uint8_t> &payload,
+                            PeerId exclude = INVALID_PEER);
   void broadcastChat(const std::string &sender, const std::string &text);
-  void broadcastBlockUpdate(glm::ivec3 pos, BlockState state);
+  void broadcastBlockUpdate(Dimension d, glm::ivec3 pos, BlockState state);
+  void sendEditsToPlayer(const PlayerSession &p, Dimension d);
   void sendSelfState(const PlayerSession &p);
   void sendTeleport(const PlayerSession &p, glm::vec3 feet, glm::vec3 rot);
+  void sendKnockback(const PlayerSession &p, glm::vec3 velocityDelta);
   void sendContainerState(const PlayerSession &p);
-  void syncContainerViewers(glm::ivec3 pos);
+  void syncContainerViewers(Dimension d, glm::ivec3 pos);
   void broadcastSnapshots();
 
   void loadWorldIfPresent();
@@ -130,12 +154,7 @@ private:
   size_t connectedPlayerCountLocked() const;
 
   ServerConfig cfg;
-  ServerWorld world;
-  BlockEntityMap blockEntities;
-  BlockPhysics blockPhysics;
-  DroppedItemSim droppedItems;
-  MobSim mobs;
-  BoatSim boats;
+  std::array<std::unique_ptr<DimensionState>, static_cast<size_t>(Dimension::Count)> dimensions;
 
   UdpTransport udp;
   NatMapper natMapper;

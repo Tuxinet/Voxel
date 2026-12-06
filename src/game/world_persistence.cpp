@@ -11,7 +11,7 @@ namespace lve {
 namespace {
 
 constexpr char MAGIC[4] = {'V', 'X', 'W', '1'};
-constexpr uint32_t FORMAT_VERSION = 2;
+constexpr uint32_t FORMAT_VERSION = 3;
 
 template <typename T>
 void writePod(std::ostream &os, const T &v) {
@@ -174,6 +174,64 @@ bool saveWorldToDirectory(const std::string &worldDir, const WorldSaveData &data
     writePod(os, b.yaw);
   }
 
+  // v3: per-player dimension + Ballefars Garasje dimension state.
+  const uint32_t playerDimCount = static_cast<uint32_t>(data.players.size());
+  writePod(os, playerDimCount);
+  for (const auto &[name, rec] : data.players) {
+    writeString(os, name);
+    const uint8_t d = static_cast<uint8_t>(rec.dimension);
+    writePod(os, d);
+  }
+  {
+    const uint32_t gEdits = static_cast<uint32_t>(data.garage.edits.size());
+    writePod(os, gEdits);
+    for (const auto &[pos, state] : data.garage.edits) {
+      writePod(os, pos.x);
+      writePod(os, pos.y);
+      writePod(os, pos.z);
+      const uint8_t b = static_cast<uint8_t>(state);
+      writePod(os, b);
+    }
+    const uint32_t gBe = static_cast<uint32_t>(data.garage.blockEntities.size());
+    writePod(os, gBe);
+    for (const auto &[pos, ent] : data.garage.blockEntities.all()) {
+      writePod(os, pos.x);
+      writePod(os, pos.y);
+      writePod(os, pos.z);
+      const uint8_t kind = static_cast<uint8_t>(ent.kind);
+      writePod(os, kind);
+      if (ent.kind == BlockEntity::Kind::Furnace) {
+        writeStack(os, ent.furnace.input);
+        writeStack(os, ent.furnace.fuel);
+        writeStack(os, ent.furnace.output);
+        writePod(os, ent.furnace.burnTime);
+        writePod(os, ent.furnace.burnDuration);
+        writePod(os, ent.furnace.cookTime);
+        writePod(os, ent.furnace.cookDuration);
+      } else {
+        for (const auto &s : ent.chest.slots)
+          writeStack(os, s);
+      }
+    }
+    const uint32_t gDrops = static_cast<uint32_t>(data.garage.droppedItems.size());
+    writePod(os, gDrops);
+    for (const auto &d : data.garage.droppedItems) {
+      writeStack(os, d.stack);
+      writePod(os, d.pos.x);
+      writePod(os, d.pos.y);
+      writePod(os, d.pos.z);
+      writePod(os, d.age);
+    }
+    const uint32_t gBoats = static_cast<uint32_t>(data.garage.boats.size());
+    writePod(os, gBoats);
+    for (const auto &b : data.garage.boats) {
+      writePod(os, b.pos.x);
+      writePod(os, b.pos.y);
+      writePod(os, b.pos.z);
+      writePod(os, b.yaw);
+    }
+  }
+
   os.flush();
   if (!os.good())
     return false;
@@ -194,7 +252,7 @@ bool loadWorldFromDirectory(const std::string &worldDir, WorldSaveData &out) {
     return false;
 
   uint32_t version = 0;
-  if (!readPod(is, version) || (version != 1 && version != FORMAT_VERSION))
+  if (!readPod(is, version) || version < 1 || version > FORMAT_VERSION)
     return false;
 
   out = WorldSaveData{};
@@ -285,6 +343,80 @@ bool loadWorldFromDirectory(const std::string &worldDir, WorldSaveData &out) {
       if (!readPod(is, b.pos.x) || !readPod(is, b.pos.y) || !readPod(is, b.pos.z) || !readPod(is, b.yaw))
         return false;
       out.boats.push_back(b);
+    }
+  }
+
+  if (version >= 3) {
+    uint32_t playerDimCount = 0;
+    if (!readPod(is, playerDimCount) || playerDimCount > 100'000u)
+      return false;
+    for (uint32_t i = 0; i < playerDimCount; i++) {
+      std::string name;
+      uint8_t d = 0;
+      if (!readString(is, name) || !readPod(is, d))
+        return false;
+      if (auto it = out.players.find(name); it != out.players.end() && d < static_cast<uint8_t>(Dimension::Count))
+        it->second.dimension = static_cast<Dimension>(d);
+    }
+
+    uint32_t gEdits = 0;
+    if (!readPod(is, gEdits) || gEdits > 10'000'000u)
+      return false;
+    out.garage.edits.reserve(gEdits);
+    for (uint32_t i = 0; i < gEdits; i++) {
+      glm::ivec3 pos{};
+      uint8_t b = 0;
+      if (!readPod(is, pos.x) || !readPod(is, pos.y) || !readPod(is, pos.z) || !readPod(is, b))
+        return false;
+      if (b < static_cast<uint8_t>(BlockState::BLOCK_STATE_COUNT))
+        out.garage.edits.emplace_back(pos, static_cast<BlockState>(b));
+    }
+
+    uint32_t gBe = 0;
+    if (!readPod(is, gBe) || gBe > 1'000'000u)
+      return false;
+    for (uint32_t i = 0; i < gBe; i++) {
+      glm::ivec3 pos{};
+      uint8_t kind = 0;
+      if (!readPod(is, pos.x) || !readPod(is, pos.y) || !readPod(is, pos.z) || !readPod(is, kind))
+        return false;
+      auto &ent = out.garage.blockEntities.getOrCreate(pos, static_cast<BlockEntity::Kind>(kind));
+      if (ent.kind == BlockEntity::Kind::Furnace) {
+        if (!readStack(is, ent.furnace.input) || !readStack(is, ent.furnace.fuel) ||
+            !readStack(is, ent.furnace.output) || !readPod(is, ent.furnace.burnTime) ||
+            !readPod(is, ent.furnace.burnDuration) || !readPod(is, ent.furnace.cookTime) ||
+            !readPod(is, ent.furnace.cookDuration))
+          return false;
+      } else {
+        for (auto &s : ent.chest.slots) {
+          if (!readStack(is, s))
+            return false;
+        }
+      }
+    }
+
+    uint32_t gDrops = 0;
+    if (!readPod(is, gDrops) || gDrops > 100'000u)
+      return false;
+    out.garage.droppedItems.reserve(gDrops);
+    for (uint32_t i = 0; i < gDrops; i++) {
+      DroppedItem d{};
+      if (!readStack(is, d.stack) || !readPod(is, d.pos.x) || !readPod(is, d.pos.y) || !readPod(is, d.pos.z) ||
+          !readPod(is, d.age))
+        return false;
+      if (!d.stack.empty())
+        out.garage.droppedItems.push_back(d);
+    }
+
+    uint32_t gBoats = 0;
+    if (!readPod(is, gBoats) || gBoats > 10'000u)
+      return false;
+    out.garage.boats.reserve(gBoats);
+    for (uint32_t i = 0; i < gBoats; i++) {
+      BoatSnapshot b{};
+      if (!readPod(is, b.pos.x) || !readPod(is, b.pos.y) || !readPod(is, b.pos.z) || !readPod(is, b.yaw))
+        return false;
+      out.garage.boats.push_back(b);
     }
   }
 

@@ -63,9 +63,11 @@ private:
   LveDevice &device;
   LveUploadQueue &uploadQueue;
 
-  // BALLEFAR parts
+  // BALLEFAR parts (classic + Sveise-Ballefar + Garasje-Ballefar)
   std::shared_ptr<ChunkMesh> bfBody, bfHead, bfLeftLeg, bfRightLeg, bfLeftArm, bfRightUpperArm, bfRightForearm,
       bfRestPose, bfLighter, bfFlame;
+  std::shared_ptr<ChunkMesh> welderBody, welderHead, welderArm, welderTorch, welderArc, welderRestPose;
+  std::shared_ptr<ChunkMesh> mechBody, mechHead, mechArm, mechWrench, mechRestPose;
   glm::vec3 bfLeftLegPivot{0.f}, bfRightLegPivot{0.f}, bfLeftArmPivot{0.f}, bfRightArmPivot{0.f}, bfHeadPivot{0.f};
 
   // WildBoar parts

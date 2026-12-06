@@ -180,6 +180,7 @@ void LveDebugUi::buildOverlay(const DebugStats &stats) {
                 stats.creative ? "" : (stats.inWater ? "  (swimming)" : (stats.onGround ? "  (on ground)" : "  (airborne)")));
     ImGui::Text("Eye   %.2f, %.2f, %.2f", stats.eye.x, stats.eye.y, stats.eye.z);
     ImGui::Text("Chunk %d, %d", stats.chunk.x, stats.chunk.y);
+    ImGui::Text("Dim   %s", dimensionName(stats.dimension));
     ImGui::Text("Biome %s", biomeName(stats.column.biome));
     ImGui::Text("Climate T %.2f  H %.2f  C %.2f  E %.2f", stats.column.climate.temperature, stats.column.climate.humidity,
                 stats.column.climate.continentalness, stats.column.climate.erosion);
@@ -258,6 +259,14 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
       settings.worldSeed = seedInput;
       actions.regenerateWorld = true;
     }
+    ImGui::Separator();
+    ImGui::Text("Dimension: %s", dimensionName(stats.dimension));
+    const bool inGarage = stats.dimension == Dimension::BallefarGarage;
+    if (ImGui::Button(inGarage ? "Return to Overworld" : "Enter Ballefars Garasje")) {
+      actions.switchDimension = true;
+      actions.targetDimension = inGarage ? Dimension::Overworld : Dimension::BallefarGarage;
+    }
+    ImGui::TextDisabled("Or light a Deepslate/Obsidian frame with Ballefars Lighter!");
     ImGui::SameLine();
     if (ImGui::Button("Random new world")) {
       seedInput = static_cast<int>(ImGui::GetTime() * 1000003.0) ^ (stats.chunk.x * 7919 + stats.chunk.y);

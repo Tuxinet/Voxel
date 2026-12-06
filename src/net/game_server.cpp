@@ -1,6 +1,7 @@
 #include "game_server.hpp"
 
 #include "binary_codec.hpp"
+#include "game/portal_utils.hpp"
 #include "game/recipe_registry.hpp"
 #include "render/lve_sky.hpp"
 
@@ -30,7 +31,11 @@ glm::vec3 spawnFeetFor(ServerWorld &world, glm::ivec2 col) {
 }
 } // namespace
 
-GameServer::GameServer(ServerConfig config) : cfg{std::move(config)}, world{cfg.seed}, timeOfDay{cfg.initialTimeOfDay} {
+GameServer::GameServer(ServerConfig config) : cfg{std::move(config)}, timeOfDay{cfg.initialTimeOfDay} {
+  dimensions[static_cast<size_t>(Dimension::Overworld)] =
+      std::make_unique<DimensionState>(cfg.seed, Dimension::Overworld);
+  dimensions[static_cast<size_t>(Dimension::BallefarGarage)] =
+      std::make_unique<DimensionState>(cfg.seed, Dimension::BallefarGarage);
   loadWorldIfPresent();
   if (cfg.openNetworkOnStart)
     openToNetwork(cfg.port, cfg.enableUpnp);
@@ -51,22 +56,34 @@ void GameServer::loadWorldIfPresent() {
   WorldSaveData loaded;
   if (!loadWorldFromDirectory(cfg.worldDir, loaded))
     return;
-  world.reset(loaded.seed);
-  world.editsMut().applyBatch(loaded.edits);
+
+  auto restoreDim = [&](DimensionState &ds, Dimension d,
+                        const std::vector<std::pair<glm::ivec3, BlockState>> &edits,
+                        BlockEntityMap &be, std::vector<DroppedItem> &drops,
+                        const std::vector<BoatSnapshot> &bSnaps) {
+    ds.world.reset(loaded.seed, d);
+    ds.world.editsMut().applyBatch(edits);
+    ds.blockEntities = std::move(be);
+    ds.droppedItems.clear();
+    uint32_t maxDropId = 1;
+    for (auto &dr : drops) {
+      dr.id = maxDropId++;
+      ds.droppedItems.allMut().push_back(dr);
+    }
+    ds.droppedItems.setNextId(maxDropId);
+    ds.boats.restoreFromSnapshots(bSnaps);
+  };
+
+  restoreDim(dim(Dimension::Overworld), Dimension::Overworld, loaded.edits, loaded.blockEntities, loaded.droppedItems,
+             loaded.boats);
+  restoreDim(dim(Dimension::BallefarGarage), Dimension::BallefarGarage, loaded.garage.edits, loaded.garage.blockEntities,
+             loaded.garage.droppedItems, loaded.garage.boats);
+
   timeOfDay = loaded.timeOfDay;
   tickCount = loaded.tickCount;
-  blockEntities = std::move(loaded.blockEntities);
-  droppedItems.clear();
-  uint32_t maxDropId = 1;
-  for (auto &d : loaded.droppedItems) {
-    d.id = maxDropId++;
-    droppedItems.allMut().push_back(d);
-  }
-  droppedItems.setNextId(maxDropId);
-  boats.restoreFromSnapshots(loaded.boats);
   savedPlayers = std::move(loaded.players);
   std::cout << "[Server] Loaded world from " << cfg.worldDir << " (seed=" << loaded.seed
-            << ", edits=" << loaded.edits.size() << ", blockEntities=" << blockEntities.size()
+            << ", edits=" << loaded.edits.size() << ", garageEdits=" << loaded.garage.edits.size()
             << ", players=" << savedPlayers.size() << ")" << std::endl;
 }
 
@@ -83,17 +100,24 @@ bool GameServer::saveWorldLocked() {
     rec.vitals = p.vitals;
     rec.inventory = p.inventory;
     rec.inventory.cursor.clear();
+    rec.dimension = p.dimension;
     savedPlayers[p.name] = std::move(rec);
   }
   WorldSaveData data;
-  data.seed = world.getSeed();
+  data.seed = overworld().world.getSeed();
   data.timeOfDay = timeOfDay;
   data.tickCount = tickCount;
-  data.edits = world.getEdits().snapshotAll();
-  data.blockEntities = blockEntities;
-  data.droppedItems = droppedItems.all();
-  data.boats = boats.snapshots();
+  data.edits = overworld().world.getEdits().snapshotAll();
+  data.blockEntities = overworld().blockEntities;
+  data.droppedItems = overworld().droppedItems.all();
+  data.boats = overworld().boats.snapshots();
   data.players = savedPlayers;
+
+  const auto &g = dim(Dimension::BallefarGarage);
+  data.garage.edits = g.world.getEdits().snapshotAll();
+  data.garage.blockEntities = g.blockEntities;
+  data.garage.droppedItems = g.droppedItems.all();
+  data.garage.boats = g.boats.snapshots();
   return saveWorldToDirectory(cfg.worldDir, data);
 }
 
@@ -131,7 +155,7 @@ void GameServer::closeNetwork() {
     if (!it->second.isLocal) {
       if (it->second.authenticated) {
         SavedPlayerRecord rec{it->second.feet, it->second.rotation, it->second.creative, it->second.vitals,
-                              it->second.inventory};
+                              it->second.inventory, it->second.dimension};
         savedPlayers[it->second.name] = std::move(rec);
       }
       it = sessions.erase(it);
@@ -219,7 +243,7 @@ size_t GameServer::connectedPlayerCount() const {
 void GameServer::spawnTestBallefars() {
   std::lock_guard<std::mutex> lock(stateMutex);
   for (int i = 0; i < 3; i++)
-    mobs.spawnAt(MobKind::Ballefar, {43.f + 2.f * i, 140.5f - 0.001f, 44.f + i}, 3.6f + 0.4f * i);
+    overworld().mobs.spawnAt(MobKind::Ballefar, {43.f + 2.f * i, 140.5f - 0.001f, 44.f + i}, 3.6f + 0.4f * i);
 }
 
 void GameServer::sendToPeer(PeerId peer, bool isLocal, Channel channel, const std::vector<uint8_t> &payload) {
@@ -239,6 +263,15 @@ void GameServer::broadcast(Channel channel, const std::vector<uint8_t> &payload,
   }
 }
 
+void GameServer::broadcastToDimension(Dimension d, Channel channel, const std::vector<uint8_t> &payload,
+                                      PeerId exclude) {
+  for (const auto &[peer, p] : sessions) {
+    if (!p.authenticated || p.dimension != d || peer == exclude)
+      continue;
+    sendToPeer(peer, p.isLocal, channel, payload);
+  }
+}
+
 void GameServer::broadcastChat(const std::string &sender, const std::string &text) {
   ByteWriter w;
   w.writeU8(static_cast<uint8_t>(PacketType::S2C_Chat));
@@ -247,12 +280,28 @@ void GameServer::broadcastChat(const std::string &sender, const std::string &tex
   broadcast(Channel::Reliable, w.buf);
 }
 
-void GameServer::broadcastBlockUpdate(glm::ivec3 pos, BlockState state) {
+void GameServer::broadcastBlockUpdate(Dimension d, glm::ivec3 pos, BlockState state) {
   ByteWriter w;
   w.writeU8(static_cast<uint8_t>(PacketType::S2C_BlockUpdate));
   w.writeIVec3(pos);
   w.writeU8(static_cast<uint8_t>(state));
-  broadcast(Channel::Reliable, w.buf);
+  broadcastToDimension(d, Channel::Reliable, w.buf);
+}
+
+void GameServer::sendEditsToPlayer(const PlayerSession &p, Dimension d) {
+  const auto allEdits = dim(d).world.getEdits().snapshotAll();
+  constexpr size_t BATCH = 150;
+  for (size_t i = 0; i < allEdits.size(); i += BATCH) {
+    const size_t cnt = std::min(BATCH, allEdits.size() - i);
+    ByteWriter w;
+    w.writeU8(static_cast<uint8_t>(PacketType::S2C_WorldEditsBatch));
+    w.writeU16(static_cast<uint16_t>(cnt));
+    for (size_t j = 0; j < cnt; j++) {
+      w.writeIVec3(allEdits[i + j].first);
+      w.writeU8(static_cast<uint8_t>(allEdits[i + j].second));
+    }
+    sendToPeer(p.peer, p.isLocal, Channel::Reliable, w.buf);
+  }
 }
 
 void GameServer::sendSelfState(const PlayerSession &p) {
@@ -272,7 +321,15 @@ void GameServer::sendTeleport(const PlayerSession &p, glm::vec3 feet, glm::vec3 
   sendToPeer(p.peer, p.isLocal, Channel::Reliable, w.buf);
 }
 
+void GameServer::sendKnockback(const PlayerSession &p, glm::vec3 velocityDelta) {
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::S2C_PlayerKnockback));
+  w.writeVec3(velocityDelta);
+  sendToPeer(p.peer, p.isLocal, Channel::Reliable, w.buf);
+}
+
 void GameServer::sendContainerState(const PlayerSession &p) {
+  auto &ds = dim(p.dimension);
   ByteWriter w;
   w.writeU8(static_cast<uint8_t>(PacketType::S2C_ContainerState));
   w.writeU8(static_cast<uint8_t>(p.openContainer));
@@ -280,18 +337,18 @@ void GameServer::sendContainerState(const PlayerSession &p) {
   for (const auto &s : p.craftGrid)
     w.writeStack(s);
   if (p.openContainer == OpenContainerKind::Furnace) {
-    const auto *be = blockEntities.find(p.containerPos);
+    const auto *be = ds.blockEntities.find(p.containerPos);
     w.writeFurnace(be ? be->furnace : FurnaceState{});
   } else if (p.openContainer == OpenContainerKind::Chest) {
-    const auto *be = blockEntities.find(p.containerPos);
+    const auto *be = ds.blockEntities.find(p.containerPos);
     w.writeChest(be ? be->chest : ChestState{});
   }
   sendToPeer(p.peer, p.isLocal, Channel::Reliable, w.buf);
 }
 
-void GameServer::syncContainerViewers(glm::ivec3 pos) {
+void GameServer::syncContainerViewers(Dimension d, glm::ivec3 pos) {
   for (const auto &[peer, p] : sessions) {
-    if (!p.authenticated)
+    if (!p.authenticated || p.dimension != d)
       continue;
     if ((p.openContainer == OpenContainerKind::Furnace || p.openContainer == OpenContainerKind::Chest) &&
         p.containerPos == pos) {
@@ -301,20 +358,71 @@ void GameServer::syncContainerViewers(glm::ivec3 pos) {
 }
 
 void GameServer::returnCraftingGridToPlayer(PlayerSession &p) {
+  auto &drops = dim(p.dimension).droppedItems;
   for (auto &s : p.craftGrid) {
     if (!s.empty()) {
       ItemStack rem = p.inventory.addItem(s);
       if (!rem.empty())
-        droppedItems.spawn(rem, p.feet - glm::vec3{0.f, 1.f, 0.f}, {randRange(rngState, -1.f, 1.f), -2.f, randRange(rngState, -1.f, 1.f)}, 0.5f);
+        drops.spawn(rem, p.feet - glm::vec3{0.f, 1.f, 0.f}, {randRange(rngState, -1.f, 1.f), -2.f, randRange(rngState, -1.f, 1.f)}, 0.5f);
       s.clear();
     }
   }
   if (!p.inventory.cursor.empty()) {
     ItemStack rem = p.inventory.addItem(p.inventory.cursor);
     if (!rem.empty())
-      droppedItems.spawn(rem, p.feet - glm::vec3{0.f, 1.f, 0.f}, {randRange(rngState, -1.f, 1.f), -2.f, randRange(rngState, -1.f, 1.f)}, 0.5f);
+      drops.spawn(rem, p.feet - glm::vec3{0.f, 1.f, 0.f}, {randRange(rngState, -1.f, 1.f), -2.f, randRange(rngState, -1.f, 1.f)}, 0.5f);
     p.inventory.cursor.clear();
   }
+}
+
+void GameServer::transferPlayerDimension(PlayerSession &p, Dimension targetDim, bool createReturnPortal) {
+  if (p.dimension == targetDim)
+    return;
+  dim(p.dimension).boats.dismount(p.id);
+  returnCraftingGridToPlayer(p);
+  p.openContainer = OpenContainerKind::None;
+
+  // 1:4 fast-travel ratio between Overworld and Ballefars Garasje.
+  glm::ivec2 approxCol{0, 0};
+  if (targetDim == Dimension::BallefarGarage) {
+    approxCol = {static_cast<int32_t>(std::floor(p.feet.x / static_cast<float>(GARAGE_TRAVEL_SCALE))),
+                 static_cast<int32_t>(std::floor(p.feet.z / static_cast<float>(GARAGE_TRAVEL_SCALE)))};
+  } else {
+    approxCol = {static_cast<int32_t>(std::round(p.feet.x)) * GARAGE_TRAVEL_SCALE,
+                 static_cast<int32_t>(std::round(p.feet.z)) * GARAGE_TRAVEL_SCALE};
+  }
+
+  auto &dest = dim(targetDim);
+  glm::vec3 destFeet{0.f};
+  if (createReturnPortal) {
+    std::vector<std::pair<glm::ivec3, BlockState>> portalEdits;
+    destFeet = ensureReturnPortal(dest.world, approxCol, portalEdits);
+    for (const auto &[epos, estate] : portalEdits)
+      broadcastBlockUpdate(targetDim, epos, estate);
+  } else {
+    const glm::ivec2 col = (targetDim == Dimension::BallefarGarage) ? glm::ivec2{10, 10} : dest.world.findSpawnColumn();
+    destFeet = spawnFeetFor(dest.world, col);
+  }
+
+  p.dimension = targetDim;
+  p.feet = destFeet;
+  p.lastFeet = destFeet;
+  p.vitals.trackingFall = false;
+  p.portalTimer = 0.f;
+  p.portalCooldown = 4.f;
+
+  ByteWriter w;
+  w.writeU8(static_cast<uint8_t>(PacketType::S2C_ChangeDimension));
+  w.writeU8(static_cast<uint8_t>(targetDim));
+  w.writeI32(dest.world.getSeed());
+  w.writeVec3(p.feet);
+  w.writeVec3(p.rotation);
+  sendToPeer(p.peer, p.isLocal, Channel::Reliable, w.buf);
+  sendEditsToPlayer(p, targetDim);
+  sendContainerState(p);
+  sendSelfState(p);
+
+  broadcastChat("Server", p.name + " entered " + dimensionName(targetDim));
 }
 
 void GameServer::handleDisconnect(PeerId peer) {
@@ -323,9 +431,9 @@ void GameServer::handleDisconnect(PeerId peer) {
     return;
   PlayerSession &p = it->second;
   if (p.authenticated) {
-    boats.dismount(p.id);
+    dim(p.dimension).boats.dismount(p.id);
     returnCraftingGridToPlayer(p);
-    SavedPlayerRecord rec{p.feet, p.rotation, p.creative, p.vitals, p.inventory};
+    SavedPlayerRecord rec{p.feet, p.rotation, p.creative, p.vitals, p.inventory, p.dimension};
     savedPlayers[p.name] = std::move(rec);
     const std::string name = p.name;
     sessions.erase(it);
@@ -337,6 +445,7 @@ void GameServer::handleDisconnect(PeerId peer) {
 }
 
 void GameServer::handleSlotClick(PlayerSession &p, SlotRegion region, uint8_t index, ClickAction action) {
+  auto &blockEntities = dim(p.dimension).blockEntities;
   bool changed = false;
   bool containerDirty = false;
 
@@ -444,7 +553,7 @@ void GameServer::handleSlotClick(PlayerSession &p, SlotRegion region, uint8_t in
     sendSelfState(p);
   if (containerDirty) {
     if (p.openContainer == OpenContainerKind::Furnace || p.openContainer == OpenContainerKind::Chest)
-      syncContainerViewers(p.containerPos);
+      syncContainerViewers(p.dimension, p.containerPos);
     else
       sendContainerState(p);
   }
@@ -541,13 +650,15 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     p.authenticated = true;
 
     if (auto savedIt = savedPlayers.find(username); savedIt != savedPlayers.end()) {
+      p.dimension = savedIt->second.dimension;
       p.feet = savedIt->second.feet;
       p.rotation = savedIt->second.rotation;
       p.creative = savedIt->second.creative;
       p.vitals = savedIt->second.vitals;
       p.inventory = savedIt->second.inventory;
     } else {
-      p.feet = spawnFeetFor(world, world.findSpawnColumn());
+      p.dimension = Dimension::Overworld;
+      p.feet = spawnFeetFor(overworld().world, overworld().world.findSpawnColumn());
       p.rotation = {-0.2f, 1.5707963f, 0.f};
       p.vitals.reset();
       p.inventory.clear();
@@ -559,28 +670,17 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
       ByteWriter w;
       w.writeU8(static_cast<uint8_t>(PacketType::S2C_Welcome));
       w.writeU32(p.id);
-      w.writeI32(world.getSeed());
+      w.writeI32(overworld().world.getSeed());
       w.writeF32(timeOfDay);
       w.writeVec3(p.feet);
       w.writeVec3(p.rotation);
       w.writeBool(p.creative);
+      w.writeU8(static_cast<uint8_t>(p.dimension));
       sendToPeer(peer, isLocal, Channel::Reliable, w.buf);
     }
 
-    // Stream existing block edits in batches of 150.
-    const auto allEdits = world.getEdits().snapshotAll();
-    constexpr size_t BATCH = 150;
-    for (size_t i = 0; i < allEdits.size(); i += BATCH) {
-      const size_t cnt = std::min(BATCH, allEdits.size() - i);
-      ByteWriter w;
-      w.writeU8(static_cast<uint8_t>(PacketType::S2C_WorldEditsBatch));
-      w.writeU16(static_cast<uint16_t>(cnt));
-      for (size_t j = 0; j < cnt; j++) {
-        w.writeIVec3(allEdits[i + j].first);
-        w.writeU8(static_cast<uint8_t>(allEdits[i + j].second));
-      }
-      sendToPeer(peer, isLocal, Channel::Reliable, w.buf);
-    }
+    // Stream existing block edits for the player's current dimension.
+    sendEditsToPlayer(p, p.dimension);
 
     sendSelfState(p);
     broadcastChat("Server", p.name + " joined the game");
@@ -590,6 +690,14 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
 
   if (!p.authenticated)
     return;
+
+  auto &ds = dim(p.dimension);
+  auto &world = ds.world;
+  auto &blockEntities = ds.blockEntities;
+  auto &blockPhysics = ds.blockPhysics;
+  auto &droppedItems = ds.droppedItems;
+  auto &mobs = ds.mobs;
+  auto &boats = ds.boats;
 
   switch (type) {
   case PacketType::C2S_PlayerMove: {
@@ -632,8 +740,14 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     if (!world.breakBlock(pos, &broken, &edits))
       break;
 
+    // Breaking a portal block or portal frame extinguishes connected GARAGE_PORTAL blocks.
+    for (const auto &b : broken) {
+      if (b.state == BlockState::GARAGE_PORTAL || isPortalFrame(b.state))
+        extinguishConnectedPortals(world, b.pos, edits);
+    }
+
     for (const auto &[epos, estate] : edits) {
-      broadcastBlockUpdate(epos, estate);
+      broadcastBlockUpdate(p.dimension, epos, estate);
       blockPhysics.notifyAround(world, epos);
     }
 
@@ -643,9 +757,10 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
         droppedItems.spawn(stored, glm::vec3(b.pos),
                            {randRange(rngState, -1.8f, 1.8f), -3.f, randRange(rngState, -1.8f, 1.8f)}, 0.3f);
       }
-      // Close any player's open container at that block.
+      // Close any player's open container at that block in this dimension.
       for (auto &[op, other] : sessions) {
-        if ((other.openContainer == OpenContainerKind::Furnace || other.openContainer == OpenContainerKind::Chest ||
+        if (other.dimension == p.dimension &&
+            (other.openContainer == OpenContainerKind::Furnace || other.openContainer == OpenContainerKind::Chest ||
              other.openContainer == OpenContainerKind::CraftingTable) &&
             other.containerPos == b.pos) {
           returnCraftingGridToPlayer(other);
@@ -734,8 +849,8 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
         p.inventory.consumeHeld(1);
         sendSelfState(p);
       }
-      broadcastBlockUpdate(pos, bot);
-      broadcastBlockUpdate(above, top);
+      broadcastBlockUpdate(p.dimension, pos, bot);
+      broadcastBlockUpdate(p.dimension, above, top);
       blockPhysics.notifyAround(world, pos);
       blockPhysics.notifyAround(world, above);
       break;
@@ -751,7 +866,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
       p.inventory.consumeHeld(1);
       sendSelfState(p);
     }
-    broadcastBlockUpdate(pos, placing);
+    broadcastBlockUpdate(p.dimension, pos, placing);
     blockPhysics.notifyAround(world, pos);
     break;
   }
@@ -767,14 +882,14 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
         break;
       const BlockState toggled = doorToggle(b);
       world.setBlock(pos, toggled);
-      broadcastBlockUpdate(pos, toggled);
+      broadcastBlockUpdate(p.dimension, pos, toggled);
       blockPhysics.notifyAround(world, pos);
       const glm::ivec3 otherPos = pos + glm::ivec3{0, isDoorBottom(b) ? -1 : 1, 0};
       const BlockState other = world.getBlock(otherPos.x, otherPos.y, otherPos.z);
       if (isDoor(other)) {
         const BlockState otherToggled = doorToggle(other);
         world.setBlock(otherPos, otherToggled);
-        broadcastBlockUpdate(otherPos, otherToggled);
+        broadcastBlockUpdate(p.dimension, otherPos, otherToggled);
         blockPhysics.notifyAround(world, otherPos);
       }
       break;
@@ -805,7 +920,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     const float dmg = std::max(1.f, itemDef(p.inventory.held().id).attackDamage);
     std::vector<ItemStack> loot;
     glm::vec3 deathPos{0.f};
-    if (mobs.hit(mobId, p.feet, dmg, loot, deathPos)) {
+    if (mobs.hit(mobId, p.feet, dmg, loot, deathPos, p.id)) {
       for (const auto &item : loot) {
         droppedItems.spawn(item, deathPos,
                            {randRange(rngState, -2.f, 2.f), -3.5f, randRange(rngState, -2.f, 2.f)}, 0.3f);
@@ -925,9 +1040,25 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
   case PacketType::C2S_Respawn: {
     boats.dismount(p.id);
     p.vitals.reset();
-    p.feet = spawnFeetFor(world, world.findSpawnColumn());
-    p.lastFeet = p.feet;
-    sendTeleport(p, p.feet, p.rotation);
+    p.portalTimer = 0.f;
+    p.portalCooldown = 2.f;
+    if (p.dimension != Dimension::Overworld) {
+      p.dimension = Dimension::Overworld;
+      p.feet = spawnFeetFor(overworld().world, overworld().world.findSpawnColumn());
+      p.lastFeet = p.feet;
+      ByteWriter w;
+      w.writeU8(static_cast<uint8_t>(PacketType::S2C_ChangeDimension));
+      w.writeU8(static_cast<uint8_t>(Dimension::Overworld));
+      w.writeI32(overworld().world.getSeed());
+      w.writeVec3(p.feet);
+      w.writeVec3(p.rotation);
+      sendToPeer(p.peer, p.isLocal, Channel::Reliable, w.buf);
+      sendEditsToPlayer(p, Dimension::Overworld);
+    } else {
+      p.feet = spawnFeetFor(overworld().world, overworld().world.findSpawnColumn());
+      p.lastFeet = p.feet;
+      sendTeleport(p, p.feet, p.rotation);
+    }
     sendSelfState(p);
     break;
   }
@@ -945,17 +1076,24 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
     const int32_t newSeed = r.readI32();
     if (!r.ok())
       break;
-    world.reset(newSeed);
-    blockEntities.clear();
-    blockPhysics.clear();
-    droppedItems.clear();
-    mobs.clear();
-    boats.clear();
+    for (size_t di = 0; di < static_cast<size_t>(Dimension::Count); di++) {
+      const auto d = static_cast<Dimension>(di);
+      auto &dsReset = dim(d);
+      dsReset.world.reset(newSeed, d);
+      dsReset.blockEntities.clear();
+      dsReset.blockPhysics.clear();
+      dsReset.droppedItems.clear();
+      dsReset.mobs.clear();
+      dsReset.boats.clear();
+    }
     savedPlayers.clear();
-    const glm::vec3 sp = spawnFeetFor(world, world.findSpawnColumn());
+    const glm::vec3 sp = spawnFeetFor(overworld().world, overworld().world.findSpawnColumn());
     for (auto &[op, other] : sessions) {
       if (!other.authenticated)
         continue;
+      other.dimension = Dimension::Overworld;
+      other.portalTimer = 0.f;
+      other.portalCooldown = 0.f;
       other.vitals.reset();
       other.inventory.clear();
       other.craftGrid.fill({});
@@ -1107,7 +1245,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
       const BlockState cur = world.getBlock(pos.x, pos.y, pos.z);
       if (cur == BlockState::WATER || cur == BlockState::LAVA) {
         world.setBlock(pos, BlockState::AIR);
-        broadcastBlockUpdate(pos, BlockState::AIR);
+        broadcastBlockUpdate(p.dimension, pos, BlockState::AIR);
         blockPhysics.notifyAround(world, pos);
         if (!p.creative) {
           const ItemId filled = (cur == BlockState::WATER) ? ItemId::WATER_BUCKET : ItemId::LAVA_BUCKET;
@@ -1136,7 +1274,7 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
         }
         const BlockState placed = (held.id == ItemId::WATER_BUCKET) ? BlockState::WATER : BlockState::LAVA;
         world.setBlock(pos, placed);
-        broadcastBlockUpdate(pos, placed);
+        broadcastBlockUpdate(p.dimension, pos, placed);
         blockPhysics.notifyAround(world, pos);
         if (!p.creative) {
           held = ItemStack::make(ItemId::BUCKET, 1);
@@ -1144,6 +1282,38 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
         }
       }
     }
+    break;
+  }
+
+  case PacketType::C2S_UseLighter: {
+    const glm::ivec3 insidePos = r.readIVec3();
+    if (!r.ok() || p.vitals.dead)
+      break;
+    const glm::vec3 eye = p.feet - glm::vec3{0.f, EYE_HEIGHT, 0.f};
+    if (!p.creative && glm::distance(eye, glm::vec3(insidePos)) > MAX_INTERACT_REACH + 1.f)
+      break;
+    if (p.inventory.held().id != ItemId::RED_LIGHTER)
+      break;
+    std::vector<std::pair<glm::ivec3, BlockState>> portalEdits;
+    if (tryIgniteGaragePortal(world, insidePos, portalEdits)) {
+      for (const auto &[epos, estate] : portalEdits)
+        broadcastBlockUpdate(p.dimension, epos, estate);
+      if (!p.creative) {
+        p.inventory.damageHeld(1);
+        sendSelfState(p);
+      }
+      broadcastChat("Server", p.name + " lit a portal to Ballefars Garasje!");
+    }
+    break;
+  }
+
+  case PacketType::C2S_AdminSwitchDimension: {
+    const uint8_t dimIdx = r.readU8();
+    if (!r.ok() || !p.isLocal || dimIdx >= static_cast<uint8_t>(Dimension::Count))
+      break;
+    const auto target = static_cast<Dimension>(dimIdx);
+    if (target != p.dimension)
+      transferPlayerDimension(p, target, true);
     break;
   }
 
@@ -1176,63 +1346,71 @@ void GameServer::processEvents() {
 }
 
 void GameServer::broadcastSnapshots() {
-  // 1. Remote player snapshots (each player receives all OTHER players).
-  std::vector<const PlayerSession *> active;
-  for (const auto &[peer, p] : sessions) {
-    if (p.authenticated)
-      active.push_back(&p);
-  }
-  for (const auto *recipient : active) {
-    ByteWriter w;
-    w.writeU8(static_cast<uint8_t>(PacketType::S2C_RemotePlayers));
-    w.writeU16(static_cast<uint16_t>(active.size() > 0 ? active.size() - 1 : 0));
-    for (const auto *other : active) {
-      if (other->id == recipient->id)
-        continue;
-      w.writeU32(other->id);
-      w.writeString(other->name);
-      w.writeVec3(other->feet);
-      w.writeF32(other->rotation.y);
-      w.writeF32(other->rotation.x);
-      w.writeF32(other->walkPhase);
-      w.writeF32(other->vitals.hurtFlashTimer);
-      w.writeU16(static_cast<uint16_t>(other->inventory.held().id));
-      w.writeBool(other->vitals.dead);
+  for (size_t di = 0; di < static_cast<size_t>(Dimension::Count); di++) {
+    const auto d = static_cast<Dimension>(di);
+    const auto &ds = dim(d);
+
+    std::vector<const PlayerSession *> active;
+    for (const auto &[peer, p] : sessions) {
+      if (p.authenticated && p.dimension == d)
+        active.push_back(&p);
     }
-    sendToPeer(recipient->peer, recipient->isLocal, Channel::Unreliable, w.buf);
-  }
+    if (active.empty())
+      continue;
 
-  // 2. Mob snapshots (every tick).
-  {
-    const auto snaps = mobs.snapshots();
-    ByteWriter w;
-    w.writeU8(static_cast<uint8_t>(PacketType::S2C_MobSnapshots));
-    w.writeU16(static_cast<uint16_t>(std::min<size_t>(snaps.size(), 64)));
-    for (size_t i = 0; i < std::min<size_t>(snaps.size(), 64); i++)
-      w.writeMob(snaps[i]);
-    broadcast(Channel::Unreliable, w.buf);
-  }
+    // 1. Remote player snapshots (each player receives all OTHER players in the same dimension).
+    for (const auto *recipient : active) {
+      ByteWriter w;
+      w.writeU8(static_cast<uint8_t>(PacketType::S2C_RemotePlayers));
+      w.writeU16(static_cast<uint16_t>(active.size() > 0 ? active.size() - 1 : 0));
+      for (const auto *other : active) {
+        if (other->id == recipient->id)
+          continue;
+        w.writeU32(other->id);
+        w.writeString(other->name);
+        w.writeVec3(other->feet);
+        w.writeF32(other->rotation.y);
+        w.writeF32(other->rotation.x);
+        w.writeF32(other->walkPhase);
+        w.writeF32(other->vitals.hurtFlashTimer);
+        w.writeU16(static_cast<uint16_t>(other->inventory.held().id));
+        w.writeBool(other->vitals.dead);
+      }
+      sendToPeer(recipient->peer, recipient->isLocal, Channel::Unreliable, w.buf);
+    }
 
-  // 3. Dropped item snapshots.
-  {
-    const auto &drops = droppedItems.all();
-    ByteWriter w;
-    w.writeU8(static_cast<uint8_t>(PacketType::S2C_DroppedItems));
-    w.writeU16(static_cast<uint16_t>(std::min<size_t>(drops.size(), 96)));
-    for (size_t i = 0; i < std::min<size_t>(drops.size(), 96); i++)
-      w.writeDroppedItem(drops[i]);
-    broadcast(Channel::Unreliable, w.buf);
-  }
+    // 2. Mob snapshots (per dimension).
+    {
+      const auto snaps = ds.mobs.snapshots();
+      ByteWriter w;
+      w.writeU8(static_cast<uint8_t>(PacketType::S2C_MobSnapshots));
+      w.writeU16(static_cast<uint16_t>(std::min<size_t>(snaps.size(), 64)));
+      for (size_t i = 0; i < std::min<size_t>(snaps.size(), 64); i++)
+        w.writeMob(snaps[i]);
+      broadcastToDimension(d, Channel::Unreliable, w.buf);
+    }
 
-  // 4. Boat snapshots.
-  {
-    const auto bSnaps = boats.snapshots();
-    ByteWriter w;
-    w.writeU8(static_cast<uint8_t>(PacketType::S2C_BoatSnapshots));
-    w.writeU16(static_cast<uint16_t>(std::min<size_t>(bSnaps.size(), 64)));
-    for (size_t i = 0; i < std::min<size_t>(bSnaps.size(), 64); i++)
-      w.writeBoat(bSnaps[i]);
-    broadcast(Channel::Unreliable, w.buf);
+    // 3. Dropped item snapshots (per dimension).
+    {
+      const auto &drops = ds.droppedItems.all();
+      ByteWriter w;
+      w.writeU8(static_cast<uint8_t>(PacketType::S2C_DroppedItems));
+      w.writeU16(static_cast<uint16_t>(std::min<size_t>(drops.size(), 96)));
+      for (size_t i = 0; i < std::min<size_t>(drops.size(), 96); i++)
+        w.writeDroppedItem(drops[i]);
+      broadcastToDimension(d, Channel::Unreliable, w.buf);
+    }
+
+    // 4. Boat snapshots (per dimension).
+    {
+      const auto bSnaps = ds.boats.snapshots();
+      ByteWriter w;
+      w.writeU8(static_cast<uint8_t>(PacketType::S2C_BoatSnapshots));
+      w.writeU16(static_cast<uint16_t>(std::min<size_t>(bSnaps.size(), 64)));
+      for (size_t i = 0; i < std::min<size_t>(bSnaps.size(), 64); i++)
+        w.writeBoat(bSnaps[i]);
+      broadcastToDimension(d, Channel::Unreliable, w.buf);
+    }
   }
 }
 
@@ -1246,16 +1424,22 @@ void GameServer::tickOnce(float dt) {
 
   const float daylight = skyAt(timeOfDay).daylight;
 
-  // Tick boats first so seated players inherit updated boat seat position this tick.
-  boats.update(dt, world);
+  // Tick boats in each dimension first so seated players inherit updated boat seat position.
+  for (size_t di = 0; di < static_cast<size_t>(Dimension::Count); di++) {
+    auto &ds = dim(static_cast<Dimension>(di));
+    ds.boats.update(dt, ds.world);
+  }
 
-  // Tick player vitals & dropped item pickup.
-  std::vector<glm::vec3> playerPositions;
+  // Tick player vitals, portal travel, and dropped item pickup.
+  std::array<std::vector<MobPlayerTarget>, static_cast<size_t>(Dimension::Count)> dimPlayers;
+  std::vector<std::pair<PeerId, Dimension>> pendingTransfers;
+
   for (auto &[peer, p] : sessions) {
     if (!p.authenticated)
       continue;
-    if (const BoatSnapshot *riding = boats.boatForRider(p.id)) {
-      p.feet = boats.riderSeatFeet(*riding);
+    auto &ds = dim(p.dimension);
+    if (const BoatSnapshot *riding = ds.boats.boatForRider(p.id)) {
+      p.feet = ds.boats.riderSeatFeet(*riding);
       p.lastFeet = p.feet;
       p.onGround = true;
       p.inWater = false;
@@ -1263,15 +1447,30 @@ void GameServer::tickOnce(float dt) {
       p.sprinting = false;
       p.vitals.trackingFall = false;
     }
+
+    p.portalCooldown = std::max(0.f, p.portalCooldown - dt);
+    const BlockState feetBlock = ds.world.blockAtPosition(p.feet - glm::vec3{0.f, 0.3f, 0.f});
+    const BlockState bodyBlock = ds.world.blockAtPosition(p.feet - glm::vec3{0.f, 1.0f, 0.f});
+    const bool inPortal = !p.vitals.dead && (feetBlock == BlockState::GARAGE_PORTAL || bodyBlock == BlockState::GARAGE_PORTAL);
+    if (inPortal && p.portalCooldown <= 0.f) {
+      p.portalTimer += dt;
+      if (p.portalTimer >= 1.2f) {
+        const Dimension dest =
+            (p.dimension == Dimension::Overworld) ? Dimension::BallefarGarage : Dimension::Overworld;
+        pendingTransfers.emplace_back(peer, dest);
+        continue;
+      }
+    } else if (!inPortal) {
+      p.portalTimer = 0.f;
+    }
+
     if (!p.vitals.dead)
-      playerPositions.push_back(p.feet);
+      dimPlayers[static_cast<size_t>(p.dimension)].push_back(MobPlayerTarget{p.id, p.feet, p.creative});
 
     const glm::vec2 dh{p.feet.x - p.lastFeet.x, p.feet.z - p.lastFeet.z};
     const float moved = glm::length(dh);
     p.lastFeet = p.feet;
 
-    const BlockState feetBlock = world.blockAtPosition(p.feet - glm::vec3{0.f, 0.3f, 0.f});
-    const BlockState bodyBlock = world.blockAtPosition(p.feet - glm::vec3{0.f, 1.0f, 0.f});
     const bool inLava = isLava(feetBlock) || isLava(bodyBlock);
 
     const float prevHealth = p.vitals.health;
@@ -1282,12 +1481,12 @@ void GameServer::tickOnce(float dt) {
     if (res.armorDamaged)
       p.inventory.damageArmor(1);
     if (res.diedThisTick) {
-      boats.dismount(p.id);
+      ds.boats.dismount(p.id);
       returnCraftingGridToPlayer(p);
       p.openContainer = OpenContainerKind::None;
       for (const auto &item : p.inventory.takeAllItems()) {
-        droppedItems.spawn(item, p.feet - glm::vec3{0.f, 0.8f, 0.f},
-                           {randRange(rngState, -2.5f, 2.5f), -3.5f, randRange(rngState, -2.5f, 2.5f)}, 0.6f);
+        ds.droppedItems.spawn(item, p.feet - glm::vec3{0.f, 0.8f, 0.f},
+                              {randRange(rngState, -2.5f, 2.5f), -3.5f, randRange(rngState, -2.5f, 2.5f)}, 0.6f);
       }
       broadcastChat("Server", p.name + " " + damageCauseText(res.damageSource));
       sendContainerState(p);
@@ -1300,42 +1499,80 @@ void GameServer::tickOnce(float dt) {
 
     if (!p.vitals.dead) {
       const glm::vec3 centre = p.feet - glm::vec3{0.f, 0.9f, 0.f};
-      if (droppedItems.collectForPlayer(dt, centre, p.inventory))
+      if (ds.droppedItems.collectForPlayer(dt, centre, p.inventory))
         sendSelfState(p);
     }
   }
 
-  // Tick furnaces & broadcast lit transitions + viewer updates.
-  blockEntities.tickAll(
-      dt,
-      [&](glm::ivec3 pos, bool nowLit) {
-        const BlockState next = nowLit ? BlockState::FURNACE_LIT : BlockState::FURNACE;
-        const BlockState cur = world.getBlock(pos.x, pos.y, pos.z);
-        if (cur == BlockState::FURNACE || cur == BlockState::FURNACE_LIT) {
-          world.setBlock(pos, next);
-          broadcastBlockUpdate(pos, next);
-        }
-      },
-      [&](glm::ivec3 pos) {
-        if (tickCount % 4 == 0)
-          syncContainerViewers(pos);
-      });
-
-  // Tick falling blocks (sand/gravel) and flowing water/lava + water-lava reactions.
-  {
-    std::vector<std::pair<glm::ivec3, BlockState>> physEdits;
-    std::vector<std::pair<glm::vec3, ItemStack>> physDrops;
-    blockPhysics.tick(dt, world, physEdits, physDrops);
-    for (const auto &[epos, estate] : physEdits)
-      broadcastBlockUpdate(epos, estate);
-    for (const auto &[dpos, dstack] : physDrops) {
-      droppedItems.spawn(dstack, dpos,
-                         {randRange(rngState, -1.2f, 1.2f), -2.5f, randRange(rngState, -1.2f, 1.2f)}, 0.25f);
-    }
+  for (const auto &[peer, destDim] : pendingTransfers) {
+    if (auto it = sessions.find(peer); it != sessions.end() && it->second.authenticated)
+      transferPlayerDimension(it->second, destDim, true);
   }
 
-  droppedItems.update(dt, world);
-  mobs.update(dt, world, playerPositions, daylight);
+  // Tick furnaces, block physics, dropped items, and mobs in each dimension.
+  for (size_t di = 0; di < static_cast<size_t>(Dimension::Count); di++) {
+    const auto d = static_cast<Dimension>(di);
+    auto &ds = dim(d);
+    const float dimDaylight = (d == Dimension::BallefarGarage) ? 0.f : daylight;
+
+    ds.blockEntities.tickAll(
+        dt,
+        [&](glm::ivec3 pos, bool nowLit) {
+          const BlockState next = nowLit ? BlockState::FURNACE_LIT : BlockState::FURNACE;
+          const BlockState cur = ds.world.getBlock(pos.x, pos.y, pos.z);
+          if (cur == BlockState::FURNACE || cur == BlockState::FURNACE_LIT) {
+            ds.world.setBlock(pos, next);
+            broadcastBlockUpdate(d, pos, next);
+          }
+        },
+        [&](glm::ivec3 pos) {
+          if (tickCount % 4 == 0)
+            syncContainerViewers(d, pos);
+        });
+
+    {
+      std::vector<std::pair<glm::ivec3, BlockState>> physEdits;
+      std::vector<std::pair<glm::vec3, ItemStack>> physDrops;
+      ds.blockPhysics.tick(dt, ds.world, physEdits, physDrops);
+      for (const auto &[epos, estate] : physEdits)
+        broadcastBlockUpdate(d, epos, estate);
+      for (const auto &[dpos, dstack] : physDrops) {
+        ds.droppedItems.spawn(dstack, dpos,
+                              {randRange(rngState, -1.2f, 1.2f), -2.5f, randRange(rngState, -1.2f, 1.2f)}, 0.25f);
+      }
+    }
+
+    ds.droppedItems.update(dt, ds.world);
+
+    std::vector<MobAttackEvent> attacks;
+    ds.mobs.update(dt, ds.world, dimPlayers[di], dimDaylight, &attacks);
+    for (const auto &atk : attacks) {
+      for (auto &[peer, p] : sessions) {
+        if (!p.authenticated || p.id != atk.playerId || p.dimension != d || p.creative || p.vitals.dead)
+          continue;
+        bool armDmg = false;
+        const float dealt = p.vitals.applyDamage(atk.damage, DamageSource::Combat, p.inventory.totalArmorPoints(), armDmg);
+        if (dealt > 0.f) {
+          if (armDmg)
+            p.inventory.damageArmor(1);
+          sendKnockback(p, atk.knockback);
+          if (p.vitals.dead) {
+            ds.boats.dismount(p.id);
+            returnCraftingGridToPlayer(p);
+            p.openContainer = OpenContainerKind::None;
+            for (const auto &item : p.inventory.takeAllItems()) {
+              ds.droppedItems.spawn(item, p.feet - glm::vec3{0.f, 0.8f, 0.f},
+                                    {randRange(rngState, -2.5f, 2.5f), -3.5f, randRange(rngState, -2.5f, 2.5f)}, 0.6f);
+            }
+            broadcastChat("Server", p.name + " was bonked by " + MobSim::displayName(atk.attackerKind));
+            sendContainerState(p);
+          }
+          sendSelfState(p);
+        }
+        break;
+      }
+    }
+  }
 
   broadcastSnapshots();
 

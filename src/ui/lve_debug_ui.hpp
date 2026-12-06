@@ -60,6 +60,7 @@ struct DebugStats {
   bool settingsUnsaved = false;
 
   // World generation at the player and the generator itself (for the biome map).
+  Dimension dimension = Dimension::Overworld;
   ColumnInfo column{};
   std::shared_ptr<const WorldGenerator> generator;
   float yaw = 0.f; // camera yaw, for the map's player arrow
@@ -75,6 +76,8 @@ struct DebugActions {
   bool regenerateWorld = false;   // with settings.worldSeed
   bool teleport = false;          // to teleportTarget, standing on the top surface
   glm::ivec2 teleportTarget{0};
+  bool switchDimension = false;
+  Dimension targetDimension = Dimension::Overworld;
 };
 
 // Dear ImGui debug UI: F1 opens the settings menu (releases the mouse); an optional stats

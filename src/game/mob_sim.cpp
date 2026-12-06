@@ -19,10 +19,14 @@ constexpr float SKIN = 1e-3f;
 constexpr float STEP = 1.f / 60.f;
 constexpr size_t MAX_BALLEFAR = 10;
 constexpr size_t MAX_BOARS = 14;
+constexpr size_t MAX_GARAGE_MOBS = 18;
 constexpr float SPAWN_INTERVAL = 0.9f;
 constexpr float DESPAWN_DISTANCE = 96.f;
 constexpr float LIGHTER_DISTANCE = 6.f;
 constexpr float LIGHTER_COOLDOWN = 12.f;
+constexpr float CHASE_SPEED = 3.8f;
+constexpr float ATTACK_REACH = 2.05f;
+constexpr float ATTACK_COOLDOWN = 1.05f;
 
 int blockIndex(float c) { return static_cast<int>(std::floor(c + 0.5f)); }
 bool isSolid(BlockState s) { return blockProperties(s).solid; }
@@ -65,8 +69,28 @@ float MobSim::brightness(ServerWorld &world, glm::ivec3 cell, float dl) const {
   return light;
 }
 
+const char *MobSim::displayName(MobKind kind) {
+  switch (kind) {
+  case MobKind::WildBoar:
+    return "Wild Boar";
+  case MobKind::BallefarWelder:
+    return "Sveise-Ballefar";
+  case MobKind::BallefarMechanic:
+    return "Garasje-Ballefar";
+  default:
+    return "BALLEFAR";
+  }
+}
+
 float MobSim::lighterRaise(const Mob &mob) const {
-  if (mob.kind != MobKind::Ballefar || mob.lighterTime < 0.f || mob.deathTimer >= 0.f)
+  if (mob.deathTimer >= 0.f)
+    return 0.f;
+  if (mob.kind == MobKind::BallefarMechanic) {
+    // 0 = relaxed, 0.35 = aggro guard, up to 1.0 during wrench swing.
+    const float base = mob.aggroTimer > 0.f ? 0.35f : 0.f;
+    return std::clamp(base + mob.swingAnim * 0.65f, 0.f, 1.f);
+  }
+  if ((mob.kind != MobKind::Ballefar && mob.kind != MobKind::BallefarWelder) || mob.lighterTime < 0.f)
     return 0.f;
   constexpr float FADE = 0.45f;
   const float up = std::clamp(mob.lighterTime / FADE, 0.f, 1.f);
@@ -82,25 +106,84 @@ void MobSim::spawnAt(MobKind kind, glm::vec3 feet, float yaw) {
   m.feet = feet;
   m.yaw = yaw;
   m.targetYaw = yaw;
-  m.health = (kind == MobKind::Ballefar) ? 10.f : 8.f;
+  switch (kind) {
+  case MobKind::WildBoar:
+    m.health = 8.f;
+    break;
+  case MobKind::BallefarWelder:
+    m.health = 14.f;
+    break;
+  case MobKind::BallefarMechanic:
+    m.health = 16.f;
+    break;
+  default:
+    m.health = 10.f;
+    break;
+  }
   m.stateTimer = 2.f + random01(spawnRng) * 3.f;
   m.rng = spawnRng ^ (m.id * 2654435761u);
   mobs.push_back(m);
 }
 
-void MobSim::trySpawn(ServerWorld &world, const std::vector<glm::vec3> &playerPositions, float dl) {
-  if (playerPositions.empty())
+void MobSim::trySpawn(ServerWorld &world, const std::vector<MobPlayerTarget> &players, float dl) {
+  if (players.empty())
     return;
+
+  const glm::vec3 anchor = players[static_cast<size_t>(random01(spawnRng) * players.size()) % players.size()].feet;
+
+  // Ballefars Garasje: exclusively spawns Ballefar variants across all 3 concrete levels!
+  if (world.getDimension() == Dimension::BallefarGarage) {
+    if (mobs.size() >= MAX_GARAGE_MOBS)
+      return;
+    size_t classicCount = 0, welderCount = 0, mechCount = 0;
+    for (const auto &m : mobs) {
+      if (m.kind == MobKind::Ballefar)
+        classicCount++;
+      else if (m.kind == MobKind::BallefarWelder)
+        welderCount++;
+      else if (m.kind == MobKind::BallefarMechanic)
+        mechCount++;
+    }
+    MobKind chosen = MobKind::Ballefar;
+    if (welderCount <= mechCount && welderCount <= classicCount)
+      chosen = MobKind::BallefarWelder;
+    else if (mechCount <= classicCount)
+      chosen = MobKind::BallefarMechanic;
+
+    for (int attempt = 0; attempt < 6; attempt++) {
+      const float angle = random01(spawnRng) * glm::two_pi<float>();
+      const float radius = 12.f + random01(spawnRng) * 26.f;
+      const int x = static_cast<int>(std::round(anchor.x + std::cos(angle) * radius));
+      const int z = static_cast<int>(std::round(anchor.z + std::sin(angle) * radius));
+      const int baseY = std::clamp(static_cast<int>(std::round(anchor.y)) +
+                                       static_cast<int>((random01(spawnRng) - 0.5f) * 18.f),
+                                   130, 180);
+      for (int dy = -6; dy <= 6; dy++) {
+        const int y = baseY + dy;
+        const BlockState fl = world.getBlock(x, y, z);
+        if (!isSolid(fl) || fl == BlockState::BEDROCK)
+          continue;
+        if (isSolid(world.getBlock(x, y - 1, z)) || isSolid(world.getBlock(x, y - 2, z)))
+          continue;
+        if (isLiquid(world.getBlock(x, y - 1, z)) || world.getBlock(x, y - 1, z) == BlockState::GARAGE_PORTAL)
+          continue;
+        const glm::vec3 feet{static_cast<float>(x), y - 0.5f - SKIN, static_cast<float>(z)};
+        if (collides(world, chosen, feet))
+          continue;
+        spawnAt(chosen, feet, random01(spawnRng) * glm::two_pi<float>());
+        return;
+      }
+    }
+    return;
+  }
+
   size_t ballefarCount = 0, boarCount = 0;
   for (const auto &m : mobs) {
     if (m.kind == MobKind::Ballefar)
       ballefarCount++;
-    else
+    else if (m.kind == MobKind::WildBoar)
       boarCount++;
   }
-
-  const glm::vec3 anchor = playerPositions[static_cast<size_t>(random01(spawnRng) * playerPositions.size()) %
-                                           playerPositions.size()];
 
   // Try spawning a WildBoar on surface grass during the day.
   if (boarCount < MAX_BOARS && dl > 0.35f) {
@@ -166,9 +249,17 @@ void MobSim::trySpawn(ServerWorld &world, const std::vector<glm::vec3> &playerPo
   }
 }
 
-void MobSim::think(Mob &mob, float dt, ServerWorld &world, const std::vector<glm::vec3> &playerPositions) {
+void MobSim::think(Mob &mob, float dt, ServerWorld &world, const std::vector<MobPlayerTarget> &players,
+                   std::vector<MobAttackEvent> *attacksOut) {
   mob.hurtTimer = std::max(0.f, mob.hurtTimer - dt);
   mob.lighterCooldown = std::max(0.f, mob.lighterCooldown - dt);
+  mob.attackCooldown = std::max(0.f, mob.attackCooldown - dt);
+  mob.swingAnim = std::max(0.f, mob.swingAnim - dt * 3.5f);
+  if (mob.aggroTimer > 0.f) {
+    mob.aggroTimer = std::max(0.f, mob.aggroTimer - dt);
+    if (mob.aggroTimer <= 0.f)
+      mob.aggroPlayerId = 0;
+  }
 
   if (mob.deathTimer >= 0.f) {
     mob.deathTimer += dt;
@@ -176,15 +267,57 @@ void MobSim::think(Mob &mob, float dt, ServerWorld &world, const std::vector<glm
     return;
   }
 
-  // Nearest player.
+  // Nearest player + aggro target lookup.
   float nearestDistSq = std::numeric_limits<float>::infinity();
   glm::vec3 nearestPlayer{0.f};
-  for (const auto &p : playerPositions) {
-    const glm::vec3 d = p - mob.feet;
+  const MobPlayerTarget *aggroTarget = nullptr;
+  for (const auto &p : players) {
+    const glm::vec3 d = p.feet - mob.feet;
     const float d2 = glm::dot(d, d);
     if (d2 < nearestDistSq) {
       nearestDistSq = d2;
-      nearestPlayer = p;
+      nearestPlayer = p.feet;
+    }
+    if (mob.aggroPlayerId != 0 && p.playerId == mob.aggroPlayerId && !p.creative)
+      aggroTarget = &p;
+  }
+
+  // Provoked Garasje-Ballefar chases attacker and bonks with wrench!
+  if (mob.kind == MobKind::BallefarMechanic && mob.aggroTimer > 0.f) {
+    if (!aggroTarget) {
+      mob.aggroTimer = 0.f;
+      mob.aggroPlayerId = 0;
+    } else {
+      const glm::vec3 diff = aggroTarget->feet - mob.feet;
+      const glm::vec2 horiz{diff.x, diff.z};
+      const float hDist = glm::length(horiz);
+      const float dist3 = glm::length(diff);
+      if (dist3 > 28.f) {
+        mob.aggroTimer = 0.f;
+        mob.aggroPlayerId = 0;
+      } else {
+        if (hDist > 1e-3f) {
+          mob.targetYaw = std::atan2(horiz.x, horiz.y);
+          mob.headYaw = std::clamp(wrapAngle(mob.targetYaw - mob.yaw), -0.6f, 0.6f);
+        }
+        if (hDist > 1.25f) {
+          const glm::vec2 dir = horiz / std::max(hDist, 1e-4f);
+          mob.wish = dir * CHASE_SPEED;
+        } else {
+          mob.wish = {0.f, 0.f};
+        }
+        if (dist3 <= ATTACK_REACH && mob.attackCooldown <= 0.f) {
+          mob.attackCooldown = ATTACK_COOLDOWN;
+          mob.swingAnim = 1.f;
+          if (attacksOut) {
+            const glm::vec2 kdir = hDist > 1e-3f ? (horiz / hDist) : glm::vec2{1.f, 0.f};
+            attacksOut->push_back(MobAttackEvent{aggroTarget->playerId, 4.f,
+                                                 glm::vec3{kdir.x * 7.5f, -4.2f, kdir.y * 7.5f},
+                                                 MobKind::BallefarMechanic});
+          }
+        }
+        return;
+      }
     }
   }
 
@@ -212,6 +345,25 @@ void MobSim::think(Mob &mob, float dt, ServerWorld &world, const std::vector<glm
       return;
     }
   }
+
+  // Sveise-Ballefar: periodically stops to weld with crackling blue arc bursts!
+  if (mob.kind == MobKind::BallefarWelder && mob.fleeTimer <= 0.f) {
+    if (mob.lighterTime >= 0.f) {
+      mob.lighterTime += dt;
+      mob.wish = {0.f, 0.f};
+      if (mob.lighterTime >= mob.lighterDuration) {
+        mob.lighterTime = -1.f;
+        mob.lighterCooldown = 5.f + random01(mob.rng) * 6.f;
+      }
+      return;
+    }
+    if (mob.lighterCooldown <= 0.f && nearestDistSq <= 28.f * 28.f && random01(mob.rng) < dt * 0.45f) {
+      mob.lighterTime = 0.f;
+      mob.lighterDuration = 4.5f + random01(mob.rng) * 3.5f;
+      mob.wish = {0.f, 0.f};
+      return;
+    }
+  }
   mob.headYaw *= std::exp(-6.f * dt);
 
   if (mob.fleeTimer > 0.f) {
@@ -223,6 +375,20 @@ void MobSim::think(Mob &mob, float dt, ServerWorld &world, const std::vector<glm
 
   mob.stateTimer -= dt;
   if (mob.stateTimer <= 0.f) {
+    // Garasje-Ballefar loves pausing deadpan in front of a nearby Washing Machine.
+    if (mob.kind == MobKind::BallefarMechanic && random01(mob.rng) < 0.45f) {
+      const glm::ivec3 c{blockIndex(mob.feet.x), blockIndex(mob.feet.y - 0.5f), blockIndex(mob.feet.z)};
+      for (int dx = -4; dx <= 4; dx++) {
+        for (int dz = -4; dz <= 4; dz++) {
+          if (world.getBlock(c.x + dx, c.y, c.z + dz) == BlockState::WASHING_MACHINE) {
+            mob.targetYaw = std::atan2(static_cast<float>(dx), static_cast<float>(dz));
+            mob.wish = {0.f, 0.f};
+            mob.stateTimer = 4.f + random01(mob.rng) * 4.f;
+            return;
+          }
+        }
+      }
+    }
     if (glm::dot(mob.wish, mob.wish) > 0.01f && random01(mob.rng) < 0.45f) {
       mob.wish = {0.f, 0.f};
       mob.stateTimer = 1.5f + random01(mob.rng) * 3.f;
@@ -256,7 +422,8 @@ void MobSim::think(Mob &mob, float dt, ServerWorld &world, const std::vector<glm
     const int baseY = blockIndex(mob.feet.y + 0.1f);
     bool safeFloor = false;
     for (int dy = 0; dy <= 3; dy++) {
-      if (isSolid(world.getBlock(aheadX, baseY + dy, aheadZ))) {
+      const BlockState b = world.getBlock(aheadX, baseY + dy, aheadZ);
+      if (isSolid(b)) {
         safeFloor = true;
         break;
       }
@@ -361,18 +528,19 @@ bool MobSim::moveAxis(ServerWorld &world, Mob &mob, int axis, float delta) {
   return true;
 }
 
-void MobSim::update(float dt, ServerWorld &world, const std::vector<glm::vec3> &playerPositions, float daylightNow) {
+void MobSim::update(float dt, ServerWorld &world, const std::vector<MobPlayerTarget> &players, float daylightNow,
+                    std::vector<MobAttackEvent> *attacksOut) {
   daylight = daylightNow;
   dt = std::min(dt, 0.1f);
 
   spawnTimer += dt;
   if (spawnTimer >= SPAWN_INTERVAL) {
     spawnTimer = 0.f;
-    trySpawn(world, playerPositions, daylightNow);
+    trySpawn(world, players, daylightNow);
   }
 
   for (auto &m : mobs) {
-    think(m, dt, world, playerPositions);
+    think(m, dt, world, players, attacksOut);
     physics(m, dt, world);
   }
 
@@ -382,16 +550,24 @@ void MobSim::update(float dt, ServerWorld &world, const std::vector<glm::vec3> &
                             [&](const Mob &m) {
                               if (m.deathTimer >= 0.8f)
                                 return true;
-                              if (playerPositions.empty())
+                              if (players.empty())
                                 return false;
-                              for (const auto &p : playerPositions) {
-                                const glm::vec3 d = m.feet - p;
+                              for (const auto &p : players) {
+                                const glm::vec3 d = m.feet - p.feet;
                                 if (glm::dot(d, d) <= despawnSq)
                                   return false;
                               }
                               return true;
                             }),
              mobs.end());
+}
+
+void MobSim::update(float dt, ServerWorld &world, const std::vector<glm::vec3> &playerPositions, float daylightNow) {
+  std::vector<MobPlayerTarget> targets;
+  targets.reserve(playerPositions.size());
+  for (size_t i = 0; i < playerPositions.size(); i++)
+    targets.push_back(MobPlayerTarget{static_cast<uint32_t>(i + 1), playerPositions[i], false});
+  update(dt, world, targets, daylightNow, nullptr);
 }
 
 std::optional<std::pair<uint32_t, float>> MobSim::raycast(glm::vec3 origin, glm::vec3 direction,
@@ -431,7 +607,8 @@ std::optional<std::pair<uint32_t, float>> MobSim::raycast(glm::vec3 origin, glm:
   return best;
 }
 
-bool MobSim::hit(uint32_t id, glm::vec3 from, float damage, std::vector<ItemStack> &dropsOut, glm::vec3 &deathPosOut) {
+bool MobSim::hit(uint32_t id, glm::vec3 from, float damage, std::vector<ItemStack> &dropsOut, glm::vec3 &deathPosOut,
+                 uint32_t attackerPlayerId) {
   for (auto &m : mobs) {
     if (m.id != id || m.deathTimer >= 0.f)
       continue;
@@ -446,8 +623,17 @@ bool MobSim::hit(uint32_t id, glm::vec3 from, float damage, std::vector<ItemStac
     m.velocity.z = away.y * 6.5f;
     m.velocity.y = -4.5f;
     m.onGround = false;
-    m.targetYaw = std::atan2(away.x, away.y);
-    m.fleeTimer = 6.f;
+
+    if (m.kind == MobKind::BallefarMechanic && attackerPlayerId != 0) {
+      // Garasje-Ballefar doesn't run — he gets mad and grabs his wrench!
+      m.aggroPlayerId = attackerPlayerId;
+      m.aggroTimer = 25.f;
+      m.fleeTimer = 0.f;
+      m.targetYaw = std::atan2(-away.x, -away.y);
+    } else {
+      m.targetYaw = std::atan2(away.x, away.y);
+      m.fleeTimer = 6.f;
+    }
 
     if (m.health <= 0.f) {
       m.deathTimer = 0.f;
@@ -457,12 +643,26 @@ bool MobSim::hit(uint32_t id, glm::vec3 from, float damage, std::vector<ItemStac
         dropsOut.push_back(ItemStack::make(ItemId::RAW_MEAT, meat));
         if (random01(m.rng) < 0.7f)
           dropsOut.push_back(ItemStack::make(ItemId::LEATHER, static_cast<uint16_t>(1 + (random01(m.rng) < 0.4f ? 1 : 0))));
+      } else if (m.kind == MobKind::BallefarWelder) {
+        dropsOut.push_back(ItemStack::make(ItemId::COPPER_INGOT, static_cast<uint16_t>(1 + (random01(m.rng) < 0.5f ? 1 : 0))));
+        if (random01(m.rng) < 0.75f)
+          dropsOut.push_back(ItemStack::make(ItemId::IRON_INGOT, 1));
+        if (random01(m.rng) < 0.30f)
+          dropsOut.push_back(ItemStack::make(ItemId::RED_LIGHTER, 1));
+      } else if (m.kind == MobKind::BallefarMechanic) {
+        dropsOut.push_back(ItemStack::make(ItemId::IRON_INGOT, static_cast<uint16_t>(1 + (random01(m.rng) < 0.5f ? 1 : 0))));
+        if (random01(m.rng) < 0.55f)
+          dropsOut.push_back(ItemStack::make(ItemId::COAL, 2));
+        if (random01(m.rng) < 0.35f)
+          dropsOut.push_back(ItemStack::make(ItemId::GARAGE_WRENCH, 1));
       } else {
         dropsOut.push_back(ItemStack::make(ItemId::COAL, static_cast<uint16_t>(1 + (random01(m.rng) < 0.5f ? 1 : 0))));
         if (random01(m.rng) < 0.6f)
           dropsOut.push_back(ItemStack::make(ItemId::LEATHER, 1));
         if (random01(m.rng) < 0.4f)
           dropsOut.push_back(ItemStack::make(ItemId::TORCH, 2));
+        if (random01(m.rng) < 0.22f)
+          dropsOut.push_back(ItemStack::make(ItemId::RED_LIGHTER, 1));
       }
     }
     return true;

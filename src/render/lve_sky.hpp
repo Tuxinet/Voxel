@@ -75,4 +75,22 @@ inline SkyState skyAt(float hours) {
   return s;
 }
 
+// Moody enclosed indoor atmosphere for Ballefars Garasje: no sun/moon, dim dusty basement ambient.
+inline SkyState garageSky() {
+  SkyState s{};
+  s.sunDirection = {0.f, 1.f, 0.f};
+  s.moonDirection = {0.f, 1.f, 0.f};
+  s.sunRadiance = {0.f, 0.f, 0.f};
+  s.moonRadiance = {0.f, 0.f, 0.f};
+  s.zenith = {0.010f, 0.012f, 0.011f};
+  s.horizon = {0.018f, 0.020f, 0.019f};
+  s.sunsetGlow = {0.f, 0.f, 0.f};
+  s.ambientUp = {0.008f, 0.009f, 0.0085f};
+  s.ambientDown = {0.005f, 0.0055f, 0.005f};
+  s.daylight = 0.f;
+  s.stars = 0.f;
+  s.twilight = 0.f;
+  return s;
+}
+
 } // namespace lve

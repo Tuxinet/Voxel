@@ -77,6 +77,12 @@ float waterAbove(LveWorld &world, glm::vec3 position) {
 }
 
 Fog fogFor(LveWorld &world, glm::vec3 cameraPosition, const Settings &settings, const SkyState &sky) {
+  if (world.getDimension() == Dimension::BallefarGarage) {
+    const float edge = std::min(115.f, static_cast<float>(settings.renderDistanceChunks * CHUNK_SIZE_X) - CHUNK_SIZE_X);
+    if (!settings.distanceFog)
+      return {sky.horizon, 1e9f, 2e9f};
+    return {{0.022f, 0.025f, 0.023f}, 24.f, std::max(48.f, edge)};
+  }
   if (isUnderwater(world, cameraPosition)) {
     const float depth = std::min(waterAbove(world, cameraPosition) / 40.f, 1.f);
     const float light = 2.5f * sky.daylight + 0.03f;
@@ -299,13 +305,15 @@ void FirstApp::run() {
     // Poll authoritative server updates (local or remote).
     client.poll(clampedDt);
 
-    if (auto resetSeed = client.takeWorldReset()) {
-      settings.worldSeed = *resetSeed;
-      world.reset(*resetSeed);
+    if (auto reset = client.takeWorldReset()) {
+      settings.worldSeed = reset->seed;
+      world.reset(reset->seed, reset->dimension);
       sceneCut = true;
     }
     for (const auto &[pos, state] : client.takeBlockUpdates())
       world.setBlock(pos, state);
+    if (auto kb = client.takeKnockback())
+      player.applyKnockback(*kb);
     if (auto tp = client.takeTeleport()) {
       if (!customCameraPose) {
         player.setFeetPose(tp->feet, tp->rotation);
@@ -476,6 +484,12 @@ void FirstApp::run() {
             client.sendUseBucket(cell);
             handled = true;
           }
+        } else if (heldId == ItemId::RED_LIGHTER) {
+          const glm::ivec3 cell = rc->target->block + rc->target->normal;
+          if (cell.y > 0 && cell.y < CHUNK_SIZE_Y - 1) {
+            client.sendUseLighter(cell);
+            handled = true;
+          }
         }
       }
       if (!handled) {
@@ -540,7 +554,8 @@ void FirstApp::run() {
     } else if (!settings.timePaused) {
       settings.timeOfDay = std::fmod(settings.timeOfDay + frameTime * 24.f / (settings.dayLengthMinutes * 60.f), 24.f);
     }
-    const SkyState sky = skyAt(settings.timeOfDay);
+    const bool inGarage = world.getDimension() == Dimension::BallefarGarage;
+    const SkyState sky = inGarage ? garageSky() : skyAt(settings.timeOfDay);
     const Fog fog = fogFor(world, camera.getPosition(), settings, sky);
     lveRenderer.setClearColor(fog.color);
     chunkRenderSystem.sortingEnabled = settings.translucentSorting;
@@ -577,6 +592,7 @@ void FirstApp::run() {
     if (stats.hasTarget)
       stats.target = player.getTarget()->block;
     stats.blockEdits = world.getEdits().count();
+    stats.dimension = world.getDimension();
     stats.generator = world.getGeneratorShared();
     stats.column = stats.generator->describeColumn(static_cast<int>(std::floor(stats.eye.x)),
                                                    static_cast<int>(std::floor(stats.eye.z)));
@@ -615,6 +631,10 @@ void FirstApp::run() {
     }
     if (actions.teleport && client.isLocal()) {
       client.sendAdminTeleport(actions.teleportTarget.x, actions.teleportTarget.y);
+      sceneCut = true;
+    }
+    if (actions.switchDimension && client.isLocal()) {
+      client.sendAdminSwitchDimension(actions.targetDimension);
       sceneCut = true;
     }
     if (actions.remeshAll) {
@@ -769,10 +789,10 @@ void FirstApp::run() {
       previousViewProjection = camera.getProjection() * camera.getView();
       ubo.jitter = glm::vec4(jitterNdc, jitterPx);
       ubo.dlssParams = glm::vec4(mipLodBias, 0.f, 0.f, 0.f);
-      ubo.cloudParams = glm::vec4(settings.clouds ? 1.f : 0.f, settings.cloudCoverage, settings.cloudSpeed,
-                                  settings.cloudShadows ? 1.f : 0.f);
+      ubo.cloudParams = glm::vec4((settings.clouds && !inGarage) ? 1.f : 0.f, settings.cloudCoverage,
+                                  settings.cloudSpeed, (settings.cloudShadows && !inGarage) ? 1.f : 0.f);
       float mistActive = 0.f;
-      if (settings.morningFog && settings.morningFogDensity > 0.001f && !fog.underwater) {
+      if (!inGarage && settings.morningFog && settings.morningFogDensity > 0.001f && !fog.underwater) {
         const float timeFactor =
             settings.morningFogOnly
                 ? smoothstepf(3.8f, 5.4f, settings.timeOfDay) * (1.f - smoothstepf(8.2f, 10.8f, settings.timeOfDay))
@@ -794,6 +814,16 @@ void FirstApp::run() {
           glm::vec4(renderExtent.width, renderExtent.height, 1.f / renderExtent.width, 1.f / renderExtent.height);
       ubo.renderParams = glm::vec4(settings.exposureCompensation, settings.bloomStrength,
                                    settings.autoExposure ? 1.f : 0.f, static_cast<float>(settings.debugView));
+      // Prioritise nearest dynamic lights (BALLEFAR lighters & Sveise-Ballefar welding arcs) within MAX_LIGHTS.
+      if (entityLights.size() > MAX_LIGHTS) {
+        const glm::vec3 camPos = camera.getPosition();
+        std::partial_sort(entityLights.begin(), entityLights.begin() + MAX_LIGHTS, entityLights.end(),
+                          [&](const auto &a, const auto &b) {
+                            const glm::vec3 da = a.position - camPos;
+                            const glm::vec3 db = b.position - camPos;
+                            return glm::dot(da, da) < glm::dot(db, db);
+                          });
+      }
       ubo.numLights = 0;
       for (const auto &l : entityLights) {
         if (ubo.numLights >= MAX_LIGHTS)
@@ -844,7 +874,7 @@ void FirstApp::run() {
                         .describeColumn(static_cast<int>(std::floor(camera.getPosition().x)),
                                         static_cast<int>(std::floor(camera.getPosition().z)))
                         .shape.baseHeight;
-        const bool cameraAboveGround = camera.getPosition().y <= camSurfaceY + 6.f;
+        const bool cameraAboveGround = !inGarage && (camera.getPosition().y <= camSurfaceY + 6.f);
         deferred.beginGBuffer(commandBuffer);
         chunkRenderSystem.renderChunks(frameInfo, cameraAboveGround);
         chunkRenderSystem.renderEntities(frameInfo, entityDraws);
