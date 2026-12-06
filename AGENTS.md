@@ -495,7 +495,8 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
   Interleaved Gradient Noise ray-start jitter on sky pixels to eliminate grazing-angle step
   slicing without temporal flicker under DLSS-SR/RR), 2-step self-shadowing with dual-octave Beer
   + powder shading, and dual-lobe Henyey-Greenstein silver lining. Composited over sky/discs/stars
-  in `lighting.comp`, `rt_resolve.comp`, and `rr_prep.comp`; 12-step reflections/Snell's window in
+  in `lighting.comp`, `rt_resolve.comp`, and `rr_prep.comp` (for DLSS-RR, cloud pixels get motion vectors
+  from their contribution-weighted march distance plus wind drift, `cloudMotion`, instead of camera rotation only); 12-step reflections/Snell's window in
   `chunk_translucent.glsl`; drifting cloud shadows (`cloudShadowFactor`, up to 86% direct sun/moon
   occlusion) on direct sun/moon light in `lighting.glsl`, `rt_common.glsl`, and RT water/reflections
   in `chunk_translucent.glsl`. Controlled via `GlobalUbo::cloudParams` and

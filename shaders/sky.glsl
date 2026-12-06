@@ -181,8 +181,10 @@ float henyeyGreenstein(float cosTheta, float g) {
 }
 
 // Volumetric march through the cloud slab. `jitter` in [0, 1) offsets the ray start to eliminate
-// grazing-angle step slicing. Returns vec4(inScatteredLight, transmittance).
-vec4 marchClouds(vec3 origin, vec3 dir, int steps, float jitter) {
+// grazing-angle step slicing. Returns vec4(inScatteredLight, transmittance); `cloudT` is the
+// distance along the ray of what it saw (weighted by contribution; 0 if nothing), for motion vectors.
+vec4 marchClouds(vec3 origin, vec3 dir, int steps, float jitter, out float cloudT) {
+  cloudT = 0.0;
   if (ubo.cloudParams.x < 0.5 || ubo.cloudParams.y <= 0.001)
     return vec4(0.0, 0.0, 0.0, 1.0);
 
@@ -223,6 +225,7 @@ vec4 marchClouds(vec3 origin, vec3 dir, int steps, float jitter) {
   float transmittance = 1.0;
   vec3 scattered = vec3(0.0);
   float t = tMin + jitter * dt;
+  float weightedT = 0.0, weight = 0.0;
 
   for (int i = 0; i < steps; i++) {
     vec3 p = origin + dir * t;
@@ -243,6 +246,8 @@ vec4 marchClouds(vec3 origin, vec3 dir, int steps, float jitter) {
 
       float stepT = exp(-d * dt * 0.032);
       scattered += transmittance * (1.0 - stepT) * lit;
+      weightedT += transmittance * (1.0 - stepT) * t;
+      weight += transmittance * (1.0 - stepT);
       transmittance *= stepT;
       if (transmittance < 0.015) {
         transmittance = 0.0;
@@ -256,14 +261,39 @@ vec4 marchClouds(vec3 origin, vec3 dir, int steps, float jitter) {
   float distFade = exp(-tMin * 0.00032);
   float angleFade = inside ? 1.0 : smoothstep(0.025, 0.16, abs(dir.y));
   float vis = distFade * angleFade;
+  cloudT = weight > 0.0 ? weightedT / weight : 0.0;
   return vec4(scattered * vis, mix(1.0, transmittance, vis));
 }
 
+vec4 marchClouds(vec3 origin, vec3 dir, int steps, float jitter) {
+  float cloudT;
+  return marchClouds(origin, dir, steps, jitter, cloudT);
+}
+
+// Screen motion (uv now - last frame, jitter-free) of the cloud seen at distance `cloudT` along
+// `dir`: it drifts with the wind and has parallax, unlike the sky behind it (camera rotation only).
+// Without this DLSS-RR rejects/smears cloud history (flicker, streaky edges).
+vec2 cloudMotion(vec3 origin, vec3 dir, float cloudT, vec2 curUnjitteredNdc) {
+  vec2 windDelta = vec2(4.2, 1.6) * (ubo.cloudParams.z * ubo.dlssParams.y);
+  vec3 previous = origin + dir * cloudT - vec3(windDelta.x, 0.0, windDelta.y);
+  vec4 prevClip = ubo.previousViewProjection * vec4(previous, 1.0);
+  if (prevClip.w <= 1e-4)
+    return vec2(0.0);
+  return (curUnjitteredNdc - prevClip.xy / prevClip.w) * 0.5;
+}
+
 // Sky + volumetric clouds composited cleanly (clouds occlude sun/moon discs and stars behind them).
-vec3 skyWithClouds(vec3 origin, vec3 dir, bool withDiscs, int steps, float jitter) {
+vec3 skyWithClouds(vec3 origin, vec3 dir, bool withDiscs, int steps, float jitter, out float cloudOpacity,
+                   out float cloudT) {
   vec3 bg = skyRadiance(dir, withDiscs);
-  vec4 c = marchClouds(origin, dir, steps, jitter);
+  vec4 c = marchClouds(origin, dir, steps, jitter, cloudT);
+  cloudOpacity = 1.0 - c.a;
   return bg * c.a + c.rgb;
+}
+
+vec3 skyWithClouds(vec3 origin, vec3 dir, bool withDiscs, int steps, float jitter) {
+  float cloudOpacity, cloudT;
+  return skyWithClouds(origin, dir, withDiscs, steps, jitter, cloudOpacity, cloudT);
 }
 
 vec3 skyWithClouds(vec3 origin, vec3 dir, bool withDiscs, vec2 pixel) {
