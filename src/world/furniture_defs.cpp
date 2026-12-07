@@ -151,10 +151,10 @@ const std::array<Kind, FURNITURE_COUNT> &kinds() {
 
     // Stairs (low step at the front, -Z) and slabs: sloped roofs, stairways.
     auto stair = [](const char *name, uint32_t tile) {
-      return Kind{name, {{0, 0, 0, 16, 8, 16, tile}, {0, 8, 8, 16, 16, 16, tile}}, true, {0, 0, 0}, {0.f, 0.f, 0.f}, 1.5f};
+      return Kind{name, {{0, 0, 0, 16, 8, 16, tile}, {0, 8, 8, 16, 16, 16, tile}}, true, {0, 0, 0}, {0.f, 0.f, 0.f}, 1.5f, true};
     };
     auto slab = [](const char *name, uint32_t tile) {
-      return Kind{name, {{0, 0, 0, 16, 8, 16, tile}}, true, {0, 0, 0}, {0.f, 0.f, 0.f}, 1.5f};
+      return Kind{name, {{0, 0, 0, 16, 8, 16, tile}}, true, {0, 0, 0}, {0.f, 0.f, 0.f}, 1.5f, true};
     };
     at(F::ROOF_STAIR_RED) = stair("Red Roof Stairs", tex::ROOF_TILES_RED);
     at(F::ROOF_STAIR_GREY) = stair("Grey Roof Stairs", tex::ROOF_TILES_GREY);
@@ -164,6 +164,7 @@ const std::array<Kind, FURNITURE_COUNT> &kinds() {
     at(F::ROOF_SLAB_GREY) = slab("Grey Roof Slab", tex::ROOF_TILES_GREY);
     at(F::WOOD_SLAB) = slab("Wooden Slab", tex::PLANKS);
     at(F::STONE_SLAB) = slab("Stone Slab", tex::STONE_BRICKS);
+    at(F::SNOW_STAIR) = stair("Snowy Roof Stairs", tex::SNOW);
 
     // Fence: a post with two rails along x (along z when turned east/west).
     at(F::FENCE) = {"Fence",

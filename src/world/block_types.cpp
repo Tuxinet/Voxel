@@ -336,7 +336,7 @@ const BlockProperties *blockPropertiesTable() {
       BlockProperties f = mine(cube(kind.name, tile), kind.hardness, ToolCategory::Axe, 0);
       f.shape = BlockShape::Boxes;
       f.solid = kind.solid;
-      f.lightOpacity = 0;
+      f.lightOpacity = kind.blocksLight ? 15 : 0;
       if (kind.lightEmission != glm::u8vec3{0}) {
         f.emissive = true;
         f.lightEmission = kind.lightEmission;

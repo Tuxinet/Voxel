@@ -382,7 +382,17 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
         if (props.shape == BlockShape::Boxes) {
           // Furniture & fixtures: the faces of each box, lit by the block's own cell. Each box has
           // its own tile, tint and material (lamp arms use steel's so only the lamp head glows).
-          const LightVolume::Level l = light.lightAt(x, y, z);
+          LightVolume::Level l = light.lightAt(x, y, z);
+          if (props.lightOpacity >= 15) {
+            // Light-blocking stairs/slabs are dark inside: use the brightest open neighbour.
+            for (const FaceInfo &f : FACES) {
+              const LightVolume::Level n = light.lightAt(x + f.dx, y + f.dy, z + f.dz);
+              l.sky = std::max(l.sky, n.sky);
+              l.r = std::max(l.r, n.r);
+              l.g = std::max(l.g, n.g);
+              l.b = std::max(l.b, n.b);
+            }
+          }
           // Interior level of detail: indoor furniture (little sky light) of chunks far from the
           // camera isn't meshed. A city has thousands of desks, beds and chairs per chunk (~3 MB
           // of vertices downtown) that nobody can see from outside.

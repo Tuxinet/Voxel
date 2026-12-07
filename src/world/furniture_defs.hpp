@@ -59,6 +59,9 @@ struct Kind {
   glm::u8vec3 lightEmission{0};
   glm::vec3 emission{0.f};
   float hardness = 1.f;
+  // Stairs and slabs: opaque to light (a stair roof keeps the room under it dark); lit by their
+  // brightest open neighbour instead of their own cell.
+  bool blocksLight = false;
 };
 
 // Defined in furniture_defs.cpp (built once).

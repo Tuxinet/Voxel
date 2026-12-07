@@ -319,6 +319,7 @@ void RecipeRegistry::registerDefaults() {
   stairs("Grey Roof Stairs", I::of(ItemId::ROOF_TILES_GREY), Furniture::ROOF_STAIR_GREY);
   stairs("Wooden Stairs", planks, Furniture::WOOD_STAIR);
   stairs("Stone Stairs", I::of(ItemId::STONE_BRICKS), Furniture::STONE_STAIR);
+  stairs("Snowy Roof Stairs", I::of(ItemId::SNOW), Furniture::SNOW_STAIR);
   slabs("Red Roof Slab", I::of(ItemId::ROOF_TILES_RED), Furniture::ROOF_SLAB_RED);
   slabs("Grey Roof Slab", I::of(ItemId::ROOF_TILES_GREY), Furniture::ROOF_SLAB_GREY);
   slabs("Wooden Slab", planks, Furniture::WOOD_SLAB);

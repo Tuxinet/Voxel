@@ -56,6 +56,7 @@ struct Volume {
 struct Palette {
   BlockState wall, pillar, floor, foundation, roof, ceiling;
   bool flatRoof;
+  Furniture roofStair = Furniture::ROOF_STAIR_RED;
 };
 
 Palette paletteFor(SettlementStyle style, BuildingType type) {
@@ -98,6 +99,11 @@ Palette paletteFor(SettlementStyle style, BuildingType type) {
   default:
     break;
   }
+  p.roofStair = style == SettlementStyle::Snowy               ? Furniture::SNOW_STAIR
+                : p.roof == BlockState::ROOF_TILES_GREY ? Furniture::ROOF_STAIR_GREY
+                                                        : Furniture::ROOF_STAIR_RED;
+  if (style == SettlementStyle::Snowy)
+    p.roof = BlockState::SNOW;
   return p;
 }
 
@@ -239,18 +245,21 @@ void stampBuilding(const Volume &vol, const Settlement &s, const Building &b) {
           vol.set(x, slab, z, corner ? p.pillar : (wall ? p.wall : (lamp ? BlockState::LAMP_GLOW : p.ceiling)));
         }
       }
-      // Roof: a gable along the longer side with a one-block overhang (flat with a parapet for
-      // sandstone). Gable ends are filled with wall.
+      // Roof: a gable along the longer side with a one-block overhang, sloped with stairs (flat
+      // with a parapet for sandstone). Gable ends are filled with wall.
       if (p.flatRoof) {
         if (inside && (x == r.x0 || x == r.x1 || z == r.z0 || z == r.z1))
           vol.set(x, top + 1, z, p.wall);
         continue;
       }
-      const int d = ridgeAlongX ? std::min(z - (r.z0 - 1), (r.z1 + 1) - z) : std::min(x - (r.x0 - 1), (r.x1 + 1) - x);
+      const int dLow = ridgeAlongX ? z - (r.z0 - 1) : x - (r.x0 - 1);
+      const int dHigh = ridgeAlongX ? (r.z1 + 1) - z : (r.x1 + 1) - x;
+      const int d = std::min(dLow, dHigh);
       const int roofH = top + 1 + d;
-      vol.set(x, roofH, z, p.roof);
-      if (s.style == SettlementStyle::Snowy)
-        vol.set(x, roofH + 1, z, BlockState::SNOW);
+      BlockState roofBlock = p.roof;
+      if (dLow != dHigh) // a slope: the low step faces the eaves
+        roofBlock = furnitureState(p.roofStair, ridgeAlongX ? (dLow < dHigh ? 0 : 1) : (dLow < dHigh ? 2 : 3));
+      vol.set(x, roofH, z, roofBlock);
       const bool gableEnd = ridgeAlongX ? (x == r.x0 || x == r.x1) : (z == r.z0 || z == r.z1);
       if (inside && gableEnd)
         for (int h = top + 1; h < roofH; h++)
@@ -269,6 +278,111 @@ void stampBuilding(const Volume &vol, const Settlement &s, const Building &b) {
       vol.set(fx, h, fz, p.foundation);
     for (int h = H + 1; h <= H + 3; h++)
       vol.set(fx, h, fz, BlockState::AIR);
+  }
+
+  // --- Outside details ---
+  const uint32_t look = cellHash(r.x0, H, r.z0, b.seed);
+  const bool sandstone = s.style == SettlementStyle::Sandstone;
+  // Along the front wall: cells outside it, in order (u = offset along the wall).
+  const bool frontAlongX = b.facing <= 1;
+  const int frontLen = frontAlongX ? r.width() : r.depth();
+  auto outside = [&](int u, int out) -> glm::ivec2 { // out = 1 first row in front of the wall
+    if (frontAlongX)
+      return {r.x0 + u, b.facing == 0 ? r.z0 - out : r.z1 + out};
+    return {b.facing == 2 ? r.x0 - out : r.x1 + out, r.z0 + u};
+  };
+  const int doorU = frontAlongX ? b.door.x - r.x0 : b.door.z - r.z0;
+  auto isFrontWindow = [&](int u) { return u % 3 == 2 && u < frontLen - 2 && std::abs(u - doorU) > 1; };
+
+  // Front yard (2 rows to the street): a path to the door, a fence along the street with a gate gap
+  // (houses), flowers and grass in between.
+  {
+    const BlockState pathBlock = sandstone ? BlockState::SANDSTONE : BlockState::COBBLESTONE;
+    for (int u = -1; u <= frontLen; u++)
+      for (int out = 1; out <= 2; out++) {
+        const glm::ivec2 c = outside(u, out);
+        if (!vol.inColumnRange(c.x, c.y))
+          continue;
+        const int g = vol.ground(c.x, c.y);
+        if (g < 0 || isFluid(vol.get(c.x, g + 1, c.y)) || g < H - 3 || g > H + 1)
+          continue;
+        const bool path = std::abs(u - doorU) <= (b.type == BuildingType::House ? 0 : 1);
+        const BlockState above = vol.get(c.x, g + 1, c.y);
+        if (above != BlockState::AIR && !isPlant(above))
+          continue; // something's there already (a neighbour's overhang, a lamp)
+        if (path) {
+          vol.set(c.x, g, c.y, pathBlock);
+          vol.set(c.x, g + 1, c.y, BlockState::AIR);
+          continue;
+        }
+        const uint32_t hsh = cellHash(c.x, g, c.y, b.seed);
+        if (b.type == BuildingType::House && out == 2 && (look & 1u) && !sandstone) {
+          vol.set(c.x, g + 1, c.y, furnitureState(Furniture::FENCE, frontAlongX ? 0 : 2));
+        } else if (out == 1 && u >= 0 && u < frontLen && vol.get(c.x, g, c.y) == BlockState::GRASS) {
+          static constexpr BlockState FLOWERS[5] = {BlockState::FLOWER_RED, BlockState::FLOWER_YELLOW,
+                                                    BlockState::FLOWER_WHITE, BlockState::LAVENDER,
+                                                    BlockState::FLOWER_BLUE};
+          if (hsh % 3 != 0)
+            vol.set(c.x, g + 1, c.y, FLOWERS[(look >> 4) % 5 == 4 ? hsh % 5 : (look >> 4) % 5]);
+        } else if (sandstone && out == 1 && u >= 0 && u < frontLen && hsh % 4 == 0) {
+          vol.set(c.x, g + 1, c.y, BlockState::DEAD_BUSH);
+        }
+      }
+  }
+
+  // Window boxes under the front windows of houses (each storey), facing the street.
+  if (b.type == BuildingType::House && (look & 6u) != 0 && !sandstone) {
+    for (int storey = 0; storey < b.storeys; storey++)
+      for (int u = 1; u < frontLen - 1; u++) {
+        if (!isFrontWindow(u))
+          continue;
+        const glm::ivec2 c = outside(u, 1);
+        const int h = H + storeyHeight * storey + 1;
+        if (vol.inColumnRange(c.x, c.y) && (vol.get(c.x, h, c.y) == BlockState::AIR || isPlant(vol.get(c.x, h, c.y))))
+          vol.set(c.x, h, c.y, furnitureState(Furniture::WINDOW_BOX, b.facing));
+      }
+  }
+
+  // Shops: a striped awning along the front, above the windows and door.
+  if (b.type == BuildingType::Bakery || b.type == BuildingType::GeneralStore) {
+    static constexpr Furniture AWNINGS[3] = {Furniture::AWNING_RED, Furniture::AWNING_GREEN, Furniture::AWNING_BLUE};
+    const Furniture awning = AWNINGS[b.type == BuildingType::Bakery ? 0 : 1 + (look >> 8) % 2];
+    for (int u = 1; u < frontLen - 1; u++) {
+      const glm::ivec2 c = outside(u, 1);
+      vol.set(c.x, H + 4, c.y, furnitureState(awning, b.facing));
+    }
+  } else if (b.type == BuildingType::House && !sandstone) {
+    // A small slab canopy over the door.
+    for (int u = doorU - 1; u <= doorU + 1; u++) {
+      const glm::ivec2 c = outside(u, 1);
+      if (vol.get(c.x, H + 4, c.y) == BlockState::AIR)
+        vol.set(c.x, H + 4, c.y, furnitureState(Furniture::WOOD_SLAB, 0));
+    }
+  }
+
+  // Chimney: up the outside of a gable end (bakeries and smithies always, most houses), opposite the
+  // door if that's on a gable end.
+  const bool wantsChimney = b.type == BuildingType::Bakery || b.type == BuildingType::Smithy ||
+                            (b.type == BuildingType::House && (look >> 12) % 5 < 3);
+  if (wantsChimney && !p.flatRoof) {
+    const int ridgeTop = top + 1 + (across + 1) / 2;
+    bool highEnd = (look >> 16) & 1u;
+    if (ridgeAlongX && b.facing >= 2)
+      highEnd = b.facing == 2;
+    if (!ridgeAlongX && b.facing <= 1)
+      highEnd = b.facing == 0;
+    const int along = ridgeAlongX ? r.z0 + 1 + static_cast<int>((look >> 18) % std::max(1, r.depth() - 2))
+                                  : r.x0 + 1 + static_cast<int>((look >> 18) % std::max(1, r.width() - 2));
+    const int cx = ridgeAlongX ? (highEnd ? r.x1 + 1 : r.x0 - 1) : along;
+    const int cz = ridgeAlongX ? along : (highEnd ? r.z1 + 1 : r.z0 - 1);
+    if (vol.inColumnRange(cx, cz)) {
+      const BlockState brick = s.style == SettlementStyle::Spruce || s.style == SettlementStyle::Snowy
+                                   ? BlockState::STONE_BRICKS
+                                   : BlockState::BRICKS;
+      for (int h = H - 2; h <= ridgeTop + 1; h++)
+        vol.set(cx, h, cz, h == ridgeTop + 1 ? BlockState::COBBLESTONE : brick);
+      vol.set(cx, ridgeTop + 2, cz, BlockState::AIR);
+    }
   }
 
   for (const auto &[pos, state] : b.interior)
@@ -300,7 +414,7 @@ void stampSettlements(const std::vector<std::shared_ptr<const Settlement>> &sett
       if (r.rect().overlaps(area))
         stampRoad(vol, *s, r);
     for (const Building &b : s->buildings)
-      if (b.plot.grown(1).overlaps(area))
+      if (b.plot.grown(3).overlaps(area))
         stampBuilding(vol, *s, b);
     for (const glm::ivec2 &p : s->lamps)
       stampLamp(vol, p);
