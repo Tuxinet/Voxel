@@ -457,20 +457,131 @@ bool Population::streetRoute(glm::vec2 from, glm::vec2 to, WalkPath &out) const 
   return true;
 }
 
+const Population::IndoorGrid &Population::indoorGrid(int building, int storey) const {
+  const uint32_t key = (static_cast<uint32_t>(building) << 8) | static_cast<uint32_t>(storey & 0xFF);
+  if (auto it = grids.find(key); it != grids.end())
+    return it->second;
+  const Building &b = s->buildings[static_cast<size_t>(building)];
+  IndoorGrid g;
+  g.area = b.plot.grown(-1);
+  g.feet = buildingStoreyFeet(b, storey);
+  g.blocked.assign(static_cast<size_t>(std::max(0, g.area.width())) * static_cast<size_t>(std::max(0, g.area.depth())), 0);
+  auto mark = [&g](int x, int z) {
+    if (g.area.contains(x, z))
+      g.blocked[static_cast<size_t>(x - g.area.x0) * g.area.depth() + (z - g.area.z0)] = 1;
+  };
+  // Solid blocks at feet or head height block a cell; a hole in the floor (air at the slab)
+  // does too.
+  auto consider = [&](int x, int h, int z, BlockState state) {
+    if ((h == g.feet || h == g.feet + 1) && blockProperties(state).solid)
+      mark(x, z);
+    else if (h == g.feet - 1 && state == BlockState::AIR)
+      mark(x, z);
+  };
+  if (b.procedural) {
+    auto noSpot = [](const Spot &) {};
+    cityInterior(*s, b, storey, consider, noSpot);
+    if (storey > 0)
+      cityInterior(*s, b, storey - 1, consider, noSpot); // its stairs cut the holes in this floor
+  } else {
+    for (const auto &[pos, state] : b.interior)
+      consider(pos.x, pos.y, pos.z, state);
+  }
+  return grids.emplace(key, std::move(g)).first->second;
+}
+
+std::vector<glm::ivec2> Population::indoorPath(const IndoorGrid &grid, glm::ivec2 from, glm::ivec2 to) const {
+  if (!grid.area.contains(from.x, from.y) || !grid.area.contains(to.x, to.y))
+    return {};
+  const int W = grid.area.width(), D = grid.area.depth();
+  auto index = [&](glm::ivec2 c) { return static_cast<size_t>(c.x - grid.area.x0) * D + (c.y - grid.area.z0); };
+  // The start and goal may be on furniture (a chair, a bed): allowed.
+  auto open = [&](glm::ivec2 c) { return c == from || c == to || !grid.isBlocked(c.x, c.y); };
+  std::vector<int> prev(static_cast<size_t>(W) * D, -1);
+  std::vector<glm::ivec2> queue{from};
+  prev[index(from)] = static_cast<int>(index(from));
+  static constexpr glm::ivec2 STEPS[8] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+  for (size_t head = 0; head < queue.size(); head++) {
+    const glm::ivec2 c = queue[head];
+    if (c == to)
+      break;
+    for (const glm::ivec2 d : STEPS) {
+      const glm::ivec2 n = c + d;
+      if (!grid.area.contains(n.x, n.y) || prev[index(n)] >= 0 || !open(n))
+        continue;
+      if (d.x != 0 && d.y != 0 && (!open({c.x + d.x, c.y}) || !open({c.x, c.y + d.y})))
+        continue; // no cutting corners past furniture
+      prev[index(n)] = static_cast<int>(index(c));
+      queue.push_back(n);
+    }
+  }
+  if (prev[index(to)] < 0)
+    return {};
+  std::vector<glm::ivec2> cells;
+  for (size_t i = index(to);; i = static_cast<size_t>(prev[i])) {
+    cells.push_back({grid.area.x0 + static_cast<int>(i) / D, grid.area.z0 + static_cast<int>(i) % D});
+    if (static_cast<int>(i) == prev[i])
+      break;
+  }
+  std::reverse(cells.begin(), cells.end());
+  // Keep only the turns.
+  std::vector<glm::ivec2> out;
+  for (size_t i = 0; i < cells.size(); i++) {
+    if (i > 0 && i + 1 < cells.size() && cells[i] - cells[i - 1] == cells[i + 1] - cells[i])
+      continue;
+    out.push_back(cells[i]);
+  }
+  return out;
+}
+
 WalkPath Population::indoor(int building, const Spot &spot, bool leaving) const {
+  // From the spot to the doorstep (reversed when arriving): through the rooms around the
+  // furniture, down the stairs flight by flight, out through the door.
   const Building &b = s->buildings[static_cast<size_t>(building)];
   WalkPath p;
   const float ground = static_cast<float>(b.floor + 1);
-  p.add(spotPos(spot));
-  if (spot.pos.y > b.floor + 1) {
-    const glm::ivec2 st = buildingStairs(b);
-    p.add({static_cast<float>(st.x), static_cast<float>(spot.pos.y), static_cast<float>(st.y)});
-    p.add({static_cast<float>(st.x), ground, static_cast<float>(st.y)});
-  }
   static constexpr int IN_X[4] = {0, 0, 1, -1}, IN_Z[4] = {1, -1, 0, 0};
   const glm::ivec2 inside{b.door.x + IN_X[b.facing & 3], b.door.z + IN_Z[b.facing & 3]};
   const glm::ivec2 out = buildingDoorstep(b);
-  p.add({static_cast<float>(inside.x), ground, static_cast<float>(inside.y)});
+  const bool walled = b.type != BuildingType::Farm && b.type != BuildingType::Well && b.type != BuildingType::Park &&
+                      b.type != BuildingType::Plaza;
+  auto addCells = [&p](const std::vector<glm::ivec2> &cells, float feet) {
+    for (const glm::ivec2 c : cells)
+      p.add({static_cast<float>(c.x), feet, static_cast<float>(c.y)});
+  };
+  p.add(spotPos(spot));
+  const int storey = walled ? buildingStorey(b, spot.pos.y) : -1;
+  bool routed = false;
+  if (storey >= 0) {
+    const glm::ivec2 at{spot.pos.x, spot.pos.z};
+    if (storey == 0) {
+      const auto cells = indoorPath(indoorGrid(building, 0), at, inside);
+      if (!cells.empty()) {
+        addCells(cells, ground);
+        routed = true;
+      }
+    } else {
+      const std::vector<glm::ivec3> climb = buildingStairClimb(b, 0, storey);
+      const auto top = indoorPath(indoorGrid(building, storey), at, {climb.back().x, climb.back().z});
+      const auto bottom = indoorPath(indoorGrid(building, 0), {climb.front().x, climb.front().z}, inside);
+      if (!top.empty() && !bottom.empty()) {
+        addCells(top, static_cast<float>(spot.pos.y));
+        for (auto it = climb.rbegin(); it != climb.rend(); ++it)
+          p.add(glm::vec3(*it));
+        addCells(bottom, ground);
+        routed = true;
+      }
+    }
+  }
+  if (!routed) {
+    // No walls (farm, park) or no way found: straight to the door.
+    if (spot.pos.y > b.floor + 1) {
+      const glm::ivec2 st = buildingStairs(b);
+      p.add({static_cast<float>(st.x), static_cast<float>(spot.pos.y), static_cast<float>(st.y)});
+      p.add({static_cast<float>(st.x), ground, static_cast<float>(st.y)});
+    }
+    p.add({static_cast<float>(inside.x), ground, static_cast<float>(inside.y)});
+  }
   p.add({static_cast<float>(b.door.x), ground, static_cast<float>(b.door.z)});
   p.add({static_cast<float>(out.x), s->kind == SettlementKind::City ? ground : -1.f, static_cast<float>(out.y)});
   p.doors.push_back(b.door);

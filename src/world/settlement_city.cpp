@@ -455,6 +455,52 @@ glm::ivec2 buildingStairs(const Building &b) {
   return f.world(1, f.d() - 1);
 }
 
+int buildingStoreyFeet(const Building &b, int storey) {
+  if (b.procedural)
+    return cityStoreyBase(b, storey) + 1;
+  return b.floor + 1 + 5 * storey; // villages: 5-block storeys (furnishHouse)
+}
+
+int buildingStorey(const Building &b, int feetHeight) {
+  const int storeys = b.procedural ? cityStoreyCount(b) : b.storeys;
+  for (int k = 0; k < storeys; k++)
+    if (buildingStoreyFeet(b, k) == feetHeight)
+      return k;
+  return -1;
+}
+
+std::vector<glm::ivec3> buildingStairClimb(const Building &b, int from, int to) {
+  std::vector<glm::ivec3> out;
+  if (!b.procedural) {
+    // Village houses: one straight flight of 5 steps along the -Z interior wall (furnishHouse).
+    const int x0 = b.plot.x0 + 1, z0 = b.plot.z0 + 1;
+    out.push_back({x0, b.floor + 1, z0 + 1}); // floor beside the first step
+    for (int i = 0; i < 5; i++)
+      out.push_back({x0 + i, b.floor + 2 + i, z0});
+    out.push_back({x0 + 5, b.floor + 6, z0}); // upper floor after the top step
+    return out;
+  }
+  // Cities: flights alternate between the two back rows of the stairwell (stairs()); step i of
+  // the flight from storey s is a block at base(s) + 1 + i, so feet stand at base(s) + 2 + i and
+  // the top step is flush with the next floor.
+  const Frame f = frameOf(b);
+  for (int storey = from; storey < to; storey++) {
+    const int base = cityStoreyBase(b, storey);
+    const int h = cityStoreyBase(b, storey + 1) - base;
+    const bool even = storey % 2 == 0;
+    const int row = even ? f.d() - 1 : f.d() - 2;
+    auto at = [&](int u, int feet) {
+      const glm::ivec2 p = f.world(u, row);
+      return glm::ivec3{p.x, feet, p.y};
+    };
+    out.push_back(at(even ? 0 : h + 1, base + 1)); // floor before the first step
+    for (int i = 0; i < h; i++)
+      out.push_back(at(even ? 1 + i : h - i, base + 2 + i));
+    out.push_back(at(even ? h + 1 : 0, base + h + 1)); // floor after the top step
+  }
+  return out;
+}
+
 glm::ivec2 buildingDoorstep(const Building &b) {
   static constexpr int OUT_X[4] = {0, 0, -1, 1}, OUT_Z[4] = {-1, 1, 0, 0};
   return {b.door.x + OUT_X[b.facing & 3], b.door.z + OUT_Z[b.facing & 3]};

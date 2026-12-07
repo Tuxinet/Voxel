@@ -79,10 +79,11 @@ void VillagerSim::scan(const std::vector<glm::vec3> &players, double now, double
         const float d = glm::length(glm::vec2(st.position.x, st.position.z) - at);
         const float dy = std::abs(h - p.y);
         if (d < SPAWN_RADIUS && dy < 48.f) {
-          // Prefer people on the player's own floor/street and active commuters over upper-storey rooms.
-          float score = d + dy * 2.5f;
+          // What the player can see first: people on the player's own level (the street, or the
+          // floor they're on) and on the move; other storeys are behind floors and walls.
+          float score = d + dy * 4.f;
           if (st.walking || st.riding)
-            score *= 0.7f;
+            score *= 0.6f;
           wanted.push_back({score, &pop, i, r.key});
         }
       }

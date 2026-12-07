@@ -274,6 +274,12 @@ int cityStoreyCount(const Building &b);
 glm::ivec2 buildingStairs(const Building &b);
 // The cell just outside a building's door (where routes to and from it start).
 glm::ivec2 buildingDoorstep(const Building &b);
+// Storeys: the feet height on storey `storey`, and the storey of a feet height (-1 if none).
+int buildingStoreyFeet(const Building &b, int storey);
+int buildingStorey(const Building &b, int feetHeight);
+// Walking the stairs from storey `from` up to storey `to` (> from): feet waypoints (world x,
+// feet height, z) from the floor cell before the first step to the floor cell after the last.
+std::vector<glm::ivec3> buildingStairClimb(const Building &b, int from, int to);
 
 // Writes the settlements' streets and buildings into a generator work volume (heights upward:
 // column(lx, lz)[CHUNK_SIZE_Y - height]).

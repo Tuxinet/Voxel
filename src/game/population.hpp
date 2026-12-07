@@ -120,6 +120,19 @@ private:
   glm::vec3 withSidewalk(const RoadPoint &rp) const;
   std::shared_ptr<const Trip> trip(int fromBuilding, int toBuilding);
   WalkPath indoor(int building, const Spot &spot, bool leaving) const;
+  // Indoor navigation: which cells of a storey's floor can be walked (from the planned layout:
+  // furniture, interior walls, stairs and the holes above them), and a BFS through them.
+  struct IndoorGrid {
+    IRect area; // interior cells (inside the walls)
+    int feet = 0;
+    std::vector<uint8_t> blocked;
+    bool isBlocked(int x, int z) const {
+      return !area.contains(x, z) || blocked[static_cast<size_t>(x - area.x0) * area.depth() + (z - area.z0)];
+    }
+  };
+  const IndoorGrid &indoorGrid(int building, int storey) const;
+  // Cells from `from` to `to` on one storey (both included); empty if there's no way.
+  std::vector<glm::ivec2> indoorPath(const IndoorGrid &grid, glm::ivec2 from, glm::ivec2 to) const;
   void buildPlan(size_t i, double dayStart, double dayLength, int64_t day, Plan &plan);
   // Appends a trip's segments starting at `t`; returns the arrival time.
   double addTrip(size_t i, int fromBuilding, const Spot *fromSpot, int toBuilding, const Spot *toSpot, double t,
@@ -134,6 +147,7 @@ private:
   std::vector<std::vector<int>> roadNodes; // per road: node indices sorted along it
   std::unordered_map<uint32_t, std::shared_ptr<const Trip>> trips;
   std::vector<std::unique_ptr<Plan>> plans;
+  mutable std::unordered_map<uint32_t, IndoorGrid> grids; // key: building << 8 | storey
 };
 
 } // namespace lve

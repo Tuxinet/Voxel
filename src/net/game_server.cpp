@@ -1787,8 +1787,9 @@ void GameServer::broadcastSnapshots() {
         order.clear();
         for (size_t i = 0; i < snaps.size(); i++) {
           const float dist = glm::length(glm::vec2(snaps[i].feet.x - recipient.feet.x, snaps[i].feet.z - recipient.feet.z));
+          // Same priority as the villager selection: other storeys are mostly hidden.
           if (dist < MOB_SYNC_RADIUS)
-            order.push_back({dist, i});
+            order.push_back({dist + std::abs(snaps[i].feet.y - recipient.feet.y) * 4.f, i});
         }
         std::sort(order.begin(), order.end());
         if (order.size() > MAX_MOBS_PER_PLAYER)
