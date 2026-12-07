@@ -106,6 +106,7 @@ public:
     writeF32(m.hurtTimer);
     writeF32(m.deathTimer);
     writeF32(m.lighterRaise);
+    writeF32(m.lean);
     writeF32(m.health);
     writeU32(m.variant);
     writeU8(m.pose);
@@ -265,6 +266,7 @@ public:
     m.hurtTimer = readF32();
     m.deathTimer = readF32();
     m.lighterRaise = readF32();
+    m.lean = readF32();
     m.health = readF32();
     m.variant = readU32();
     m.pose = readU8();

@@ -12,7 +12,7 @@
 
 namespace lve {
 
-constexpr uint16_t PROTOCOL_VERSION = 3; // 2: 16-bit block states, 3: villagers + transit clock
+constexpr uint16_t PROTOCOL_VERSION = 4; // 2: 16-bit block states, 3: villagers + transit clock, 4: mob lean
 constexpr uint16_t DEFAULT_SERVER_PORT = 25565;
 
 enum class PacketType : uint8_t {

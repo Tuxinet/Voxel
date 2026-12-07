@@ -1,6 +1,7 @@
 #include "mob_sim.hpp"
 
 #include <cstdlib>
+#include <memory>
 #include <string_view>
 
 // libs
@@ -30,6 +31,18 @@ constexpr float LIGHTER_COOLDOWN = 12.f;
 constexpr float CHASE_SPEED = 3.8f;
 constexpr float ATTACK_REACH = 2.05f;
 constexpr float ATTACK_COOLDOWN = 1.05f;
+// Pogo-Dogo: bounces 0.75 blocks high (1.3 when it has to clear a block), squashing the spring
+// on the ground for POGO_GROUND_TIME between bounces.
+constexpr float POGO_BOUNCE_SPEED = 7.0f;
+constexpr float POGO_HIGH_BOUNCE_SPEED = 9.2f;
+constexpr float POGO_GROUND_TIME = 0.16f;
+constexpr float POGO_HOP_SPEED = 2.6f;
+// Now and then a big bounce with a frontflip (1.7 blocks up, one turn in the air).
+constexpr float POGO_FLIP_SPEED = 10.5f;
+constexpr float POGO_FLIP_AIRTIME = 2.f * POGO_FLIP_SPEED / GRAVITY;
+constexpr float POGO_FLIP_CHANCE = 0.03f; // per bounce
+constexpr float POGO_FLIP_COOLDOWN = 4.f;
+constexpr float POGO_SPAWN_CHANCE = 0.35f; // per spawn tick while a city near a player has none
 
 int blockIndex(float c) { return static_cast<int>(std::floor(c + 0.5f)); }
 bool isSolid(BlockState s) { return blockProperties(s).solid; }
@@ -82,6 +95,8 @@ const char *MobSim::displayName(MobKind kind) {
     return "Garasje-Ballefar";
   case MobKind::Villager:
     return "Villager";
+  case MobKind::PogoDogo:
+    return "Pogo-Dogo";
   default:
     return "BALLEFAR";
   }
@@ -120,6 +135,9 @@ void MobSim::spawnAt(MobKind kind, glm::vec3 feet, float yaw) {
     break;
   case MobKind::BallefarMechanic:
     m.health = 16.f;
+    break;
+  case MobKind::PogoDogo:
+    m.health = 8.f;
     break;
   default:
     m.health = 10.f;
@@ -194,6 +212,9 @@ void MobSim::trySpawn(ServerWorld &world, const std::vector<MobPlayerTarget> &pl
     }
     return;
   }
+
+  if (trySpawnPogoDogo(world, anchor, players))
+    return;
 
   size_t ballefarCount = 0, boarCount = 0;
   for (const auto &m : mobs) {
@@ -271,6 +292,119 @@ void MobSim::trySpawn(ServerWorld &world, const std::vector<MobPlayerTarget> &pl
   }
 }
 
+bool MobSim::trySpawnPogoDogo(ServerWorld &world, glm::vec3 anchor, const std::vector<MobPlayerTarget> &players) {
+  if (world.getDimension() != Dimension::Overworld || random01(spawnRng) >= POGO_SPAWN_CHANCE)
+    return false;
+  const int ax = static_cast<int>(std::round(anchor.x)), az = static_cast<int>(std::round(anchor.z));
+  std::vector<std::shared_ptr<const Settlement>> near;
+  world.getGenerator().settlements().overlapping({ax - 48, az - 48, ax + 48, az + 48}, near);
+  for (const auto &s : near) {
+    if (s->kind != SettlementKind::City || !s->core.contains(ax, az))
+      continue;
+    const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(s->centre.x)) << 32) |
+                         static_cast<uint32_t>(s->centre.y);
+    const bool taken = std::any_of(mobs.begin(), mobs.end(), [&](const Mob &m) {
+      return m.kind == MobKind::PogoDogo && m.cityKey == key;
+    });
+    if (taken)
+      continue;
+
+    // A random spot on a street 14..44 blocks from the player (inside the street grid).
+    std::vector<const Road *> roads;
+    s->forRoadsNear(ax, az, 44, [&](const Road &r) { roads.push_back(&r); });
+    for (int attempt = 0; attempt < 6 && !roads.empty(); attempt++) {
+      const Road &road = *roads[static_cast<size_t>(random01(spawnRng) * roads.size()) % roads.size()];
+      const float t = random01(spawnRng);
+      const float across = (random01(spawnRng) * 2.f - 1.f) * static_cast<float>(road.halfWidth);
+      const bool alongX = road.a.y == road.b.y;
+      const glm::vec2 a{road.a}, b{road.b};
+      glm::vec2 p = a + (b - a) * t;
+      if (alongX)
+        p.y += across;
+      else
+        p.x += across;
+      const int x = static_cast<int>(std::round(p.x)), z = static_cast<int>(std::round(p.y));
+      const float d = glm::length(glm::vec2(static_cast<float>(x) - anchor.x, static_cast<float>(z) - anchor.z));
+      if (d < 14.f || d > 44.f || !s->core.contains(x, z))
+        continue;
+      bool tooClose = false;
+      for (const auto &pl : players)
+        tooClose |= glm::length(glm::vec2(pl.feet.x - x, pl.feet.z - z)) < 10.f;
+      if (tooClose)
+        continue;
+      // Street level: the road surface block sits at height s->level (world y counts downward).
+      const int floorY = CHUNK_SIZE_Y - s->level;
+      for (int dy = 0; dy >= -2; dy--) {
+        const int y = floorY + dy;
+        if (!isSolid(world.getBlock(x, y, z)) || isLiquid(world.getBlock(x, y - 1, z)))
+          continue;
+        const glm::vec3 feet{static_cast<float>(x), y - 0.5f - SKIN, static_cast<float>(z)};
+        if (collides(world, MobKind::PogoDogo, feet))
+          continue;
+        spawnAt(MobKind::PogoDogo, feet, random01(spawnRng) * glm::two_pi<float>());
+        mobs.back().cityKey = key;
+        mobs.back().cityCore = s->core;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void MobSim::thinkPogoDogo(Mob &mob, float dt, ServerWorld &world) {
+  mob.flipCooldown = std::max(0.f, mob.flipCooldown - dt);
+  mob.headYaw *= std::exp(-6.f * dt);
+  if (mob.fleeTimer > 0.f) {
+    mob.fleeTimer = std::max(0.f, mob.fleeTimer - dt);
+    mob.wish = glm::vec2{std::sin(mob.targetYaw), std::cos(mob.targetYaw)} * (POGO_HOP_SPEED * 1.6f);
+    return;
+  }
+
+  mob.stateTimer -= dt;
+  if (mob.stateTimer <= 0.f) {
+    if (glm::dot(mob.wish, mob.wish) > 0.01f && random01(mob.rng) < 0.3f) {
+      mob.wish = {0.f, 0.f}; // bounce on the spot for a bit
+      mob.stateTimer = 1.f + random01(mob.rng) * 2.f;
+    } else {
+      mob.targetYaw = random01(mob.rng) * glm::two_pi<float>();
+      mob.wish = glm::vec2{std::sin(mob.targetYaw), std::cos(mob.targetYaw)} * POGO_HOP_SPEED;
+      mob.stateTimer = 2.f + random01(mob.rng) * 4.f;
+    }
+  }
+
+  // Stay in the city's street grid: head back towards the middle when near its edge.
+  const IRect inner = mob.cityCore.grown(-6);
+  if (mob.cityKey != 0 && !inner.contains(blockIndex(mob.feet.x), blockIndex(mob.feet.z))) {
+    const glm::vec2 mid{(mob.cityCore.x0 + mob.cityCore.x1) * 0.5f, (mob.cityCore.z0 + mob.cityCore.z1) * 0.5f};
+    const glm::vec2 dir = glm::normalize(mid - glm::vec2(mob.feet.x, mob.feet.z) + glm::vec2(1e-3f));
+    mob.targetYaw = std::atan2(dir.x, dir.y);
+    mob.wish = dir * POGO_HOP_SPEED;
+    mob.stateTimer = std::max(mob.stateTimer, 2.f);
+  }
+
+  // Don't bounce off drops > 3 blocks or into water.
+  if (mob.onGround && glm::dot(mob.wish, mob.wish) > 0.01f) {
+    const glm::vec2 dir = glm::normalize(mob.wish);
+    const int aheadX = blockIndex(mob.feet.x + dir.x * 1.2f);
+    const int aheadZ = blockIndex(mob.feet.z + dir.y * 1.2f);
+    const int baseY = blockIndex(mob.feet.y + 0.1f);
+    bool safeFloor = false;
+    for (int dy = -1; dy <= 3; dy++) {
+      const BlockState b = world.getBlock(aheadX, baseY + dy, aheadZ);
+      if (isLiquid(b))
+        break;
+      if (isSolid(b)) {
+        safeFloor = true;
+        break;
+      }
+    }
+    if (!safeFloor) {
+      mob.targetYaw = wrapAngle(mob.targetYaw + glm::pi<float>() * 0.75f);
+      mob.wish = glm::vec2{std::sin(mob.targetYaw), std::cos(mob.targetYaw)} * POGO_HOP_SPEED;
+    }
+  }
+}
+
 void MobSim::think(Mob &mob, float dt, ServerWorld &world, const std::vector<MobPlayerTarget> &players,
                    std::vector<MobAttackEvent> *attacksOut) {
   mob.hurtTimer = std::max(0.f, mob.hurtTimer - dt);
@@ -286,6 +420,11 @@ void MobSim::think(Mob &mob, float dt, ServerWorld &world, const std::vector<Mob
   if (mob.deathTimer >= 0.f) {
     mob.deathTimer += dt;
     mob.wish = {0.f, 0.f};
+    return;
+  }
+
+  if (mob.kind == MobKind::PogoDogo) {
+    thinkPogoDogo(mob, dt, world);
     return;
   }
 
@@ -462,7 +601,51 @@ void MobSim::physics(Mob &mob, float dt, ServerWorld &world) {
   mob.yaw = wrapAngle(mob.yaw + turnDiff * std::min(1.f, 8.f * dt));
 
   const float h = std::min(dt, STEP);
-  const float accel = mob.onGround ? 14.f : 4.f;
+
+  // Pogo-Dogo: every landing squashes the spring for POGO_GROUND_TIME, then it bounces off again
+  // (higher when a block is in the way). It steers in the air, the stick stays planted on the ground.
+  const bool pogo = mob.kind == MobKind::PogoDogo && mob.deathTimer < 0.f;
+  if (pogo) {
+    if (mob.onGround) {
+      mob.flipTime = -1.f; // landed
+      mob.pogoGround += dt;
+      mob.pogoSquash = std::sin(glm::pi<float>() * std::min(mob.pogoGround / POGO_GROUND_TIME, 1.f));
+      mob.velocity.x *= std::exp(-18.f * h);
+      mob.velocity.z *= std::exp(-18.f * h);
+      if (mob.pogoGround >= POGO_GROUND_TIME) {
+        // A block right ahead (where it wants to go): bounce high enough to clear it.
+        bool wallAhead = false;
+        if (glm::dot(mob.wish, mob.wish) > 0.01f) {
+          const glm::vec2 dir = glm::normalize(mob.wish);
+          wallAhead = collides(world, mob.kind, mob.feet + glm::vec3{dir.x * 0.5f, 0.f, dir.y * 0.5f});
+        }
+        mob.velocity.y = -(wallAhead ? POGO_HIGH_BOUNCE_SPEED : POGO_BOUNCE_SPEED);
+        // Showing off: a frontflip, when there's headroom for the big bounce.
+        if (!wallAhead && mob.flipCooldown <= 0.f && random01(mob.rng) < POGO_FLIP_CHANCE &&
+            !collides(world, mob.kind, mob.feet - glm::vec3{0.f, 1.9f, 0.f})) {
+          mob.velocity.y = -POGO_FLIP_SPEED;
+          mob.flipTime = 0.f;
+          mob.flipCooldown = POGO_FLIP_COOLDOWN;
+        }
+        mob.velocity.x = mob.wish.x;
+        mob.velocity.z = mob.wish.y;
+        mob.onGround = false;
+        mob.pogoGround = 0.f;
+        mob.pogoSquash = 0.f;
+      }
+    } else {
+      mob.pogoGround = 0.f;
+      mob.pogoSquash = 0.f;
+      if (mob.flipTime >= 0.f)
+        mob.flipTime += dt;
+    }
+    // Leans into the hop in the air, pushes forward a bit more while squashing.
+    const float horiz = std::hypot(mob.onGround ? mob.wish.x : mob.velocity.x, mob.onGround ? mob.wish.y : mob.velocity.z);
+    const float targetLean = std::clamp(horiz * 0.07f, 0.f, 0.3f) * (mob.onGround ? 0.6f + 0.6f * mob.pogoSquash : 1.f);
+    mob.lean += (targetLean - mob.lean) * (1.f - std::exp(-10.f * dt));
+  }
+
+  const float accel = pogo ? (mob.onGround ? 0.f : 3.f) : (mob.onGround ? 14.f : 4.f);
   const float blend = 1.f - std::exp(-accel * h);
   mob.velocity.x += (mob.wish.x - mob.velocity.x) * blend;
   mob.velocity.z += (mob.wish.y - mob.velocity.z) * blend;
@@ -489,7 +672,7 @@ void MobSim::physics(Mob &mob, float dt, ServerWorld &world) {
   }
 
   // Hop single blocks when blocked horizontally.
-  if (mob.blocked && mob.onGround && glm::dot(mob.wish, mob.wish) > 0.01f) {
+  if (!pogo && mob.blocked && mob.onGround && glm::dot(mob.wish, mob.wish) > 0.01f) {
     mob.velocity.y = -JUMP_SPEED;
     mob.onGround = false;
   }
@@ -506,7 +689,9 @@ void MobSim::physics(Mob &mob, float dt, ServerWorld &world) {
   }
 
   const float horizSpeed = std::hypot(mob.velocity.x, mob.velocity.z);
-  if (horizSpeed > 0.1f && mob.deathTimer < 0.f)
+  if (pogo)
+    mob.walkPhase += dt * (mob.onGround ? 2.f : 9.f); // ears and tail flap while airborne
+  else if (horizSpeed > 0.1f && mob.deathTimer < 0.f)
     mob.walkPhase += horizSpeed * h * 3.5f;
 }
 
@@ -671,6 +856,11 @@ bool MobSim::hit(uint32_t id, glm::vec3 from, float damage, std::vector<ItemStac
           dropsOut.push_back(ItemStack::make(ItemId::IRON_INGOT, 1));
         if (random01(m.rng) < 0.30f)
           dropsOut.push_back(ItemStack::make(ItemId::RED_LIGHTER, 1));
+      } else if (m.kind == MobKind::PogoDogo) {
+        if (random01(m.rng) < 0.6f)
+          dropsOut.push_back(ItemStack::make(ItemId::IRON_INGOT, 1)); // the pogo stick's spring
+        if (random01(m.rng) < 0.4f)
+          dropsOut.push_back(ItemStack::make(ItemId::LEATHER, 1)); // its collar
       } else if (m.kind == MobKind::BallefarMechanic) {
         dropsOut.push_back(ItemStack::make(ItemId::IRON_INGOT, static_cast<uint16_t>(1 + (random01(m.rng) < 0.5f ? 1 : 0))));
         if (random01(m.rng) < 0.55f)
@@ -705,7 +895,10 @@ std::vector<MobSnapshot> MobSim::snapshots() const {
     s.walkPhase = m.walkPhase;
     s.hurtTimer = m.hurtTimer;
     s.deathTimer = m.deathTimer;
-    s.lighterRaise = lighterRaise(m);
+    s.lighterRaise = m.kind == MobKind::PogoDogo ? m.pogoSquash : lighterRaise(m);
+    s.lean = m.lean;
+    if (m.kind == MobKind::PogoDogo && m.flipTime >= 0.f && m.deathTimer < 0.f)
+      s.pose = static_cast<uint8_t>(1.f + std::clamp(m.flipTime / POGO_FLIP_AIRTIME, 0.f, 1.f) * 254.f);
     s.health = m.health;
     out.push_back(s);
   }
