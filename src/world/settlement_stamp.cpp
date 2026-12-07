@@ -286,8 +286,12 @@ void stampBuilding(const Volume &vol, const Settlement &s, const Building &b) {
       // Roof: a gable along the longer side with a one-block overhang, sloped with stairs (flat
       // with a parapet for sandstone). Gable ends are filled with wall.
       if (p.flatRoof) {
-        if (inside && (x == r.x0 || x == r.x1 || z == r.z0 || z == r.z1))
+        // A roof layer over the top ceiling (its lamp would show), and a parapet.
+        if (inside) {
           vol.set(x, top + 1, z, p.wall);
+          if (x == r.x0 || x == r.x1 || z == r.z0 || z == r.z1)
+            vol.set(x, top + 2, z, p.wall);
+        }
         continue;
       }
       const int dLow = ridgeAlongX ? z - (r.z0 - 1) : x - (r.x0 - 1);
