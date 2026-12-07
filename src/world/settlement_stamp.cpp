@@ -57,9 +57,10 @@ struct Palette {
   BlockState wall, pillar, floor, foundation, roof, ceiling;
   bool flatRoof;
   Furniture roofStair = Furniture::ROOF_STAIR_RED;
+  BlockState lowerWall = BlockState::AIR; // ground storey of two-storey houses (AIR: same as wall)
 };
 
-Palette paletteFor(SettlementStyle style, BuildingType type) {
+Palette paletteFor(SettlementStyle style, BuildingType type, uint32_t seed) {
   Palette p{BlockState::PLANKS, BlockState::LOG,   BlockState::PLANKS, BlockState::COBBLESTONE,
             BlockState::ROOF_TILES_RED, BlockState::PLANKS, false};
   switch (style) {
@@ -98,6 +99,41 @@ Palette paletteFor(SettlementStyle style, BuildingType type) {
     break;
   default:
     break;
+  }
+  // Houses vary within the village's style: wall material, roof colour, a stone ground storey.
+  if (type == BuildingType::House) {
+    const uint32_t v = (seed >> 3) % 4;
+    switch (style) {
+    case SettlementStyle::Spruce:
+    case SettlementStyle::Snowy:
+      if (v == 1)
+        p.lowerWall = BlockState::COBBLESTONE;
+      else if (v == 2)
+        p.wall = BlockState::PLANKS, p.roof = BlockState::ROOF_TILES_RED;
+      else if (v == 3)
+        p.lowerWall = BlockState::STONE_BRICKS;
+      break;
+    case SettlementStyle::Sandstone:
+      if (v >= 2)
+        p.wall = BlockState::PLASTER;
+      break;
+    case SettlementStyle::Savanna:
+      if (v == 1)
+        p.wall = BlockState::CONCRETE_YELLOW;
+      else if (v == 2)
+        p.wall = BlockState::CONCRETE_RED, p.pillar = BlockState::PLASTER;
+      break;
+    default: // oak villages
+      if (v == 1)
+        p.wall = BlockState::BIRCH_PLANKS;
+      else if (v == 2)
+        p.wall = BlockState::PLASTER, p.roof = BlockState::ROOF_TILES_GREY; // half-timbered (log corners)
+      else if (v == 3)
+        p.wall = BlockState::BRICKS, p.pillar = BlockState::BRICKS, p.roof = BlockState::ROOF_TILES_GREY;
+      if (((seed >> 7) & 1u) != 0)
+        p.lowerWall = BlockState::COBBLESTONE;
+      break;
+    }
   }
   p.roofStair = style == SettlementStyle::Snowy               ? Furniture::SNOW_STAIR
                 : p.roof == BlockState::ROOF_TILES_GREY ? Furniture::ROOF_STAIR_GREY
@@ -192,7 +228,7 @@ void stampBuilding(const Volume &vol, const Settlement &s, const Building &b) {
   if (b.type == BuildingType::Well)
     return stampWell(vol, s, b);
 
-  const Palette p = paletteFor(s.style, b.type);
+  const Palette p = paletteFor(s.style, b.type, b.seed);
   const int H = b.floor;
   const int storeyHeight = b.type == BuildingType::Chapel ? 7 : 5; // floor to next floor
   const int top = H + storeyHeight * b.storeys;                    // ceiling slab of the top storey
@@ -220,7 +256,9 @@ void stampBuilding(const Volume &vol, const Settlement &s, const Building &b) {
           const int base = H + storeyHeight * storey;
           if (wall) {
             for (int h = base + 1; h < base + storeyHeight; h++) {
-              BlockState w = corner ? p.pillar : p.wall;
+              BlockState w = corner ? p.pillar
+                             : (storey == 0 && b.storeys > 1 && p.lowerWall != BlockState::AIR) ? p.lowerWall
+                                                                                                : p.wall;
               // Windows: two rows high, every third wall cell, not next to corners or the door.
               const int along = (x == r.x0 || x == r.x1) ? z - r.z0 : x - r.x0;
               const int alongLen = (x == r.x0 || x == r.x1) ? r.depth() : r.width();
