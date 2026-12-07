@@ -368,6 +368,45 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
         findBiomeResult = "No city found within 5 regions";
       }
     }
+    ImGui::SameLine();
+    if (ImGui::Button("Teleport to Trollgeir") && canFindSettlement) {
+      // Nearest troll cave (other than one right here): lands outside its mouth.
+      const glm::vec2 origin{stats.eye.x, stats.eye.z};
+      const int r0x = static_cast<int>(std::floor(origin.x / TrollCave::REGION));
+      const int r0z = static_cast<int>(std::floor(origin.y / TrollCave::REGION));
+      bool found = false;
+      int foundRing = 12;
+      float bestD = 1e30f;
+      glm::ivec2 bestPos{0};
+      for (int ring = 0; ring <= std::min(12, foundRing + 1); ring++)
+        for (int dx = -ring; dx <= ring; dx++)
+          for (int dz = -ring; dz <= ring; dz++) {
+            if (std::abs(dx) != ring && std::abs(dz) != ring)
+              continue;
+            if (auto cave = stats.generator->trollCaveInRegion(r0x + dx, r0z + dz)) {
+              const glm::ivec2 outside = cave->cell(cave->mouth + cave->ramp + 6, 0);
+              const float d = glm::length(glm::vec2(outside) - origin);
+              if (d < 30.f || d >= bestD)
+                continue;
+              bestD = d;
+              bestPos = outside;
+              if (!found) {
+                found = true;
+                foundRing = ring;
+              }
+            }
+          }
+      if (found) {
+        teleportInput[0] = bestPos.x;
+        teleportInput[1] = bestPos.y;
+        actions.teleport = true;
+        actions.teleportTarget = bestPos;
+        findBiomeResult = "Trollgeir's cave mouth at " + std::to_string(bestPos.x) + ", " + std::to_string(bestPos.y) +
+                          " (" + std::to_string(static_cast<int>(bestD)) + " blocks away)";
+      } else {
+        findBiomeResult = "No troll cave found within 12 regions";
+      }
+    }
     if (!canFindSettlement) {
       ImGui::EndDisabled();
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))

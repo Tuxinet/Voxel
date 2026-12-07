@@ -1369,6 +1369,423 @@ float WorldGenerator::density(const TerrainShape &s, int x, int height, int z) c
   return d;
 }
 
+int WorldGenerator::solidTopAt(int x, int z) const {
+  const int nx0 = floorDiv(x, CELL_XZ) * CELL_XZ, nz0 = floorDiv(z, CELL_XZ) * CELL_XZ;
+  const float tx = static_cast<float>(x - nx0) / CELL_XZ, tz = static_cast<float>(z - nz0) / CELL_XZ;
+  TerrainShape shapes[4];
+  for (int i = 0; i < 4; i++) {
+    const int nx = nx0 + (i & 1) * CELL_XZ, nz = nz0 + (i >> 1) * CELL_XZ;
+    shapes[i] = shapeAt(climateAt(nx, nz), nx, nz);
+  }
+  std::array<float, NODES_Y> cd{};
+  std::array<bool, NODES_Y> have{};
+  auto node = [&](int k) {
+    if (!have[k]) {
+      float d[4];
+      for (int i = 0; i < 4; i++)
+        d[i] = density(shapes[i], nx0 + (i & 1) * CELL_XZ, k * CELL_Y, nz0 + (i >> 1) * CELL_XZ);
+      cd[k] = mix(mix(d[0], d[1], tx), mix(d[2], d[3], tx), tz);
+      have[k] = true;
+    }
+    return cd[k];
+  };
+  for (int height = CHUNK_SIZE_Y; height >= 1; height--) {
+    const int k = height / CELL_Y;
+    const float t = static_cast<float>(height - k * CELL_Y) / CELL_Y;
+    const float d = k + 1 < NODES_Y ? mix(node(k), node(k + 1), t) : node(k);
+    if (d > 0.f)
+      return height;
+  }
+  return 0;
+}
+
+// --- Trollgeir's cave: one roll per region (CHANCE_PERCENT); if it hits, up to 12 random spots in
+// the region are tried until one lies in the mountains with enough rock above for the room and a
+// slope within reach in one of the four directions, where the tunnel comes out at floor level.
+std::optional<TrollCave> WorldGenerator::planTrollCave(int rx, int rz) const {
+  if (dimension != Dimension::Overworld)
+    return std::nullopt;
+  uint32_t rng = hash(rx, 9341, rz, seed);
+  auto next = [&rng]() {
+    rng = rng * 1664525u + 1013904223u;
+    return rng >> 8;
+  };
+  if (static_cast<int>(next() % 100) >= TrollCave::CHANCE_PERCENT)
+    return std::nullopt;
+  constexpr int R = TrollCave::REGION, EDGE = 64;
+  for (int attempt = 0; attempt < 12; attempt++) {
+    const int cx = rx * R + EDGE + static_cast<int>(next() % (R - 2 * EDGE));
+    const int cz = rz * R + EDGE + static_cast<int>(next() % (R - 2 * EDGE));
+    const ColumnInfo info = describeColumn(cx, cz);
+    if (info.biome != Biome::Mountains || info.shape.settled || info.shape.valley > 0.05f || info.shape.lakeEdge < 40.f)
+      continue;
+    // Rock over the whole room (a little wider than it in every direction).
+    int roomTop = CHUNK_SIZE_Y;
+    for (const auto [du, dv] : {std::pair{0, 0}, std::pair{14, 0}, std::pair{-14, 0}, std::pair{0, 14}, std::pair{0, -14},
+                                std::pair{10, 10}, std::pair{-10, 10}, std::pair{10, -10}, std::pair{-10, -10}})
+      roomTop = std::min(roomTop, solidTopAt(cx + du, cz + dv));
+    const int floor = roomTop - TrollCave::ROOM_HEIGHT - 6;
+    if (floor < SEA_LEVEL + 12)
+      continue;
+    int bestMouth = 0, bestRamp = 1, bestPortal = 0;
+    glm::ivec2 bestDir{0};
+    for (const glm::ivec2 dir : {glm::ivec2{1, 0}, glm::ivec2{-1, 0}, glm::ivec2{0, 1}, glm::ivec2{0, -1}}) {
+      int mouth = 0, covered = 0, portal = TrollCave::ROOM_RU + 2;
+      for (int d = TrollCave::ROOM_RU + 2; d <= 96; d++) {
+        const int top = solidTopAt(cx + dir.x * d, cz + dir.y * d);
+        if (top <= SEA_LEVEL + 1)
+          break; // water or a river canyon in the way
+        if (top <= floor - 1) {
+          mouth = d;
+          break;
+        }
+        if (top >= floor + TrollCave::TUNNEL_HEIGHT + 1) {
+          covered++;
+          portal = d;
+        }
+      }
+      if (mouth == 0 || (bestMouth != 0 && mouth >= bestMouth))
+        continue;
+      // A real slope, not a pit: the ground keeps falling (or stays low) outside the mouth, and most
+      // of the tunnel is under rock.
+      const int tunnel = mouth - TrollCave::ROOM_RU - 2;
+      if (covered < tunnel * 6 / 10 ||
+          solidTopAt(cx + dir.x * (mouth + 5), cz + dir.y * (mouth + 5)) > floor + 1 ||
+          describeColumn(cx + dir.x * mouth, cz + dir.y * mouth).shape.settled)
+        continue;
+      // The ramp steps down one block per block until it meets the ground (a cliff below the mouth
+      // becomes a scree slope the troll can climb).
+      int ramp = TrollCave::MAX_RAMP;
+      for (int d = 1; d <= TrollCave::MAX_RAMP; d++)
+        if (solidTopAt(cx + dir.x * (mouth + d), cz + dir.y * (mouth + d)) >= floor - 1 - d) {
+          ramp = d;
+          break;
+        }
+      // Below it, open hunting ground: dry, and not a gorge whose far side climbs back above the mouth.
+      bool open = true;
+      for (int d = ramp; d <= ramp + 16 && open; d += 2)
+        for (int side = -6; side <= 6 && open; side += 6) {
+          const int top = solidTopAt(cx + dir.x * (mouth + d) - dir.y * side, cz + dir.y * (mouth + d) + dir.x * side);
+          open = top > SEA_LEVEL + 1 && top <= floor + 1;
+        }
+      if (!open)
+        continue;
+      bestMouth = mouth;
+      bestRamp = ramp;
+      bestPortal = portal;
+      bestDir = dir;
+    }
+    if (bestMouth == 0)
+      continue;
+    TrollCave cave;
+    cave.key = (static_cast<uint64_t>(static_cast<uint32_t>(rx)) << 32) | static_cast<uint32_t>(rz);
+    cave.centre = {cx, cz};
+    cave.dir = bestDir;
+    cave.floor = floor;
+    cave.mouth = bestMouth;
+    cave.ramp = bestRamp;
+    cave.portal = bestPortal;
+    cave.trollHeight = 1.8f * (4.f + 2.f * static_cast<float>(next() % 1000) / 999.f);
+    cave.hash = hash(cx, 9342, cz, seed);
+    return cave;
+  }
+  return std::nullopt;
+}
+
+std::optional<TrollCave> WorldGenerator::trollCaveInRegion(int rx, int rz) const {
+  const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(rx)) << 32) | static_cast<uint32_t>(rz);
+  {
+    std::lock_guard<std::mutex> lock(trollCaveMutex);
+    if (auto it = trollCaveCache.find(key); it != trollCaveCache.end())
+      return it->second;
+  }
+  std::optional<TrollCave> cave = planTrollCave(rx, rz); // deterministic: racing threads agree
+  std::lock_guard<std::mutex> lock(trollCaveMutex);
+  if (trollCaveCache.size() > 4096)
+    trollCaveCache.clear();
+  trollCaveCache.emplace(key, cave);
+  return cave;
+}
+
+void WorldGenerator::trollCavesNear(int x0, int z0, int x1, int z1, std::vector<TrollCave> &out) const {
+  constexpr int R = TrollCave::REGION, REACH = TrollCave::MAX_REACH;
+  for (int rx = floorDiv(x0 - REACH, R); rx <= floorDiv(x1 + REACH, R); rx++)
+    for (int rz = floorDiv(z0 - REACH, R); rz <= floorDiv(z1 + REACH, R); rz++)
+      if (auto cave = trollCaveInRegion(rx, rz)) {
+        const int far = TrollCave::ROOM_RU + cave->mouth + cave->ramp + 1;
+        if (cave->centre.x + far >= x0 && cave->centre.x - far <= x1 && cave->centre.y + far >= z0 &&
+            cave->centre.y - far <= z1)
+          out.push_back(*cave);
+      }
+}
+
+namespace {
+// Furniture facing (0 = -Z, 1 = +Z, 2 = -X, 3 = +X) whose front points along `d`.
+int facingTowards(glm::ivec2 d) {
+  if (d.x > 0)
+    return 3;
+  if (d.x < 0)
+    return 2;
+  return d.y > 0 ? 1 : 0;
+}
+
+// Carves and furnishes a troll cave into the work volume (WORK x WORK columns from x0, z0).
+// Marks the columns it touched in `caveColumns` (no cave crystals there).
+void stampTrollCave(const TrollCave &c, BlockState *work, int workSize, int x0, int z0, int seed,
+                    std::vector<uint8_t> &caveColumns) {
+  auto at = [&](glm::ivec2 w, int height) -> BlockState * {
+    const int lx = w.x - x0, lz = w.y - z0;
+    if (lx < 0 || lz < 0 || lx >= workSize || lz >= workSize || height < 1 || height > CHUNK_SIZE_Y)
+      return nullptr;
+    return &work[(static_cast<size_t>(lx) * workSize + lz) * CHUNK_SIZE_Y + (CHUNK_SIZE_Y - height)];
+  };
+  const int F = c.floor;
+  constexpr int RU = TrollCave::ROOM_RU, RV = TrollCave::ROOM_RV, HW = TrollCave::TUNNEL_HALF_WIDTH;
+  const int uEnd = c.mouth + c.ramp;
+
+  // 1. Room (dome over an ellipse with slightly ragged walls) + tunnel (rounded top corners). The
+  // last FLARE blocks of the tunnel widen into a ragged natural opening, and outside it a scree slope
+  // runs down to the ground in a notch with sloping sides.
+  constexpr int FLARE = 7, SIDE = RV + 7;
+  // Half width and roof height of the passage at u (varying along the winding tunnel, flaring
+  // towards the arch).
+  auto passage = [&](int u, int &halfWidth, int &roof, float &t) {
+    const glm::ivec2 w = c.cell(u, 0);
+    t = std::clamp(static_cast<float>(u - (c.portal - FLARE)) / FLARE, 0.f, 1.f);
+    const float n1 = random01(w.x, w.y, 37, seed), n2 = random01(w.x, w.y, 38, seed);
+    halfWidth = c.tunnelHalfWidth(u) + static_cast<int>(std::round(t * (1.5f + 1.5f * n1)));
+    roof = c.tunnelRoof(u) + static_cast<int>(std::round(t * (1.f + 3.f * n2))) - (n2 < 0.3f ? 1 : 0);
+  };
+  for (int u = -RU - 1; u <= uEnd; u++) {
+    int hw = HW, roof = TrollCave::TUNNEL_HEIGHT;
+    float flare = 0.f;
+    passage(u, hw, roof, flare);
+    const bool outside = u > c.mouth;
+    const int rampTop = outside ? F - 1 - (u - c.mouth) : F - 1; // walking surface (solid block)
+    const int vMax = u >= RU - 4 ? SIDE : RV + 1;
+    const int cv = static_cast<int>(std::lround(c.tunnelV(static_cast<float>(u)))); // winding centre
+    // How far the tunnel walls bulge out halfway up (slowly varying along it).
+    const float bulge = 0.5f + 0.9f * (1.f + std::sin(static_cast<float>(u) * 0.21f + static_cast<float>(c.hash % 628u) * 0.01f));
+    for (int v = -vMax; v <= vMax; v++) {
+      const glm::ivec2 w = c.cell(u, v);
+      const int lx = w.x - x0, lz = w.y - z0;
+      if (lx < 0 || lz < 0 || lx >= workSize || lz >= workSize)
+        continue;
+      const float wobble = (random01(w.x, w.y, 31, seed) - 0.5f) * 0.12f;
+      const float fu = static_cast<float>(u) / RU, fv = static_cast<float>(v) / RV;
+      const float r = std::sqrt(fu * fu + fv * fv) + wobble;
+      const int av = std::abs(v - cv); // across the (winding) passage
+      const float jag = random01(w.x, w.y, 39, seed); // ragged edges
+      int top = -1;
+      int floorH = F - 1;
+      bool room = false;
+      if (r <= 1.f) {
+        top = 4 + static_cast<int>(std::round((TrollCave::ROOM_HEIGHT - 4) * std::sqrt(std::max(0.f, 1.f - r * r))));
+        room = true;
+      }
+      // Open cut and slope beyond the arch: whole columns (the notch below leans their sides back).
+      if (av <= hw && u > c.portal) {
+        top = std::max(top, roof);
+        if (outside && !room)
+          floorH = rampTop;
+      }
+      // Notch over the opening and the slope: side walls lean back (1 out per 2 up), never vertical.
+      int notchFrom = -1; // clear everything at or above this height (absolute)
+      if (u > c.portal && !room) {
+        const float lean = 2.f + (jag - 0.5f) * 1.2f;
+        const int over = av - hw; // > 0 beside the passage
+        notchFrom = over <= 0 ? rampTop + 1 : rampTop + 1 + static_cast<int>(std::round(over * lean));
+      }
+      // The tunnel itself, carved block by block: a rough vault (superellipse) whose walls bulge out
+      // halfway up, with every block of its surface a little in or out.
+      int vaultTop = -1; // highest air block carved in this column (above the floor)
+      bool vaultFloor = false;
+      if (u >= RU - 4 && u <= c.portal && av <= hw + 3) {
+        const float fr = static_cast<float>(roof), fav = static_cast<float>(av);
+        for (int dh = 0; dh <= roof + 1; dh++) {
+          const float hwEff = static_cast<float>(hw) + 0.8f + bulge * std::sin(3.14159265f * std::min(1.f, dh / fr));
+          const float n = std::max(-0.15f, (random01(w.x * 7 + dh, w.y * 13 - dh, 41, seed) - 0.5f) * 0.45f);
+          if (std::pow(fav / hwEff, 2.4f) + std::pow(static_cast<float>(dh) / fr, 2.4f) > 1.f + n)
+            continue;
+          if (BlockState *b = at(w, F + dh); b && F + dh > SEA_LEVEL)
+            *b = BlockState::AIR;
+          vaultTop = dh;
+          vaultFloor = vaultFloor || dh == 0;
+        }
+      }
+      if (top < 0 && notchFrom < 0 && vaultTop < 0)
+        continue;
+      caveColumns[static_cast<size_t>(lx) * workSize + lz] = 1;
+      if (top >= 0)
+        for (int h = floorH + 1; h <= F + top - 1; h++)
+          if (BlockState *b = at(w, h); b && h > SEA_LEVEL)
+            *b = BlockState::AIR;
+      if (notchFrom >= 0)
+        for (int h = std::max(notchFrom, SEA_LEVEL + 1); h <= std::min(CHUNK_SIZE_Y, notchFrom + 24); h++)
+          if (BlockState *b = at(w, h); b && blockProperties(*b).solid)
+            *b = BlockState::AIR;
+      const uint32_t dice = hash(w.x, 9343, w.y, seed);
+      if (room) {
+        // Packed dirt with gravel and stones.
+        const uint32_t m = dice % 8;
+        *at(w, F - 1) = m < 2 ? BlockState::GRAVEL : m == 2 ? BlockState::COBBLESTONE : BlockState::DIRT;
+        if (BlockState *below = at(w, F - 2); below && !blockProperties(*below).solid)
+          *below = BlockState::STONE;
+      } else if (!outside && (top >= 0 || vaultFloor)) {
+        const uint32_t m = dice % 10;
+        *at(w, F - 1) = m < 4 ? BlockState::GRAVEL : m < 6 ? BlockState::COBBLESTONE : m < 8 ? BlockState::STONE : BlockState::DIRT;
+        if (BlockState *below = at(w, F - 2); below && !blockProperties(*below).solid)
+          *below = BlockState::STONE;
+        if (u >= RU && u < c.portal && av >= hw) {
+          // Rubble along the walls, and now and then a rock hanging from the vault by the wall.
+          const uint32_t r = (dice >> 8) % 20;
+          if (r < 7)
+            if (BlockState *b = at(w, F); b && *b == BlockState::AIR)
+              *b = r < 3 ? BlockState::GRAVEL : r < 5 ? BlockState::COBBLESTONE : BlockState::MOSSY_COBBLESTONE;
+          if (r >= 18 && vaultTop > 4)
+            if (BlockState *b = at(w, F + vaultTop); b)
+              *b = BlockState::STONE;
+        }
+      }
+    }
+    if (!outside)
+      continue;
+    // Scree below the opening: a mixed gravel/stone surface on the walking line, falling off to the
+    // sides one block per block (a cone, not a wall), down to whatever is below.
+    for (int v = -SIDE; v <= SIDE; v++) {
+      const glm::ivec2 w = c.cell(u, v);
+      if (w.x - x0 < 0 || w.y - z0 < 0 || w.x - x0 >= workSize || w.y - z0 >= workSize)
+        continue;
+      const int av = std::abs(v - cv);
+      const float jag = random01(w.x, w.y, 40, seed);
+      const int over = av - hw;
+      const int surface = over <= 0 ? rampTop : rampTop - over - (jag < 0.4f ? 1 : 0);
+      if (over > 0 && surface < rampTop - 8)
+        continue;
+      bool filled = false;
+      for (int h = surface; h > surface - TrollCave::MAX_RAMP - 12 && h > 1; h--) {
+        BlockState *b = at(w, h);
+        if (!b || (blockProperties(*b).solid && h < surface))
+          break;
+        const uint32_t m = hash(w.x, h * 7 + 9344, w.y, seed) % 20;
+        if (h == surface)
+          *b = over > 0 && m < 6  ? BlockState::DIRT
+               : m < 9            ? BlockState::GRAVEL
+               : m < 14           ? BlockState::STONE
+               : m < 17           ? BlockState::COBBLESTONE
+                                  : BlockState::MOSSY_COBBLESTONE;
+        else
+          *b = m < 13 ? BlockState::STONE : m < 17 ? BlockState::COBBLESTONE : BlockState::GRAVEL;
+        filled = true;
+      }
+      if (filled)
+        caveColumns[static_cast<size_t>(w.x - x0) * workSize + (w.y - z0)] = 1;
+    }
+  }
+
+  // 2. Furnishing. Heights relative to the floor: dh 0 stands on it.
+  auto put = [&](int u, int v, int dh, BlockState s) {
+    if (BlockState *b = at(c.cell(u, v), F + dh))
+      *b = s;
+  };
+  auto furn = [&](int u, int v, int dh, Furniture kind, glm::ivec2 front) {
+    put(u, v, dh, furnitureState(kind, facingTowards(front)));
+  };
+  const glm::ivec2 toMouth = c.dir, toBack = -c.dir, side = c.perp();
+  auto torchPost = [&](int u, int v, int height) {
+    for (int dh = 0; dh < height; dh++)
+      put(u, v, dh, BlockState::LOG);
+    put(u, v, height, BlockState::TORCH);
+  };
+
+  // Fire pit with a stone ring and two posts for the spit.
+  put(0, 0, 0, BlockState::CAMPFIRE);
+  for (int du = -1; du <= 1; du++)
+    for (int dv = -1; dv <= 1; dv++)
+      if (du || dv)
+        put(du, dv, -1, BlockState::COBBLESTONE);
+  for (const int v : {-2, 2}) {
+    put(0, v, 0, BlockState::LOG);
+    put(0, v, 1, BlockState::LOG);
+  }
+  // Bed of hay with fur rugs, a thicker heap under the head (v = -5).
+  for (int u = -11; u <= -8; u++)
+    for (int v = -5; v <= 5; v++) {
+      put(u, v, 0, BlockState::HAY_BALE);
+      if (v <= -4)
+        put(u, v, 1, BlockState::HAY_BALE);
+      else if (u >= -10 && u <= -9 && v <= 4)
+        furn(u, v, 1, Furniture::PELT, side);
+    }
+  // A rough stone table (troll height) with bones, a chest and a torch on it.
+  for (const int u : {-1, 2})
+    for (int dh = 0; dh <= 2; dh++)
+      put(u, 7, dh, BlockState::COBBLESTONE);
+  for (int u = -2; u <= 3; u++)
+    for (int v = 6; v <= 8; v++)
+      put(u, v, 3, BlockState::COBBLESTONE);
+  furn(0, 7, 4, Furniture::BONE_PILE, toMouth);
+  put(-2, 8, 4, BlockState::CHEST);
+  put(3, 6, 4, BlockState::TORCH);
+  // Stool by the table and a mossy boulder to sit on by the fire.
+  for (const int u : {0, 1})
+    for (const int dh : {0, 1})
+      put(u, 10, dh, BlockState::LOG);
+  for (const int u : {-6, -5})
+    for (const int v : {4, 5})
+      for (const int dh : {0, 1})
+        put(u, v, dh, BlockState::MOSSY_COBBLESTONE);
+  // Firewood stacked by the wall.
+  for (const int u : {5, 6})
+    for (const int v : {7, 8}) {
+      put(u, v, 0, BlockState::LOG);
+      put(u, v, 1, BlockState::LOG);
+    }
+  put(5, 7, 2, BlockState::LOG);
+  // Fur rugs by the fire.
+  for (const int u : {-3, -2})
+    for (const int v : {3, 4})
+      furn(u, v, 0, Furniture::PELT, toMouth);
+  // Chests along the wall.
+  put(-3, -9, 0, BlockState::CHEST);
+  put(-2, -9, 0, BlockState::CHEST);
+  put(6, -8, 0, BlockState::CHEST);
+  // Bones everywhere.
+  furn(4, -9, 0, Furniture::BONE_PILE, side);
+  furn(-6, -8, 0, Furniture::BONE_PILE, toMouth);
+  furn(9, 5, 0, Furniture::BONE_PILE, toBack);
+  furn(-7, 8, 0, Furniture::BONE_PILE, -side);
+  furn(3, 9, 0, Furniture::BONE_PILE, toBack);
+  // Light: torches on log posts in the room, along the tunnel and at the mouth.
+  torchPost(8, 6, 3);
+  torchPost(-5, -9, 3);
+  torchPost(9, -6, 3);
+  torchPost(-12, 0, 2);
+  // Along the tunnel: torches stuck on heaps of rock by the wall.
+  int alternate = 0;
+  for (int u = RU + 4; u < c.portal - 2; u += 9) {
+    const int sign = (alternate++ & 1) ? 1 : -1;
+    const int v = static_cast<int>(std::lround(c.tunnelV(static_cast<float>(u)))) + sign * c.tunnelHalfWidth(u);
+    put(u, v, 0, (u & 1) ? BlockState::MOSSY_COBBLESTONE : BlockState::COBBLESTONE);
+    put(u, v + sign, 0, BlockState::COBBLESTONE);
+    put(u, v, 1, BlockState::TORCH);
+  }
+  // Just outside the arch: torches stuck on top of two rough boulders (2 x 2, a step up at the back).
+  const int boulderU = std::min(c.portal + 1, c.mouth - 1);
+  for (const int sign : {-1, 1}) {
+    for (int du = 0; du <= 1; du++)
+      for (int dv = HW + 1; dv <= HW + 2; dv++) {
+        put(boulderU + du, sign * dv, 0, (du + dv) & 1 ? BlockState::MOSSY_COBBLESTONE : BlockState::COBBLESTONE);
+        if (du == 0)
+          put(boulderU + du, sign * dv, 1, BlockState::COBBLESTONE);
+      }
+    put(boulderU, sign * (HW + 1), 2, BlockState::TORCH);
+  }
+  furn(c.mouth - 2, 2, 0, Furniture::BONE_PILE, toMouth);
+  furn(c.mouth - 5, -2, 0, Furniture::BONE_PILE, side);
+}
+} // namespace
+
 std::shared_ptr<ChunkData> WorldGenerator::generateGarage(int chunkX, int chunkZ) const {
   const auto start = std::chrono::steady_clock::now();
   auto data = std::make_shared<ChunkData>();
@@ -2043,6 +2460,16 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
       stampRailLines(rails, work.data(), WORK, x0, z0);
   }
 
+  // --- 3e. Trollgeir's caves (troll_cave.hpp): carved into mountains, furnished, with a ramp down
+  // from the mouth. Before plants/features so trees grow on the new ground.
+  std::vector<uint8_t> trollColumns(static_cast<size_t>(WORK) * WORK, 0);
+  if (dimension == Dimension::Overworld) {
+    std::vector<TrollCave> caves;
+    trollCavesNear(x0, z0, x0 + WORK - 1, z0 + WORK - 1, caves);
+    for (const TrollCave &cave : caves) // region order: the same in every chunk
+      stampTrollCave(cave, work.data(), WORK, x0, z0, seed, trollColumns);
+  }
+
   // --- 4. Plants (per column) and features (trees etc., possibly crossing chunk borders).
   // Ground = topmost solid block of each column, found before anything is placed, so all
   // decisions depend only on terrain (identical in every chunk that sees the column).
@@ -2085,7 +2512,7 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
   for (int lx = 1; lx < WORK - 1; lx++) {
     for (int lz = 1; lz < WORK - 1; lz++) {
       const Biome biome = columns[lx * WORK + lz].biome;
-      if (columns[lx * WORK + lz].shape.settled)
+      if (columns[lx * WORK + lz].shape.settled || trollColumns[lx * WORK + lz])
         continue;
       if (biome != Biome::Mountains && biome != Biome::Jungle && biome != Biome::Taiga && biome != Biome::Savanna &&
           biome != Biome::AutumnForest)
@@ -2193,6 +2620,8 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
       // Under settlements, nothing above their cave clearance (subway tunnels aren't caves).
       const uint8_t settled = columns[lx * WORK + lz].shape.settled;
       const int clearance = settled >= 2 ? 40 : settled ? 16 : 8;
+      if (trollColumns[lx * WORK + lz])
+        return false; // keep Trollgeir's cave free of crystals in his way
       return ground >= 0 && y > ground + 8 && height < topHeight[lx * WORK + lz] - clearance && height > LAVA_LEVEL + 1;
     };
     // A cell where a crystal can grow: open, deep, and touching rock.
