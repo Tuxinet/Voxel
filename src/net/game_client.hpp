@@ -207,6 +207,10 @@ private:
   std::unordered_map<uint32_t, InterpTrack<BoatSnapshot>> boatTracks;
   float remoteSinceSnap = 0.05f;
   float mobSinceSnap = 0.05f;
+  // Mob snapshots come in partial packets: when each mob was last in one (client clock).
+  static constexpr float MOB_TIMEOUT = 0.4f;
+  float mobClock = 0.f;
+  std::unordered_map<uint32_t, float> mobLastSeen;
   float dropSinceSnap = 0.05f;
   float boatSinceSnap = 0.05f;
   std::vector<ChatLine> chat;

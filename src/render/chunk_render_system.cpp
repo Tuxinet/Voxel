@@ -417,6 +417,13 @@ void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo, bool cameraAboveGroun
     const float distSq = dx * dx + dz * dz;
     const bool visible = isVisible(*chunk);
 
+    // Interior level of detail: remesh chunks with indoor furniture that crossed the radius
+    // (in at -16 blocks, out at +32, so standing on the boundary doesn't thrash).
+    if (chunk->hasInteriors && !chunk->dirtyMesh && !chunk->hasStartedThread) {
+      const float d = std::sqrt(distSq);
+      if (chunk->meshedInteriors ? d > LveChunk::INTERIOR_DETAIL_RADIUS + 32.f : d < LveChunk::INTERIOR_DETAIL_RADIUS - 16.f)
+        chunk->dirtyMesh = true;
+    }
     if (chunk->dirtyMesh && !chunk->hasStartedThread) {
       if (chunk->urgentMesh.exchange(false)) {
         chunk->hasStartedThread = true;

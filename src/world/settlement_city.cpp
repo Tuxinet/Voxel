@@ -244,7 +244,7 @@ void apartmentFloor(const Emitter &e, bool groundFloor) {
       const int wallV = corridor + (side < 0 ? -1 : 1);
       if (wallV <= 0 || wallV >= f.d() - 1)
         continue;
-      const bool doorway = u % 6 == 2;
+      const bool doorway = u % 6 == 3; // the cell inside it (row vIn) stays free
       if (!doorway && !inStairwell(f, u, wallV))
         for (int dy = 0; dy < 3; dy++)
           e.put(u, wallV, BlockState::PLASTER, dy);
@@ -286,9 +286,9 @@ void apartmentFloor(const Emitter &e, bool groundFloor) {
       e.furn(u0 + 3, vWall, Furniture::STOVE, in);
       e.furn(u0 + 4, vIn, Furniture::FRIDGE, f.againstU());
       e.addSpot(u0 + 3, vWall + (side < 0 ? 1 : -1), SpotKind::Work, out);
-      e.furn(u0 + 3, vIn, Furniture::TABLE, 0);
-      e.furn(u0 + 2, vIn, Furniture::CHAIR, f.alongU());
-      e.addSpot(u0 + 2, vIn, SpotKind::Seat, f.alongU());
+      e.furn(u0 + 2, vIn, Furniture::TABLE, 0);
+      e.furn(u0 + 1, vIn, Furniture::CHAIR, f.alongU());
+      e.addSpot(u0 + 1, vIn, SpotKind::Seat, f.alongU());
       e.furn(u0, vIn, Furniture::WARDROBE, f.alongU());
       e.furn(u0 + 4, vWall + (side < 0 ? 1 : -1), Furniture::TV, f.againstU());
     }
@@ -455,6 +455,52 @@ glm::ivec2 buildingStairs(const Building &b) {
   return f.world(1, f.d() - 1);
 }
 
+int buildingStoreyFeet(const Building &b, int storey) {
+  if (b.procedural)
+    return cityStoreyBase(b, storey) + 1;
+  return b.floor + 1 + 5 * storey; // villages: 5-block storeys (furnishHouse)
+}
+
+int buildingStorey(const Building &b, int feetHeight) {
+  const int storeys = b.procedural ? cityStoreyCount(b) : b.storeys;
+  for (int k = 0; k < storeys; k++)
+    if (buildingStoreyFeet(b, k) == feetHeight)
+      return k;
+  return -1;
+}
+
+std::vector<glm::ivec3> buildingStairClimb(const Building &b, int from, int to) {
+  std::vector<glm::ivec3> out;
+  if (!b.procedural) {
+    // Village houses: one straight flight of 5 steps along the -Z interior wall (furnishHouse).
+    const int x0 = b.plot.x0 + 1, z0 = b.plot.z0 + 1;
+    out.push_back({x0, b.floor + 1, z0 + 1}); // floor beside the first step
+    for (int i = 0; i < 5; i++)
+      out.push_back({x0 + i, b.floor + 2 + i, z0});
+    out.push_back({x0 + 5, b.floor + 6, z0}); // upper floor after the top step
+    return out;
+  }
+  // Cities: flights alternate between the two back rows of the stairwell (stairs()); step i of
+  // the flight from storey s is a block at base(s) + 1 + i, so feet stand at base(s) + 2 + i and
+  // the top step is flush with the next floor.
+  const Frame f = frameOf(b);
+  for (int storey = from; storey < to; storey++) {
+    const int base = cityStoreyBase(b, storey);
+    const int h = cityStoreyBase(b, storey + 1) - base;
+    const bool even = storey % 2 == 0;
+    const int row = even ? f.d() - 1 : f.d() - 2;
+    auto at = [&](int u, int feet) {
+      const glm::ivec2 p = f.world(u, row);
+      return glm::ivec3{p.x, feet, p.y};
+    };
+    out.push_back(at(even ? 0 : h + 1, base + 1)); // floor before the first step
+    for (int i = 0; i < h; i++)
+      out.push_back(at(even ? 1 + i : h - i, base + 2 + i));
+    out.push_back(at(even ? h + 1 : 0, base + h + 1)); // floor after the top step
+  }
+  return out;
+}
+
 glm::ivec2 buildingDoorstep(const Building &b) {
   static constexpr int OUT_X[4] = {0, 0, -1, 1}, OUT_Z[4] = {-1, 1, 0, 0};
   return {b.door.x + OUT_X[b.facing & 3], b.door.z + OUT_Z[b.facing & 3]};
@@ -591,13 +637,71 @@ constexpr int TERMINAL_HALF = 14; // across the track
 int trackStartOffset() { return SettlementIndex::CITY_HALF + TERMINAL_IN + TERMINAL_LEN + 4; }
 } // namespace
 
+std::vector<glm::ivec2> SettlementIndex::cityPartners(int rx, int rz) const {
+  std::vector<glm::ivec2> partners;
+  if (!citySite(rx, rz))
+    return partners;
+  partners = cityNeighbours(rx, rz);
+  for (int dx = -2; dx <= 2; dx++)
+    for (int dz = -2; dz <= 2; dz++) {
+      if ((dx == 0 && dz == 0) || !citySite(rx + dx, rz + dz))
+        continue;
+      const glm::ivec2 o{rx + dx, rz + dz};
+      if (std::find(partners.begin(), partners.end(), o) != partners.end())
+        continue;
+      const auto theirs = cityNeighbours(o.x, o.y);
+      if (std::find(theirs.begin(), theirs.end(), glm::ivec2{rx, rz}) != theirs.end())
+        partners.push_back(o);
+    }
+  std::sort(partners.begin(), partners.end(),
+            [](glm::ivec2 a, glm::ivec2 b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+  return partners;
+}
+
+int SettlementIndex::railLane(int rx, int rz, glm::ivec2 other) const {
+  const CitySite *self = citySite(rx, rz), *o = citySite(other.x, other.y);
+  if (!self || !o)
+    return 0;
+  const int side = sideTowards(self->centre, o->centre);
+  int lane = 0;
+  for (const glm::ivec2 p : cityPartners(rx, rz)) {
+    if (p == other)
+      break;
+    if (const CitySite *ps = citySite(p.x, p.y); ps && sideTowards(self->centre, ps->centre) == side)
+      lane++;
+  }
+  return std::min(lane, 1);
+}
+
+int SettlementIndex::railLanes(int rx, int rz, int side) const {
+  const CitySite *self = citySite(rx, rz);
+  int n = 0;
+  for (const glm::ivec2 p : cityPartners(rx, rz))
+    if (const CitySite *ps = citySite(p.x, p.y); self && ps && sideTowards(self->centre, ps->centre) == side)
+      n++;
+  return std::clamp(n, 1, 2);
+}
+
+int SettlementIndex::partnerIndex(int rx, int rz, glm::ivec2 other) const {
+  const auto partners = cityPartners(rx, rz);
+  const auto it = std::find(partners.begin(), partners.end(), other);
+  return it == partners.end() ? 0 : static_cast<int>(it - partners.begin());
+}
+
 std::shared_ptr<const RailLine> SettlementIndex::planRail(int ax, int az, int bx, int bz) const {
   const CitySite *A = citySite(ax, az), *B = citySite(bx, bz);
   if (!A || !B)
     return nullptr;
   const int sideA = sideTowards(A->centre, B->centre), sideB = sideTowards(B->centre, A->centre);
-  const glm::ivec2 startA = A->centre + sideDir(sideA) * trackStartOffset();
-  const glm::ivec2 startB = B->centre + sideDir(sideB) * trackStartOffset();
+  auto acrossOf = [](int side) {
+    const glm::ivec2 d = sideDir(side);
+    return glm::ivec2{std::abs(d.y), std::abs(d.x)};
+  };
+  const int laneA = railLane(ax, az, {bx, bz}), laneB = railLane(bx, bz, {ax, az});
+  const glm::ivec2 startA = A->centre + sideDir(sideA) * trackStartOffset() +
+                            acrossOf(sideA) * (Settlement::RailTerminal::RAIL_LANE_STEP * laneA);
+  const glm::ivec2 startB = B->centre + sideDir(sideB) * trackStartOffset() +
+                            acrossOf(sideB) * (Settlement::RailTerminal::RAIL_LANE_STEP * laneB);
   auto line = std::make_shared<RailLine>();
   line->line.kind = TransitLine::Kind::Intercity;
   line->line.id = hashOf(ax * 7 + bx, az * 7 + bz, 31, generator.getSeed());
@@ -692,19 +796,7 @@ void SettlementIndex::railLinesOfCity(int rx, int rz, std::vector<std::shared_pt
   if (!citySite(rx, rz))
     return;
   // Linked if either city picks the other as one of its nearest neighbours.
-  std::vector<glm::ivec2> partners = cityNeighbours(rx, rz);
-  for (int dx = -2; dx <= 2; dx++)
-    for (int dz = -2; dz <= 2; dz++) {
-      if ((dx == 0 && dz == 0) || !citySite(rx + dx, rz + dz))
-        continue;
-      const glm::ivec2 o{rx + dx, rz + dz};
-      if (std::find(partners.begin(), partners.end(), o) != partners.end())
-        continue;
-      const auto theirs = cityNeighbours(o.x, o.y);
-      if (std::find(theirs.begin(), theirs.end(), glm::ivec2{rx, rz}) != theirs.end())
-        partners.push_back(o);
-    }
-  for (const glm::ivec2 o : partners) {
+  for (const glm::ivec2 o : cityPartners(rx, rz)) {
     // Canonical order so both cities share one line object.
     const bool selfFirst = rx < o.x || (rx == o.x && rz < o.y);
     const glm::ivec2 a = selfFirst ? glm::ivec2{rx, rz} : o, b = selfFirst ? o : glm::ivec2{rx, rz};
@@ -1142,6 +1234,7 @@ std::shared_ptr<const Settlement> SettlementIndex::planCity(int rx, int rz, cons
     term.track = L + 1;
     term.direction = side;
     term.trackStart = c + dir * trackStartOffset();
+    term.lanes = railLanes(rx, rz, side);
     s.terminals.push_back(term);
     // An avenue extension from the core edge to the station.
     const glm::ivec2 r0 = c + dir * CITY_HALF + across * 20, r1 = c + dir * (CITY_HALF + TERMINAL_IN + 10) + across * 20;

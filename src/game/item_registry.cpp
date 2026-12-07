@@ -3,6 +3,7 @@
 // std
 #include <algorithm>
 #include <array>
+#include <initializer_list>
 
 namespace lve {
 
@@ -126,6 +127,54 @@ const std::array<ItemDef, static_cast<size_t>(ItemId::ITEM_COUNT)> &registryTabl
     set(makeBlockItem(ItemId::OAK_PLANKS, BlockState::PLANKS, "Oak Planks", 15.f, ItemTag::AnyPlanks));
     set(makeBlockItem(ItemId::BIRCH_PLANKS, BlockState::BIRCH_PLANKS, "Birch Planks", 15.f, ItemTag::AnyPlanks));
     set(makeBlockItem(ItemId::SPRUCE_PLANKS, BlockState::SPRUCE_PLANKS, "Spruce Planks", 15.f, ItemTag::AnyPlanks));
+
+    // --- Settlements: building blocks ---
+    set(makeBlockItem(ItemId::ASPHALT, BlockState::ASPHALT));
+    set(makeBlockItem(ItemId::ROAD_MARKING, BlockState::ROAD_LINE_WHITE_Z, "Road Marking"));
+    set(makeBlockItem(ItemId::YELLOW_LINE, BlockState::ROAD_LINE_YELLOW_Z, "Yellow Road Line"));
+    set(makeBlockItem(ItemId::CROSSWALK, BlockState::CROSSWALK_Z, "Crosswalk"));
+    for (const auto &[item, block] : std::initializer_list<std::pair<ItemId, BlockState>>{
+             {ItemId::SIDEWALK, BlockState::SIDEWALK},
+             {ItemId::CONCRETE, BlockState::CONCRETE},
+             {ItemId::CONCRETE_RED, BlockState::CONCRETE_RED},
+             {ItemId::CONCRETE_BLUE, BlockState::CONCRETE_BLUE},
+             {ItemId::CONCRETE_YELLOW, BlockState::CONCRETE_YELLOW},
+             {ItemId::CONCRETE_GREEN, BlockState::CONCRETE_GREEN},
+             {ItemId::CONCRETE_BLACK, BlockState::CONCRETE_BLACK},
+             {ItemId::CONCRETE_PANEL, BlockState::CONCRETE_PANEL},
+             {ItemId::OFFICE_WINDOW, BlockState::OFFICE_WINDOW},
+             {ItemId::ROOF_TILES_RED, BlockState::ROOF_TILES_RED},
+             {ItemId::ROOF_TILES_GREY, BlockState::ROOF_TILES_GREY},
+             {ItemId::PLASTER, BlockState::PLASTER},
+             {ItemId::TILE_FLOOR, BlockState::TILE_FLOOR},
+             {ItemId::PARQUET, BlockState::PARQUET},
+             {ItemId::METRO_TILE, BlockState::METRO_TILE},
+             {ItemId::STEEL, BlockState::STEEL},
+             {ItemId::MARBLE, BlockState::MARBLE},
+             {ItemId::BRONZE, BlockState::BRONZE},
+             {ItemId::BOOKSHELF, BlockState::BOOKSHELF},
+             {ItemId::LAMP, BlockState::LAMP_GLOW}})
+      set(makeBlockItem(item, block));
+    // --- Furniture: placed facing the player (game_server); the icon is the piece's main tile.
+    for (int k = 0; k < FURNITURE_COUNT; k++) {
+      const auto kind = static_cast<Furniture>(k);
+      const ItemId id = static_cast<ItemId>(static_cast<int>(ItemId::FURN_RAIL) + k);
+      const furniture_detail::Kind &def = furniture_detail::kinds()[static_cast<size_t>(k)];
+      ItemDef item = makeBlockItem(id, furnitureState(kind, 0));
+      item.maxStack = kind == Furniture::RAIL || kind == Furniture::CARPET ? 64 : 16;
+      if (!def.boxes.empty()) {
+        // The biggest box shows the piece best.
+        const furniture_detail::Box16 *best = &def.boxes.front();
+        for (const auto &b : def.boxes)
+          if ((b.x1 - b.x0) * (b.y1 - b.y0) * (b.z1 - b.z0) > (best->x1 - best->x0) * (best->y1 - best->y0) * (best->z1 - best->z0))
+            best = &b;
+        item.iconTile = best->tile;
+        item.iconTint = glm::vec4(best->tint, 1.f);
+      }
+      if (kind == Furniture::BED_HEAD)
+        item.category = ItemCategory::None; // comes with the bed (FURN_BED_FOOT)
+      set(item);
+    }
 
     set(makeBlockItem(ItemId::OAK_LEAVES, BlockState::LEAVES));
     set(makeBlockItem(ItemId::AUTUMN_LEAVES, BlockState::AUTUMN_LEAVES));
@@ -382,6 +431,15 @@ ItemId itemForBlock(BlockState block) {
     m[static_cast<size_t>(BlockState::TORCH_WALL_NZ)] = ItemId::TORCH;
     for (int d = static_cast<int>(BlockState::DOOR_BOT_N); d <= static_cast<int>(BlockState::DOOR_TOP_E_OPEN); d++)
       m[static_cast<size_t>(d)] = ItemId::OAK_DOOR;
+    // Furniture: every facing; both halves of a bed are one bed.
+    for (int st = static_cast<int>(FURNITURE_FIRST); st < static_cast<int>(BLOCK_STATE_COUNT); st++) {
+      const Furniture kind = furnitureKind(static_cast<BlockState>(st));
+      const int k = static_cast<int>(kind == Furniture::BED_HEAD ? Furniture::BED_FOOT : kind);
+      m[static_cast<size_t>(st)] = static_cast<ItemId>(static_cast<int>(ItemId::FURN_RAIL) + k);
+    }
+    m[static_cast<size_t>(BlockState::ROAD_LINE_WHITE_X)] = ItemId::ROAD_MARKING;
+    m[static_cast<size_t>(BlockState::ROAD_LINE_YELLOW_X)] = ItemId::YELLOW_LINE;
+    m[static_cast<size_t>(BlockState::CROSSWALK_X)] = ItemId::CROSSWALK;
     return m;
   }();
   const auto idx = static_cast<size_t>(block);

@@ -286,6 +286,47 @@ Population::Population(std::shared_ptr<const Settlement> settlement, TransitNetw
         t == BuildingType::Well || (t == BuildingType::Shop && st.buildings[bi].shop == ShopKind::Cafe))
       leisure.push_back(static_cast<int>(bi));
   }
+  std::vector<int> shops; // with a counter to buy at
+  for (size_t bi = 0; bi < st.buildings.size(); bi++) {
+    const Building &b = st.buildings[bi];
+    if (b.type == BuildingType::Bakery || b.type == BuildingType::GeneralStore || b.type == BuildingType::Smithy ||
+        b.type == BuildingType::Shop || b.type == BuildingType::MarketHall)
+      for (const Spot &sp : b.spots)
+        if (sp.kind == SpotKind::Counter) {
+          shops.push_back(static_cast<int>(bi));
+          break;
+        }
+  }
+  for (Resident &r : people) {
+    // Lunch: the nearest café, park or plaza within a short walk of work (the hash spreads people
+    // over places at similar distances).
+    if (r.work >= 0) {
+      float bestLunch = 140.f;
+      for (int bi : leisure) {
+        const BuildingType t = st.buildings[static_cast<size_t>(bi)].type;
+        if (t != BuildingType::Park && t != BuildingType::Plaza && t != BuildingType::Shop && t != BuildingType::Well)
+          continue;
+        const Building &b = st.buildings[static_cast<size_t>(bi)];
+        const float d = glm::length(glm::vec2(b.door.x, b.door.z) - r.workXZ) + static_cast<float>((r.key ^ bi) % 41);
+        if (d < bestLunch) {
+          bestLunch = d;
+          r.lunch = bi;
+        }
+      }
+    }
+    // Errands: one of the shops within reach of home.
+    float bestShop = 260.f;
+    for (int bi : shops) {
+      const Building &b = st.buildings[static_cast<size_t>(bi)];
+      if (static_cast<int>(bi) == r.work)
+        continue;
+      const float d = glm::length(glm::vec2(b.door.x, b.door.z) - r.homeXZ) + static_cast<float>((r.key * 31u ^ bi) % 120);
+      if (d < bestShop) {
+        bestShop = d;
+        r.errand = bi;
+      }
+    }
+  }
   for (Resident &r : people) {
     float best = 1e30f;
     for (int bi : leisure) {
@@ -457,20 +498,131 @@ bool Population::streetRoute(glm::vec2 from, glm::vec2 to, WalkPath &out) const 
   return true;
 }
 
+const Population::IndoorGrid &Population::indoorGrid(int building, int storey) const {
+  const uint32_t key = (static_cast<uint32_t>(building) << 8) | static_cast<uint32_t>(storey & 0xFF);
+  if (auto it = grids.find(key); it != grids.end())
+    return it->second;
+  const Building &b = s->buildings[static_cast<size_t>(building)];
+  IndoorGrid g;
+  g.area = b.plot.grown(-1);
+  g.feet = buildingStoreyFeet(b, storey);
+  g.blocked.assign(static_cast<size_t>(std::max(0, g.area.width())) * static_cast<size_t>(std::max(0, g.area.depth())), 0);
+  auto mark = [&g](int x, int z) {
+    if (g.area.contains(x, z))
+      g.blocked[static_cast<size_t>(x - g.area.x0) * g.area.depth() + (z - g.area.z0)] = 1;
+  };
+  // Solid blocks at feet or head height block a cell; a hole in the floor (air at the slab)
+  // does too.
+  auto consider = [&](int x, int h, int z, BlockState state) {
+    if ((h == g.feet || h == g.feet + 1) && blockProperties(state).solid)
+      mark(x, z);
+    else if (h == g.feet - 1 && state == BlockState::AIR)
+      mark(x, z);
+  };
+  if (b.procedural) {
+    auto noSpot = [](const Spot &) {};
+    cityInterior(*s, b, storey, consider, noSpot);
+    if (storey > 0)
+      cityInterior(*s, b, storey - 1, consider, noSpot); // its stairs cut the holes in this floor
+  } else {
+    for (const auto &[pos, state] : b.interior)
+      consider(pos.x, pos.y, pos.z, state);
+  }
+  return grids.emplace(key, std::move(g)).first->second;
+}
+
+std::vector<glm::ivec2> Population::indoorPath(const IndoorGrid &grid, glm::ivec2 from, glm::ivec2 to) const {
+  if (!grid.area.contains(from.x, from.y) || !grid.area.contains(to.x, to.y))
+    return {};
+  const int W = grid.area.width(), D = grid.area.depth();
+  auto index = [&](glm::ivec2 c) { return static_cast<size_t>(c.x - grid.area.x0) * D + (c.y - grid.area.z0); };
+  // The start and goal may be on furniture (a chair, a bed): allowed.
+  auto open = [&](glm::ivec2 c) { return c == from || c == to || !grid.isBlocked(c.x, c.y); };
+  std::vector<int> prev(static_cast<size_t>(W) * D, -1);
+  std::vector<glm::ivec2> queue{from};
+  prev[index(from)] = static_cast<int>(index(from));
+  static constexpr glm::ivec2 STEPS[8] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+  for (size_t head = 0; head < queue.size(); head++) {
+    const glm::ivec2 c = queue[head];
+    if (c == to)
+      break;
+    for (const glm::ivec2 d : STEPS) {
+      const glm::ivec2 n = c + d;
+      if (!grid.area.contains(n.x, n.y) || prev[index(n)] >= 0 || !open(n))
+        continue;
+      if (d.x != 0 && d.y != 0 && (!open({c.x + d.x, c.y}) || !open({c.x, c.y + d.y})))
+        continue; // no cutting corners past furniture
+      prev[index(n)] = static_cast<int>(index(c));
+      queue.push_back(n);
+    }
+  }
+  if (prev[index(to)] < 0)
+    return {};
+  std::vector<glm::ivec2> cells;
+  for (size_t i = index(to);; i = static_cast<size_t>(prev[i])) {
+    cells.push_back({grid.area.x0 + static_cast<int>(i) / D, grid.area.z0 + static_cast<int>(i) % D});
+    if (static_cast<int>(i) == prev[i])
+      break;
+  }
+  std::reverse(cells.begin(), cells.end());
+  // Keep only the turns.
+  std::vector<glm::ivec2> out;
+  for (size_t i = 0; i < cells.size(); i++) {
+    if (i > 0 && i + 1 < cells.size() && cells[i] - cells[i - 1] == cells[i + 1] - cells[i])
+      continue;
+    out.push_back(cells[i]);
+  }
+  return out;
+}
+
 WalkPath Population::indoor(int building, const Spot &spot, bool leaving) const {
+  // From the spot to the doorstep (reversed when arriving): through the rooms around the
+  // furniture, down the stairs flight by flight, out through the door.
   const Building &b = s->buildings[static_cast<size_t>(building)];
   WalkPath p;
   const float ground = static_cast<float>(b.floor + 1);
-  p.add(spotPos(spot));
-  if (spot.pos.y > b.floor + 1) {
-    const glm::ivec2 st = buildingStairs(b);
-    p.add({static_cast<float>(st.x), static_cast<float>(spot.pos.y), static_cast<float>(st.y)});
-    p.add({static_cast<float>(st.x), ground, static_cast<float>(st.y)});
-  }
   static constexpr int IN_X[4] = {0, 0, 1, -1}, IN_Z[4] = {1, -1, 0, 0};
   const glm::ivec2 inside{b.door.x + IN_X[b.facing & 3], b.door.z + IN_Z[b.facing & 3]};
   const glm::ivec2 out = buildingDoorstep(b);
-  p.add({static_cast<float>(inside.x), ground, static_cast<float>(inside.y)});
+  const bool walled = b.type != BuildingType::Farm && b.type != BuildingType::Well && b.type != BuildingType::Park &&
+                      b.type != BuildingType::Plaza;
+  auto addCells = [&p](const std::vector<glm::ivec2> &cells, float feet) {
+    for (const glm::ivec2 c : cells)
+      p.add({static_cast<float>(c.x), feet, static_cast<float>(c.y)});
+  };
+  p.add(spotPos(spot));
+  const int storey = walled ? buildingStorey(b, spot.pos.y) : -1;
+  bool routed = false;
+  if (storey >= 0) {
+    const glm::ivec2 at{spot.pos.x, spot.pos.z};
+    if (storey == 0) {
+      const auto cells = indoorPath(indoorGrid(building, 0), at, inside);
+      if (!cells.empty()) {
+        addCells(cells, ground);
+        routed = true;
+      }
+    } else {
+      const std::vector<glm::ivec3> climb = buildingStairClimb(b, 0, storey);
+      const auto top = indoorPath(indoorGrid(building, storey), at, {climb.back().x, climb.back().z});
+      const auto bottom = indoorPath(indoorGrid(building, 0), {climb.front().x, climb.front().z}, inside);
+      if (!top.empty() && !bottom.empty()) {
+        addCells(top, static_cast<float>(spot.pos.y));
+        for (auto it = climb.rbegin(); it != climb.rend(); ++it)
+          p.add(glm::vec3(*it));
+        addCells(bottom, ground);
+        routed = true;
+      }
+    }
+  }
+  if (!routed) {
+    // No walls (farm, park) or no way found: straight to the door.
+    if (spot.pos.y > b.floor + 1) {
+      const glm::ivec2 st = buildingStairs(b);
+      p.add({static_cast<float>(st.x), static_cast<float>(spot.pos.y), static_cast<float>(st.y)});
+      p.add({static_cast<float>(st.x), ground, static_cast<float>(st.y)});
+    }
+    p.add({static_cast<float>(inside.x), ground, static_cast<float>(inside.y)});
+  }
   p.add({static_cast<float>(b.door.x), ground, static_cast<float>(b.door.z)});
   p.add({static_cast<float>(out.x), s->kind == SettlementKind::City ? ground : -1.f, static_cast<float>(out.y)});
   p.doors.push_back(b.door);
@@ -582,8 +734,12 @@ Population::Segment Population::spotSegment(int building, const Spot &spot, doub
   seg.t1 = t1;
   seg.pos = spotPos(spot);
   seg.yaw = yawFor(spot.facing);
-  seg.pose = poseFor(s->buildings[static_cast<size_t>(building)], spot);
+  const Building &b = s->buildings[static_cast<size_t>(building)];
+  seg.pose = poseFor(b, spot);
   seg.activity = a;
+  if (b.type != BuildingType::Park && b.type != BuildingType::Plaza && b.type != BuildingType::Farm &&
+      b.type != BuildingType::Well)
+    seg.building = building;
   return seg;
 }
 
@@ -679,6 +835,66 @@ double Population::addTrip(size_t i, int from, const Spot *fromSpot, int to, con
   return w2.t1;
 }
 
+bool Population::visitSpot(size_t i, int place, int64_t day, uint32_t salt, Spot &out) const {
+  const Resident &r = people[i];
+  const Building &b = s->buildings[static_cast<size_t>(place)];
+  const uint32_t h = hashOf(r.key, static_cast<uint32_t>(day), salt);
+  // Shops: stand across a counter from the shopkeeper (a free floor cell in front of it).
+  std::vector<const Spot *> counters, seats;
+  for (const Spot &sp : b.spots) {
+    if (sp.kind == SpotKind::Counter)
+      counters.push_back(&sp);
+    else if (sp.kind == SpotKind::Seat)
+      seats.push_back(&sp);
+  }
+  const bool shop = b.type != BuildingType::Park && b.type != BuildingType::Plaza && b.type != BuildingType::Well &&
+                    !(b.type == BuildingType::Shop && b.shop == ShopKind::Cafe) && b.type != BuildingType::Chapel &&
+                    b.type != BuildingType::Cinema;
+  if (shop && !counters.empty()) {
+    static constexpr int FX[4] = {0, 0, -1, 1}, FZ[4] = {-1, 1, 0, 0};
+    const Spot &c = *counters[h % counters.size()];
+    const int storey = buildingStorey(b, c.pos.y);
+    if (storey < 0)
+      return false;
+    const IndoorGrid &grid = indoorGrid(place, storey);
+    const int side = static_cast<int>((h >> 8) % 3) - 1;
+    for (int k = 0; k < 3; k++) {
+      const int lateral = ((side + k + 1) % 3) - 1;
+      const glm::ivec3 p = c.pos + glm::ivec3{FX[c.facing] * 2 + FZ[c.facing] * lateral, 0, FZ[c.facing] * 2 + FX[c.facing] * lateral};
+      if (!grid.isBlocked(p.x, p.z)) {
+        out = {p, SpotKind::Work, static_cast<uint8_t>(c.facing ^ 1)};
+        return true;
+      }
+    }
+    return false;
+  }
+  if (!seats.empty()) {
+    out = *seats[h % seats.size()];
+    return true;
+  }
+  // Open places: a spot somewhere on the ground.
+  const int w = std::max(1, b.plot.width() - 4), d = std::max(1, b.plot.depth() - 4);
+  out.pos = {b.plot.x0 + 2 + static_cast<int>(h % static_cast<uint32_t>(w)), b.floor + 1,
+             b.plot.z0 + 2 + static_cast<int>((h >> 8) % static_cast<uint32_t>(d))};
+  out.kind = SpotKind::Work;
+  out.facing = static_cast<uint8_t>((h >> 16) & 3);
+  if (s->kind == SettlementKind::Village)
+    out.pos.y = -1; // on the ground
+  return true;
+}
+
+double Population::addVisit(size_t i, int from, const Spot *fromSpot, int place, const Spot &spot, double start,
+                            double until, int backTo, const Spot *backSpot, Plan &plan, ResidentState::Activity a) {
+  const Resident &r = people[i];
+  const double arrive = addTrip(i, from, fromSpot, place, &spot, start, plan, a);
+  Segment there = spotSegment(place, spot, arrive, std::max(until, arrive + plan.dayLength * 0.01), a);
+  if (spot.kind != SpotKind::Seat)
+    there.pose = VillagerPose::Stand;
+  plan.segments.push_back(there);
+  (void)r;
+  return addTrip(i, place, &spot, backTo, backSpot, there.t1, plan, a);
+}
+
 void Population::buildPlan(size_t i, double dayStart, double dayLength, int64_t day, Plan &plan) {
   plan.segments.clear();
   plan.day = day;
@@ -725,70 +941,56 @@ void Population::buildPlan(size_t i, double dayStart, double dayLength, int64_t 
       plan.segments.push_back(spotSegment(r.home, *seat, t, leave, ResidentState::Activity::Home));
       const double arrive = addTrip(i, r.home, seat, r.work, &workSpot, leave, plan, ResidentState::Activity::Commuting);
       const double end = std::max(arrive + dayLength * 0.05, T(r.workEnd));
-      plan.segments.push_back(spotSegment(r.work, workSpot, arrive, end, ResidentState::Activity::Working));
+      // Lunch break: out to a café, park or plaza nearby on most days (the rest eat at work).
+      double at = arrive;
+      Spot lunchSpot{};
+      const double hourLen = dayLength / 24.0;
+      const uint32_t dayKey = static_cast<uint32_t>(day);
+      if (r.lunch >= 0 && hashOf(r.key, dayKey, 31) % 10 < 7 && visitSpot(i, r.lunch, day, 32, lunchSpot)) {
+        const double lunchStart = T(11.6 + (hashOf(r.key, dayKey, 33) % 1000) / 1000.0 * 1.4);
+        const double oneWay = tripDuration(i, r.work, &workSpot, r.lunch, &lunchSpot, lunchStart);
+        const double stay = hourLen * 0.5;
+        if (oneWay < hourLen * 0.6 && lunchStart > arrive + hourLen * 0.5 && lunchStart + 2.0 * oneWay + stay < end - hourLen) {
+          plan.segments.push_back(spotSegment(r.work, workSpot, at, lunchStart, ResidentState::Activity::Working));
+          at = addVisit(i, r.work, &workSpot, r.lunch, lunchSpot, lunchStart, lunchStart + oneWay + stay, r.work,
+                        &workSpot, plan, ResidentState::Activity::Leisure);
+        }
+      }
+      plan.segments.push_back(spotSegment(r.work, workSpot, at, end, ResidentState::Activity::Working));
       t = addTrip(i, r.work, &workSpot, r.home, seat, end, plan, ResidentState::Activity::Commuting);
     }
   }
 
-  // Leisure: weekends, the unemployed and retired, and some evenings.
-  const bool outing = r.leisure >= 0 && (weekend || r.work < 0 || hashOf(r.key, static_cast<uint32_t>(day), 9) % 3 == 0);
-  if (outing) {
-    const Building &place = s->buildings[static_cast<size_t>(r.leisure)];
-    Spot spot{};
-    const Spot *placeSeat = nullptr;
-    std::vector<const Spot *> seats;
-    for (const Spot &sp : place.spots)
-      if (sp.kind == SpotKind::Seat)
-        seats.push_back(&sp);
-    if (!seats.empty()) {
-      placeSeat = seats[hashOf(r.key, static_cast<uint32_t>(day), 3) % seats.size()];
-    } else {
-      const uint32_t h = hashOf(r.key, static_cast<uint32_t>(day), 5);
-      const int w = std::max(1, place.plot.width() - 4), d = std::max(1, place.plot.depth() - 4);
-      spot.pos = {place.plot.x0 + 2 + static_cast<int>(h % static_cast<uint32_t>(w)), place.floor + 1,
-                  place.plot.z0 + 2 + static_cast<int>((h >> 8) % static_cast<uint32_t>(d))};
-      spot.kind = SpotKind::Work;
-      spot.facing = static_cast<uint8_t>((h >> 16) & 3);
-      if (s->kind == SettlementKind::Village)
-        spot.pos.y = -1; // on the ground
-      placeSeat = &spot;
-    }
-    const double start = std::max(t + dayLength * 0.02, T(weekend ? 11.0 : 18.5));
-    const double back = T(weekend ? 16.0 : 20.5);
-    if (start < back - dayLength * 0.04) {
-      plan.segments.push_back(spotSegment(r.home, *seat, t, start, ResidentState::Activity::Home));
-      // Parks have no door: walk from the doorstep straight to the spot.
-      const double arrive = addTrip(i, r.home, seat, r.leisure, nullptr, start, plan, ResidentState::Activity::Leisure);
-      Segment there;
-      there.kind = Segment::Kind::Spot;
-      there.t0 = arrive;
-      there.t1 = std::max(arrive + dayLength * 0.03, back);
-      there.pos = glm::vec3(placeSeat->pos);
-      there.yaw = yawFor(placeSeat->facing);
-      there.pose = placeSeat->kind == SpotKind::Seat ? VillagerPose::Sit : VillagerPose::Stand;
-      there.activity = ResidentState::Activity::Leisure;
-      // Walk from the doorstep onto the spot (inside a chapel or cinema: through the door).
-      auto onto = std::make_shared<WalkPath>();
-      if (placeSeat->kind == SpotKind::Seat)
-        onto->append(indoor(r.leisure, *placeSeat, false));
-      else
-        onto->add(there.pos);
-      onto->finish();
-      if (onto->length > 0.f) {
-        Segment step;
-        step.kind = Segment::Kind::Walk;
-        step.t0 = arrive;
-        step.t1 = arrive + onto->length / r.speed;
-        step.path = onto;
-        step.speed = r.speed;
-        step.activity = ResidentState::Activity::Leisure;
-        plan.segments.push_back(step);
-        there.t0 = step.t1;
-        there.t1 = std::max(there.t1, step.t1 + 1.0);
+  // Daytime errands: the retired and unemployed most days, workers on weekend mornings.
+  const double hourLen = dayLength / 24.0;
+  const uint32_t dayKey = static_cast<uint32_t>(day);
+  if (r.errand >= 0 && (r.work < 0 ? hashOf(r.key, dayKey, 21) % 10 < 7 : (weekend && hashOf(r.key, dayKey, 21) % 2 == 0))) {
+    Spot at{};
+    if (visitSpot(i, r.errand, day, 22, at)) {
+      const double start = std::max(t + hourLen * 0.3, T(9.5 + (hashOf(r.key, dayKey, 23) % 1000) / 1000.0 * (works ? 1.0 : 4.0)));
+      const double stay = hourLen * (0.4 + (hashOf(r.key, dayKey, 24) % 100) / 100.0 * 0.8);
+      const double oneWay = tripDuration(i, r.home, seat, r.errand, &at, start);
+      if (oneWay < hourLen * 3.0 && start + 2.0 * oneWay + stay < T(weekend ? 13.0 : 17.0)) {
+        plan.segments.push_back(spotSegment(r.home, *seat, t, start, ResidentState::Activity::Home));
+        t = addVisit(i, r.home, seat, r.errand, at, start, start + oneWay + stay, r.home, seat, plan,
+                     ResidentState::Activity::Leisure);
       }
-      plan.segments.push_back(there);
-      t = addTrip(i, r.leisure, placeSeat->kind == SpotKind::Seat ? placeSeat : nullptr, r.home, seat, there.t1, plan,
-                  ResidentState::Activity::Leisure);
+    }
+  }
+
+  // Leisure: weekends, the unemployed and retired, and some evenings.
+  const bool outing = r.leisure >= 0 && (weekend || r.work < 0 || hashOf(r.key, dayKey, 9) % 3 == 0);
+  if (outing) {
+    Spot at{};
+    // Spread the evening: some go out right after dinner, some later.
+    const double eveningStart = 18.2 + (hashOf(r.key, dayKey, 25) % 1000) / 1000.0 * 1.6;
+    const double start = std::max(t + dayLength * 0.02, T(weekend ? 11.0 + (hashOf(r.key, dayKey, 25) % 1000) / 1000.0 * 3.0
+                                                                   : eveningStart));
+    const double back = T(weekend ? 16.0 + (hashOf(r.key, dayKey, 26) % 1000) / 1000.0 * 2.0
+                                  : 20.2 + (hashOf(r.key, dayKey, 26) % 1000) / 1000.0 * 1.5);
+    if (start < back - dayLength * 0.04 && visitSpot(i, r.leisure, day, 3, at)) {
+      plan.segments.push_back(spotSegment(r.home, *seat, t, start, ResidentState::Activity::Home));
+      t = addVisit(i, r.home, seat, r.leisure, at, start, back, r.home, seat, plan, ResidentState::Activity::Leisure);
     }
   }
   const double bedtime = std::max(t + dayLength * 0.01, T(r.bedtime));
@@ -799,7 +1001,10 @@ void Population::buildPlan(size_t i, double dayStart, double dayLength, int64_t 
 bool Population::stateAt(size_t i, double now, double dayStart, double dayLength, int64_t day, ResidentState &out,
                          int &planBudget) {
   auto &plan = plans[i];
-  if (!plan || plan->day != day || std::abs(plan->dayLength - dayLength) > 1.0 || std::abs(plan->dayStart - dayStart) > 5.0) {
+  // A plan is valid for its day (and day length). It's evaluated on its own timeline: its
+  // anchor (the transit time of 0:00 when it was built) plus how far into the day it is now.
+  // So a paused or drifting time of day doesn't invalidate plans, and rides stay consistent.
+  if (!plan || plan->day != day || std::abs(plan->dayLength - dayLength) > dayLength * 0.01) {
     if (planBudget <= 0)
       return false;
     planBudget--;
@@ -807,6 +1012,7 @@ bool Population::stateAt(size_t i, double now, double dayStart, double dayLength
       plan = std::make_unique<Plan>();
     buildPlan(i, dayStart, dayLength, day, *plan);
   }
+  now = plan->dayStart + (now - dayStart);
   const auto &segs = plan->segments;
   const Segment *seg = &segs.back();
   for (const Segment &sg : segs)
@@ -823,6 +1029,7 @@ bool Population::stateAt(size_t i, double now, double dayStart, double dayLength
     out.position = seg->pos;
     out.yaw = seg->yaw;
     out.pose = seg->pose;
+    out.building = seg->building;
     break;
   case Segment::Kind::Wait:
     out.position = seg->pos;

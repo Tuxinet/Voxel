@@ -1044,6 +1044,41 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
       break;
     }
 
+    // Furniture faces the player; road markings run along the view; a bed takes two cells (the
+    // head one further away).
+    {
+      const float fx = std::sin(p.rotation.y), fz = std::cos(p.rotation.y);
+      const bool alongX = std::abs(fx) > std::abs(fz);
+      const int towardsPlayer = !alongX ? (fz >= 0.f ? 0 : 1) : (fx >= 0.f ? 2 : 3);
+      if (alongX && placing == BlockState::ROAD_LINE_WHITE_Z)
+        placing = BlockState::ROAD_LINE_WHITE_X;
+      if (alongX && placing == BlockState::ROAD_LINE_YELLOW_Z)
+        placing = BlockState::ROAD_LINE_YELLOW_X;
+      if (alongX && placing == BlockState::CROSSWALK_Z)
+        placing = BlockState::CROSSWALK_X;
+      if (isFurniture(placing)) {
+        const Furniture kind = furnitureKind(placing);
+        placing = furnitureState(kind, towardsPlayer);
+        if (kind == Furniture::BED_FOOT) {
+          static constexpr int FX[4] = {0, 0, -1, 1}, FZ[4] = {-1, 1, 0, 0}; // front of each facing
+          const glm::ivec3 headPos = pos - glm::ivec3{FX[towardsPlayer], 0, FZ[towardsPlayer]};
+          const BlockState headCur = world.getBlock(headPos.x, headPos.y, headPos.z);
+          if (headCur != BlockState::AIR && !isLiquid(headCur) && !isPlant(headCur))
+            break;
+          const BlockState head = furnitureState(Furniture::BED_HEAD, towardsPlayer);
+          world.setBlock(pos, placing);
+          world.setBlock(headPos, head);
+          if (!p.creative) {
+            p.inventory.consumeHeld(1);
+            sendSelfState(p);
+          }
+          broadcastBlockUpdate(p.dimension, pos, placing);
+          broadcastBlockUpdate(p.dimension, headPos, head);
+          break;
+        }
+      }
+    }
+
     world.setBlock(pos, placing);
     if (placing == BlockState::FURNACE)
       blockEntities.getOrCreate(pos, BlockEntity::Kind::Furnace);
@@ -1767,23 +1802,50 @@ void GameServer::broadcastSnapshots() {
       sendToPeer(recipient->peer, recipient->isLocal, Channel::Unreliable, w.buf);
     }
 
-    // 2. Mob snapshots (per dimension, including materialised villagers).
+    // 2. Mob snapshots (mobs + materialised villagers), per player: the nearest ones only, split
+    // into small self-contained unreliable packets (a city street can have hundreds of villagers;
+    // one big reliable message per tick fell behind and the client saw a handful). The client
+    // drops a mob when it hasn't been in any packet for a while.
     {
       auto snaps = ds.mobs.snapshots();
+      std::vector<const IRect *> indoor(snaps.size(), nullptr);
       if (ds.villagers) {
         auto vs = ds.villagers->snapshots();
         snaps.insert(snaps.end(), vs.begin(), vs.end());
+        const auto plots = ds.villagers->indoorPlots();
+        indoor.insert(indoor.end(), plots.begin(), plots.end());
       }
-      constexpr size_t MAX_MOB_SNAPS = 560;
-      const size_t count = std::min<size_t>(snaps.size(), MAX_MOB_SNAPS);
-      ByteWriter w;
-      w.writeU8(static_cast<uint8_t>(PacketType::S2C_MobSnapshots));
-      w.writeU16(static_cast<uint16_t>(count));
-      for (size_t i = 0; i < count; i++)
-        w.writeMob(snaps[i]);
-      const Channel ch =
-          w.buf.size() <= UdpTransport::MAX_FRAGMENT_PAYLOAD ? Channel::Unreliable : Channel::Reliable;
-      broadcastToDimension(d, ch, w.buf);
+      constexpr size_t MAX_MOBS_PER_PLAYER = 150;
+      constexpr size_t MOBS_PER_PACKET = 18; // ~46 bytes each: stays within one UDP fragment
+      constexpr float MOB_SYNC_RADIUS = 128.f;
+      std::vector<std::pair<float, size_t>> order;
+      for (const auto &[peer, recipient] : sessions) {
+        if (!recipient.authenticated || recipient.dimension != d)
+          continue;
+        order.clear();
+        for (size_t i = 0; i < snaps.size(); i++) {
+          const float dist = glm::length(glm::vec2(snaps[i].feet.x - recipient.feet.x, snaps[i].feet.z - recipient.feet.z));
+          // Same priority as the villager selection: other storeys are mostly hidden.
+          if (dist < MOB_SYNC_RADIUS)
+            order.push_back({dist + std::abs(snaps[i].feet.y - recipient.feet.y) * 4.f +
+                                 VillagerSim::hiddenPenalty(indoor[i], recipient.feet),
+                             i});
+        }
+        std::sort(order.begin(), order.end());
+        if (order.size() > MAX_MOBS_PER_PLAYER)
+          order.resize(MAX_MOBS_PER_PLAYER);
+        for (size_t first = 0; first < std::max<size_t>(order.size(), 1); first += MOBS_PER_PACKET) {
+          const size_t count = std::min(MOBS_PER_PACKET, order.size() - std::min(first, order.size()));
+          ByteWriter w;
+          w.writeU8(static_cast<uint8_t>(PacketType::S2C_MobSnapshots));
+          w.writeU16(static_cast<uint16_t>(count));
+          for (size_t k = 0; k < count; k++)
+            w.writeMob(snaps[order[first + k].second]);
+          sendToPeer(peer, recipient.isLocal, Channel::Unreliable, w.buf);
+          if (order.empty())
+            break;
+        }
+      }
     }
 
     // 3. Dropped item snapshots (per dimension).

@@ -183,7 +183,11 @@ struct Settlement {
     IRect platform;
     int track;
     int direction;
-    glm::ivec2 trackStart; // where the track leaves the station
+    glm::ivec2 trackStart; // where the track leaves the station (lane 0)
+    // Lines to several cities on this side each get their own pair of tracks: lane k is shifted
+    // RAIL_LANE_STEP * k across (towards the side away from the hall), sharing island platforms.
+    int lanes = 1;
+    static constexpr int RAIL_LANE_STEP = -9;
   };
   std::vector<RailTerminal> terminals;
 
@@ -253,6 +257,18 @@ private:
   // The 1-2 cities each city connects to (neighbouring regions), in a stable order.
   std::vector<glm::ivec2> cityNeighbours(int rx, int rz) const;
 
+public:
+  // Cities linked by rail to the city of region (rx, rz): its nearest neighbours plus the ones
+  // that picked it, in a canonical order.
+  std::vector<glm::ivec2> cityPartners(int rx, int rz) const;
+  // Lane at city (rx, rz) of the line to region `other` (0 or 1), and lanes on a side of a city.
+  int railLane(int rx, int rz, glm::ivec2 other) const;
+  int railLanes(int rx, int rz, int side) const;
+  // Index of `other` among all of the city's partners (airport gates), and how many there are.
+  int partnerIndex(int rx, int rz, glm::ivec2 other) const;
+
+private:
+
   const WorldGenerator &generator;
   mutable std::mutex mutex;
   mutable std::unordered_map<int64_t, std::shared_ptr<const Settlement>> villages; // null = none
@@ -274,6 +290,12 @@ int cityStoreyCount(const Building &b);
 glm::ivec2 buildingStairs(const Building &b);
 // The cell just outside a building's door (where routes to and from it start).
 glm::ivec2 buildingDoorstep(const Building &b);
+// Storeys: the feet height on storey `storey`, and the storey of a feet height (-1 if none).
+int buildingStoreyFeet(const Building &b, int storey);
+int buildingStorey(const Building &b, int feetHeight);
+// Walking the stairs from storey `from` up to storey `to` (> from): feet waypoints (world x,
+// feet height, z) from the floor cell before the first step to the floor cell after the last.
+std::vector<glm::ivec3> buildingStairClimb(const Building &b, int from, int to);
 
 // Writes the settlements' streets and buildings into a generator work volume (heights upward:
 // column(lx, lz)[CHUNK_SIZE_Y - height]).

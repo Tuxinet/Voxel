@@ -156,6 +156,25 @@ const std::vector<TradeOffer> &poolFor(ShopKind kind) {
       offer1(ItemId::COBBLESTONE, 8, ItemId::FURNACE, 1, 6),
       offer1(ItemId::COAL, 4, ItemId::TORCH, 12, 10),
       offer1(ItemId::IRON_INGOT, 3, ItemId::OBSIDIAN, 2, 4),
+      // City building materials and furniture.
+      offer1(ItemId::GRAVEL, 8, ItemId::CONCRETE, 8, 10),
+      offer1(ItemId::GRAVEL, 8, ItemId::ASPHALT, 8, 10),
+      offer1(ItemId::COBBLESTONE, 12, ItemId::SIDEWALK, 8, 10),
+      offer1(ItemId::CLAY_BALL, 6, ItemId::ROOF_TILES_RED, 8, 8),
+      offer2(ItemId::GLASS, 4, ItemId::IRON_INGOT, 1, ItemId::OFFICE_WINDOW, 6, 8),
+      offer1(ItemId::SAND, 8, ItemId::PLASTER, 6, 10),
+      offer1(ItemId::OAK_PLANKS, 6, ItemId::PARQUET, 8, 10),
+      offer1(ItemId::IRON_INGOT, 2, ItemId::STEEL, 2, 6),
+      offer1(ItemId::OAK_PLANKS, 6, ItemId::FURN_TABLE, 1, 4),
+      offer1(ItemId::OAK_PLANKS, 4, ItemId::FURN_CHAIR, 2, 6),
+      offer2(ItemId::WOOL_WHITE, 3, ItemId::OAK_PLANKS, 3, ItemId::FURN_BED_FOOT, 1, 3),
+      offer2(ItemId::WOOL_WHITE, 4, ItemId::OAK_PLANKS, 3, ItemId::FURN_SOFA, 1, 3),
+      offer1(ItemId::OAK_PLANKS, 8, ItemId::FURN_WARDROBE, 1, 3),
+      offer2(ItemId::IRON_INGOT, 3, ItemId::COBBLESTONE, 4, ItemId::FURN_STOVE, 1, 2),
+      offer1(ItemId::IRON_INGOT, 4, ItemId::FURN_FRIDGE, 1, 2),
+      offer1(ItemId::IRON_INGOT, 2, ItemId::FURN_LAMP_POST, 3, 6),
+      offer2(ItemId::IRON_INGOT, 2, ItemId::GLOW_CRYSTAL, 1, ItemId::FURN_STREET_LAMP, 2, 4),
+      offer1(ItemId::IRON_INGOT, 3, ItemId::FURN_RAIL, 16, 6),
   };
 
   static const std::vector<TradeOffer> CAFE = {

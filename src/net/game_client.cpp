@@ -35,6 +35,7 @@ void GameClient::disconnect() {
   boatSnaps.clear();
   remoteTracks.clear();
   mobTracks.clear();
+  mobLastSeen.clear();
   dropTracks.clear();
   boatTracks.clear();
   remoteSinceSnap = mobSinceSnap = dropSinceSnap = boatSinceSnap = 0.05f;
@@ -147,6 +148,7 @@ void GameClient::poll(float dt) {
       boatSnaps.clear();
       remoteTracks.clear();
       mobTracks.clear();
+      mobLastSeen.clear();
       dropTracks.clear();
       boatTracks.clear();
       return;
@@ -178,6 +180,17 @@ void GameClient::updateEntityInterpolation(float dt) {
     remotes.push_back(tr.rendered);
   }
 
+  mobClock += dt;
+  for (auto it = mobTracks.begin(); it != mobTracks.end();) {
+    auto seen = mobLastSeen.find(it->first);
+    if (seen == mobLastSeen.end() || mobClock - seen->second > MOB_TIMEOUT) {
+      if (seen != mobLastSeen.end())
+        mobLastSeen.erase(seen);
+      it = mobTracks.erase(it);
+    } else {
+      ++it;
+    }
+  }
   mobSnaps.clear();
   mobSnaps.reserve(mobTracks.size());
   for (auto &[id, tr] : mobTracks) {
@@ -376,12 +389,12 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
     for (uint16_t i = 0; i < count && r.ok(); i++)
       next.push_back(r.readMob());
     if (r.ok()) {
-      const float interval = std::clamp(mobSinceSnap, 0.035f, 0.12f);
-      mobSinceSnap = 0.f;
-      std::unordered_set<uint32_t> seen;
-      seen.reserve(next.size());
+      // Snapshots arrive in several partial packets per tick (nearest mobs first); a mob is
+      // dropped once it hasn't been in any packet for MOB_TIMEOUT (see the interpolation step).
       for (const auto &m : next) {
-        seen.insert(m.id);
+        float &seenAt = mobLastSeen[m.id];
+        const float interval = seenAt > 0.f ? std::clamp(mobClock - seenAt, 0.035f, 0.12f) : 0.05f;
+        seenAt = mobClock;
         auto it = mobTracks.find(m.id);
         if (it == mobTracks.end() || glm::distance(it->second.rendered.feet, m.feet) > 6.f) {
           mobTracks[m.id] = InterpTrack<MobSnapshot>{m, m, m, 0.f, interval};
@@ -391,12 +404,6 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
           it->second.elapsed = 0.f;
           it->second.duration = interval;
         }
-      }
-      for (auto it = mobTracks.begin(); it != mobTracks.end();) {
-        if (!seen.count(it->first))
-          it = mobTracks.erase(it);
-        else
-          ++it;
       }
     }
     break;
@@ -517,6 +524,7 @@ void GameClient::handlePacket(const std::vector<uint8_t> &payload) {
       boatSnaps.clear();
       remoteTracks.clear();
       mobTracks.clear();
+      mobLastSeen.clear();
       dropTracks.clear();
       boatTracks.clear();
       pendingBlockUpdates.clear();

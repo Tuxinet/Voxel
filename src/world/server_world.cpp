@@ -72,6 +72,22 @@ bool ServerWorld::breakBlock(glm::ivec3 pos, std::vector<BrokenBlock> *brokenOut
   if (editsOut)
     editsOut->emplace_back(pos, BlockState::AIR);
 
+  // Either half of a bed takes the other with it (one bed drops).
+  if (isFurniture(current) &&
+      (furnitureKind(current) == Furniture::BED_FOOT || furnitureKind(current) == Furniture::BED_HEAD)) {
+    static constexpr int FX[4] = {0, 0, -1, 1}, FZ[4] = {-1, 1, 0, 0}; // front of each facing
+    const int facing = furnitureFacing(current);
+    const bool foot = furnitureKind(current) == Furniture::BED_FOOT;
+    const glm::ivec3 other = pos + glm::ivec3{FX[facing], 0, FZ[facing]} * (foot ? -1 : 1);
+    const BlockState otherState = getBlock(other.x, other.y, other.z);
+    if (isFurniture(otherState) && furnitureFacing(otherState) == facing &&
+        furnitureKind(otherState) == (foot ? Furniture::BED_HEAD : Furniture::BED_FOOT)) {
+      setBlock(other, BlockState::AIR);
+      if (editsOut)
+        editsOut->emplace_back(other, BlockState::AIR);
+    }
+  }
+
   // If breaking either half of a 2-block-tall door, remove the paired half too (without double-dropping).
   if (isDoor(current)) {
     const glm::ivec3 paired = pos + glm::ivec3{0, isDoorBottom(current) ? -1 : 1, 0};

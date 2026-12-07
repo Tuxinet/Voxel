@@ -3,8 +3,7 @@
 #ifdef _WIN32
 #define NOMINMAX // miniaudio includes windows.h
 #endif
-#define MINIAUDIO_IMPLEMENTATION
-#define MA_NO_ENCODING
+#define MA_NO_ENCODING // the implementation is compiled once, in miniaudio_impl.cpp
 #include "miniaudio/miniaudio.h"
 #undef near
 #undef far

@@ -188,8 +188,11 @@ void furnishHouse(Building &b, Rng &rng) {
     if (!f.free(c.x, h, c.y))
       continue;
     f.furniture(c.x, h, c.y, kitchen[k], f.awayFromWall(c.x, c.y));
-    if (k == 1)
-      b.spots.push_back({{c.x, h, c.y}, SpotKind::Work, static_cast<uint8_t>(f.awayFromWall(c.x, c.y))});
+    if (k == 1) { // the cook stands in front of the stove, facing it
+      const int face = f.awayFromWall(c.x, c.y);
+      static constexpr int FX[4] = {0, 0, -1, 1}, FZ[4] = {-1, 1, 0, 0};
+      b.spots.push_back({{c.x + FX[face], h, c.y + FZ[face]}, SpotKind::Work, static_cast<uint8_t>(face ^ 1)});
+    }
     k++;
   }
   // Wardrobe and bookshelf.
@@ -315,8 +318,11 @@ void furnishSmithy(Building &b) {
                                          BlockState::IRON_BLOCK, BlockState::CHEST};
     if (placed < 5) {
       f.put(c.x, h, c.y, KIT[placed]);
-      if (placed == 3) // the anvil-ish iron block: the smith works next to it
-        b.spots.push_back({{c.x, h, c.y}, SpotKind::Work, static_cast<uint8_t>(f.awayFromWall(c.x, c.y))});
+      if (placed == 3) { // the anvil-ish iron block: the smith works in front of it
+        const int face = f.awayFromWall(c.x, c.y);
+        static constexpr int FX[4] = {0, 0, -1, 1}, FZ[4] = {-1, 1, 0, 0};
+        b.spots.push_back({{c.x + FX[face], h, c.y + FZ[face]}, SpotKind::Work, static_cast<uint8_t>(face ^ 1)});
+      }
     }
     placed++;
   }

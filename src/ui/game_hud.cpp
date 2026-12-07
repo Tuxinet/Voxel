@@ -618,7 +618,7 @@ void GameHud::drawCreativePalette(GameClient &client) {
   for (uint16_t raw = 1; raw < static_cast<uint16_t>(ItemId::ITEM_COUNT); raw++) {
     const ItemId id = static_cast<ItemId>(raw);
     const ItemDef &def = itemDef(id);
-    if (!containsCaseInsensitive(def.name, creativeSearch))
+    if (def.category == ItemCategory::None || !containsCaseInsensitive(def.name, creativeSearch))
       continue;
     if (col > 0)
       ImGui::SameLine();

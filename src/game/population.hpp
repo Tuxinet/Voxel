@@ -30,6 +30,8 @@ struct Resident {
   int32_t work = -1;
   uint16_t workSpot = 0;
   int32_t leisure = -1;
+  int32_t lunch = -1;  // workers: café/park/plaza near work for the lunch break (-1: eat at work)
+  int32_t errand = -1; // a shop near home to go shopping at
   VillagerRole role = VillagerRole::Unemployed;
   uint32_t look = 0;
   float wake = 7.f, workStart = 9.f, workEnd = 17.f, bedtime = 22.5f, speed = 1.35f;
@@ -58,6 +60,7 @@ struct ResidentState {
   float rideOffset = 0.f; // distance behind the first car's front
   float rideSide = 0.f;   // across the car
   std::vector<glm::ivec3> nearbyDoors; // doors within reach right now (to open)
+  int building = -1;                   // indoors at a spot in this building (-1: outside or moving)
   enum class Activity : uint8_t { Sleeping, Home, Commuting, Working, Leisure } activity = Activity::Home;
 };
 
@@ -106,6 +109,7 @@ private:
     uint64_t routeKey = 0;          // Ride
     int vehicle = 0;
     float rideOffset = 0.f, rideSide = 0.f;
+    int building = -1; // Spot: inside this building (not parks, plazas, farms, wells)
   };
   struct Plan {
     int64_t day = -1;
@@ -120,12 +124,32 @@ private:
   glm::vec3 withSidewalk(const RoadPoint &rp) const;
   std::shared_ptr<const Trip> trip(int fromBuilding, int toBuilding);
   WalkPath indoor(int building, const Spot &spot, bool leaving) const;
+  // Indoor navigation: which cells of a storey's floor can be walked (from the planned layout:
+  // furniture, interior walls, stairs and the holes above them), and a BFS through them.
+  struct IndoorGrid {
+    IRect area; // interior cells (inside the walls)
+    int feet = 0;
+    std::vector<uint8_t> blocked;
+    bool isBlocked(int x, int z) const {
+      return !area.contains(x, z) || blocked[static_cast<size_t>(x - area.x0) * area.depth() + (z - area.z0)];
+    }
+  };
+  const IndoorGrid &indoorGrid(int building, int storey) const;
+  // Cells from `from` to `to` on one storey (both included); empty if there's no way.
+  std::vector<glm::ivec2> indoorPath(const IndoorGrid &grid, glm::ivec2 from, glm::ivec2 to) const;
   void buildPlan(size_t i, double dayStart, double dayLength, int64_t day, Plan &plan);
   // Appends a trip's segments starting at `t`; returns the arrival time.
   double addTrip(size_t i, int fromBuilding, const Spot *fromSpot, int toBuilding, const Spot *toSpot, double t,
                  Plan &plan, ResidentState::Activity activity);
   double tripDuration(size_t i, int fromBuilding, const Spot *fromSpot, int toBuilding, const Spot *toSpot, double t);
   Segment spotSegment(int building, const Spot &spot, double t0, double t1, ResidentState::Activity a) const;
+  // Somewhere to be at `place` today: a seat (cafés, chapels, cinemas, benches), a customer's place
+  // across a shop counter, or a free spot in an open place (parks, plazas). False if none.
+  bool visitSpot(size_t i, int place, int64_t day, uint32_t salt, Spot &out) const;
+  // From (from, fromSpot) at `start` to `spot` in `place`, stay until `until` (at least a little),
+  // then back to (backTo, backSpot). Returns the arrival time back.
+  double addVisit(size_t i, int from, const Spot *fromSpot, int place, const Spot &spot, double start, double until,
+                  int backTo, const Spot *backSpot, Plan &plan, ResidentState::Activity a);
 
   std::shared_ptr<const Settlement> s;
   TransitNetwork *transit;
@@ -134,6 +158,7 @@ private:
   std::vector<std::vector<int>> roadNodes; // per road: node indices sorted along it
   std::unordered_map<uint32_t, std::shared_ptr<const Trip>> trips;
   std::vector<std::unique_ptr<Plan>> plans;
+  mutable std::unordered_map<uint32_t, IndoorGrid> grids; // key: building << 8 | storey
 };
 
 } // namespace lve

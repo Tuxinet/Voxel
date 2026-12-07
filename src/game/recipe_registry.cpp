@@ -237,6 +237,106 @@ void RecipeRegistry::registerDefaults() {
   addSmelt(I::of(ItemId::MUSHROOM_RED), ItemStack::make(ItemId::ROASTED_MUSHROOM, 1), 6.f);
   addSmelt(I::of(ItemId::MUSHROOM_BROWN), ItemStack::make(ItemId::ROASTED_MUSHROOM, 1), 6.f);
   addSmelt(I::of(ItemId::CACTUS), ItemStack::make(ItemId::DYE_GREEN, 1), 6.f);
+
+  // --- Settlement building blocks ---
+  const Ingredient iron = I::of(ItemId::IRON_INGOT);
+  const Ingredient wool = I::of(ItemId::WOOL_WHITE);
+  const Ingredient glass = I::of(ItemId::GLASS);
+  const Ingredient stone = I::of(ItemId::STONE);
+  const Ingredient concrete = I::of(ItemId::CONCRETE);
+  const Ingredient asphalt = I::of(ItemId::ASPHALT);
+  addShaped("Concrete", {"SG", "GS"}, {{'S', I::of(ItemId::SAND)}, {'G', I::of(ItemId::GRAVEL)}},
+            ItemStack::make(ItemId::CONCRETE, 4));
+  addShapeless("Red Concrete", {concrete, I::of(ItemId::DYE_RED)}, ItemStack::make(ItemId::CONCRETE_RED, 1));
+  addShapeless("Blue Concrete", {concrete, I::of(ItemId::DYE_BLUE)}, ItemStack::make(ItemId::CONCRETE_BLUE, 1));
+  addShapeless("Yellow Concrete", {concrete, I::of(ItemId::DYE_YELLOW)}, ItemStack::make(ItemId::CONCRETE_YELLOW, 1));
+  addShapeless("Green Concrete", {concrete, I::of(ItemId::DYE_GREEN)}, ItemStack::make(ItemId::CONCRETE_GREEN, 1));
+  addShapeless("Black Concrete", {concrete, coal}, ItemStack::make(ItemId::CONCRETE_BLACK, 1));
+  addShaped("Concrete Panel", {"CC", "CC"}, {{'C', concrete}}, ItemStack::make(ItemId::CONCRETE_PANEL, 4));
+  addShapeless("Asphalt", {I::of(ItemId::GRAVEL), I::of(ItemId::GRAVEL), coal}, ItemStack::make(ItemId::ASPHALT, 2));
+  addShapeless("Road Marking", {asphalt, I::of(ItemId::DYE_WHITE)}, ItemStack::make(ItemId::ROAD_MARKING, 1));
+  addShapeless("Yellow Road Line", {asphalt, I::of(ItemId::DYE_YELLOW)}, ItemStack::make(ItemId::YELLOW_LINE, 1));
+  addShapeless("Crosswalk", {asphalt, I::of(ItemId::DYE_WHITE), I::of(ItemId::DYE_WHITE)},
+               ItemStack::make(ItemId::CROSSWALK, 1));
+  addShaped("Sidewalk", {"CS", "SC"}, {{'C', concrete}, {'S', stone}}, ItemStack::make(ItemId::SIDEWALK, 4));
+  addShaped("Office Window", {"GIG"}, {{'G', glass}, {'I', iron}}, ItemStack::make(ItemId::OFFICE_WINDOW, 2));
+  addShaped("Red Roof Tiles", {" B ", "B B"}, {{'B', I::of(ItemId::BRICK)}}, ItemStack::make(ItemId::ROOF_TILES_RED, 4));
+  addShaped("Grey Roof Tiles", {" S ", "S S"}, {{'S', stone}}, ItemStack::make(ItemId::ROOF_TILES_GREY, 4));
+  addShapeless("Plaster", {I::of(ItemId::SAND), I::of(ItemId::CLAY_BALL), I::of(ItemId::DYE_WHITE)},
+               ItemStack::make(ItemId::PLASTER, 4));
+  addShapeless("Tile Floor", {stone, I::of(ItemId::DYE_WHITE)}, ItemStack::make(ItemId::TILE_FLOOR, 2));
+  addShaped("Parquet", {"PS", "SP"}, {{'P', planks}, {'S', stick}}, ItemStack::make(ItemId::PARQUET, 4));
+  addShapeless("Metro Tiles", {I::of(ItemId::TILE_FLOOR), glass}, ItemStack::make(ItemId::METRO_TILE, 2));
+  addShaped("Steel", {"ICI"}, {{'I', iron}, {'C', coal}}, ItemStack::make(ItemId::STEEL, 2));
+  addShaped("Marble", {"SDS"}, {{'S', stone}, {'D', I::of(ItemId::DYE_WHITE)}}, ItemStack::make(ItemId::MARBLE, 2));
+  addShapeless("Bronze", {I::of(ItemId::COPPER_INGOT), I::of(ItemId::COPPER_INGOT), I::of(ItemId::COPPER_INGOT), coal},
+               ItemStack::make(ItemId::BRONZE, 1));
+  addShaped("Bookshelf", {"PPP", "LLL", "PPP"}, {{'P', planks}, {'L', I::of(ItemId::LEATHER)}},
+            ItemStack::make(ItemId::BOOKSHELF, 1));
+  addShaped("Lamp", {"GCG"}, {{'G', glass}, {'C', I::of(ItemId::GLOW_CRYSTAL)}}, ItemStack::make(ItemId::LAMP, 2));
+
+  // --- Furniture & fixtures ---
+  auto furniture = [](Furniture kind, uint16_t count = 1) {
+    return ItemStack::make(static_cast<ItemId>(static_cast<int>(ItemId::FURN_RAIL) + static_cast<int>(kind)), count);
+  };
+  addShaped("Rail", {"I I", "ISI", "I I"}, {{'I', iron}, {'S', stick}}, furniture(Furniture::RAIL, 16));
+  addShapeless("Carpet", {wool, wool, I::of(ItemId::DYE_RED)}, furniture(Furniture::CARPET, 3));
+  addShaped("Bed", {"WWW", "PPP"}, {{'W', wool}, {'P', planks}}, furniture(Furniture::BED_FOOT));
+  addShaped("Table", {"PPP", "S S", "S S"}, {{'P', planks}, {'S', stick}}, furniture(Furniture::TABLE));
+  addShaped("Chair", {"P  ", "PPP", "S S"}, {{'P', planks}, {'S', stick}}, furniture(Furniture::CHAIR, 2));
+  addShaped("Sofa", {"W  ", "WWW", "PPP"}, {{'W', wool}, {'P', planks}}, furniture(Furniture::SOFA));
+  addShaped("Desk", {"PPP", "P P"}, {{'P', planks}}, furniture(Furniture::DESK));
+  addShapeless("Office Chair", {wool, iron, stick}, furniture(Furniture::OFFICE_CHAIR));
+  addShapeless("Computer", {glass, iron, iron, I::of(ItemId::GLOW_CRYSTAL)}, furniture(Furniture::COMPUTER));
+  addShapeless("Television", {glass, glass, iron, I::of(ItemId::GLOW_CRYSTAL)}, furniture(Furniture::TV));
+  addShaped("Wardrobe", {"PPP", "PSP", "PPP"}, {{'P', planks}, {'S', stick}}, furniture(Furniture::WARDROBE));
+  addShaped("Kitchen Counter", {"SSS", "PPP"}, {{'S', stone}, {'P', planks}}, furniture(Furniture::KITCHEN_COUNTER, 2));
+  addShaped("Stove", {"III", "IFI"}, {{'I', iron}, {'F', I::of(ItemId::FURNACE)}}, furniture(Furniture::STOVE));
+  addShaped("Fridge", {"II", "II", "II"}, {{'I', iron}}, furniture(Furniture::FRIDGE));
+  addShaped("Sink", {"I I", "SSS"}, {{'I', iron}, {'S', stone}}, furniture(Furniture::SINK));
+  addShaped("Toilet", {"C  ", "CCC", " C "}, {{'C', I::of(ItemId::CLAY)}}, furniture(Furniture::TOILET));
+  addShaped("Bathtub", {"C C", "CCC"}, {{'C', I::of(ItemId::CLAY)}}, furniture(Furniture::BATHTUB));
+  addShaped("Shop Counter", {"PPP", "LLL"}, {{'P', planks}, {'L', logs}}, furniture(Furniture::SHOP_COUNTER, 2));
+  addShaped("Goods Shelf", {"PSP", "PSP", "PSP"}, {{'P', planks}, {'S', stick}}, furniture(Furniture::GOODS_SHELF, 2));
+  addShapeless("Cash Register", {iron, glass, I::of(ItemId::GOLD_INGOT)}, furniture(Furniture::CASH_REGISTER));
+  addShaped("Cafe Table", {"M", "I", "I"}, {{'M', I::of(ItemId::MARBLE)}, {'I', iron}}, furniture(Furniture::CAFE_TABLE));
+  addShapeless("Cinema Seat", {wool, wool, iron, I::of(ItemId::DYE_RED)}, furniture(Furniture::CINEMA_SEAT));
+  addShapeless("Train Seat", {wool, wool, iron, I::of(ItemId::DYE_BLUE)}, furniture(Furniture::TRAIN_SEAT));
+  addShapeless("Plane Seat", {wool, wool, iron, I::of(ItemId::DYE_WHITE)}, furniture(Furniture::PLANE_SEAT));
+  addShapeless("Ticket Gate", {iron, iron, stick, I::of(ItemId::DYE_RED)}, furniture(Furniture::TICKET_GATE));
+  addShaped("Bench", {"PPP", "S S"}, {{'P', planks}, {'S', stick}}, furniture(Furniture::BENCH));
+  addShaped("Lamp Post", {"I", "I", "I"}, {{'I', iron}}, furniture(Furniture::LAMP_POST, 3));
+  addShaped("Street Lamp", {"III", " L "}, {{'I', iron}, {'L', I::of(ItemId::LAMP)}}, furniture(Furniture::STREET_LAMP, 2));
+  addShaped("Planter", {"PLP", " P "}, {{'P', planks}, {'L', I::of(ItemId::OAK_LEAVES)}}, furniture(Furniture::PLANTER));
+  // Stairs and slabs.
+  auto stairs = [&](const char *name, Ingredient block, Furniture kind) {
+    addShaped(name, {"B  ", "BB ", "BBB"}, {{'B', block}}, furniture(kind, 4));
+  };
+  auto slabs = [&](const char *name, Ingredient block, Furniture kind) {
+    addShaped(name, {"BBB"}, {{'B', block}}, furniture(kind, 6));
+  };
+  stairs("Red Roof Stairs", I::of(ItemId::ROOF_TILES_RED), Furniture::ROOF_STAIR_RED);
+  stairs("Grey Roof Stairs", I::of(ItemId::ROOF_TILES_GREY), Furniture::ROOF_STAIR_GREY);
+  stairs("Wooden Stairs", planks, Furniture::WOOD_STAIR);
+  stairs("Stone Stairs", I::of(ItemId::STONE_BRICKS), Furniture::STONE_STAIR);
+  stairs("Snowy Roof Stairs", I::of(ItemId::SNOW), Furniture::SNOW_STAIR);
+  slabs("Red Roof Slab", I::of(ItemId::ROOF_TILES_RED), Furniture::ROOF_SLAB_RED);
+  slabs("Grey Roof Slab", I::of(ItemId::ROOF_TILES_GREY), Furniture::ROOF_SLAB_GREY);
+  slabs("Wooden Slab", planks, Furniture::WOOD_SLAB);
+  slabs("Stone Slab", I::of(ItemId::STONE_BRICKS), Furniture::STONE_SLAB);
+  addShaped("Fence", {"PSP", "PSP"}, {{'P', planks}, {'S', stick}}, furniture(Furniture::FENCE, 3));
+  addShapeless("Window Box", {planks, I::of(ItemId::FLOWER_RED), I::of(ItemId::FLOWER_YELLOW)},
+               furniture(Furniture::WINDOW_BOX));
+  addShapeless("Red Awning", {wool, wool, wool, I::of(ItemId::DYE_RED)}, furniture(Furniture::AWNING_RED, 2));
+  addShapeless("Green Awning", {wool, wool, wool, I::of(ItemId::DYE_GREEN)}, furniture(Furniture::AWNING_GREEN, 2));
+  addShapeless("Blue Awning", {wool, wool, wool, I::of(ItemId::DYE_BLUE)}, furniture(Furniture::AWNING_BLUE, 2));
+  addShapeless("Traffic Light", {iron, iron, I::of(ItemId::LAMP), I::of(ItemId::DYE_GREEN)},
+               furniture(Furniture::TRAFFIC_LIGHT));
+  addShapeless("Bus Shelter", {iron, glass, glass, planks}, furniture(Furniture::BUS_SHELTER));
+  addShapeless("Trash Bin", {iron, iron, I::of(ItemId::DYE_GREEN)}, furniture(Furniture::TRASH_BIN));
+  addShapeless("Fire Hydrant", {iron, I::of(ItemId::DYE_RED)}, furniture(Furniture::HYDRANT));
+  addShapeless("Air Conditioner", {iron, iron, iron, stick}, furniture(Furniture::HVAC));
+  addShaped("Railing", {"III", "I I"}, {{'I', iron}}, furniture(Furniture::RAILING, 6));
 }
 
 std::optional<ItemStack> RecipeRegistry::matchCrafting(const ItemStack *grid, int gridWidth, int gridHeight) const {

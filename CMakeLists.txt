@@ -103,6 +103,8 @@ file(GLOB_RECURSE VOXEL_NET_SOURCES "${PROJECT_SOURCE_DIR}/src/net/*.cpp")
 set(VOXEL_CORE_SOURCES
   ${PROJECT_SOURCE_DIR}/src/world/world_generator.cpp
   ${PROJECT_SOURCE_DIR}/src/world/server_world.cpp
+  ${PROJECT_SOURCE_DIR}/src/world/block_types.cpp
+  ${PROJECT_SOURCE_DIR}/src/world/furniture_defs.cpp
   ${PROJECT_SOURCE_DIR}/src/world/settlement.cpp
   ${PROJECT_SOURCE_DIR}/src/world/settlement_stamp.cpp
   ${PROJECT_SOURCE_DIR}/src/world/settlement_city.cpp
