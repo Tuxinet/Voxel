@@ -39,6 +39,17 @@ public:
               int64_t day, std::vector<std::pair<glm::ivec3, BlockState>> &edits);
 
   std::vector<MobSnapshot> snapshots() const;
+  // Per snapshot (same order): the footprint of the building the villager is inside, or nullptr
+  // outdoors. People indoors are hidden from a player who isn't in that building, so they rank
+  // behind the ones out on the street when the nearest few are picked.
+  std::vector<const IRect *> indoorPlots() const;
+  static constexpr float INDOOR_PENALTY = 48.f;
+  static float hiddenPenalty(const IRect *plot, glm::vec3 playerFeet) {
+    return plot && !plot->grown(1).contains(static_cast<int>(std::floor(playerFeet.x + 0.5f)),
+                                            static_cast<int>(std::floor(playerFeet.z + 0.5f)))
+               ? INDOOR_PENALTY
+               : 0.f;
+  }
   std::optional<std::pair<uint32_t, float>> raycast(glm::vec3 origin, glm::vec3 direction, float maxDistance) const;
   // Hits villager `id`; returns true if it was a living villager.
   bool hit(uint32_t id, glm::vec3 from, float damage, int64_t day);
@@ -75,6 +86,7 @@ private:
     VillagerPose pose = VillagerPose::Stand;
     uint32_t variant = 0;
     ResidentState::Activity activity = ResidentState::Activity::Home;
+    int building = -1; // indoors in this building of pop's settlement
   };
 
   Population &populationFor(const std::shared_ptr<const Settlement> &s);

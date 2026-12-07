@@ -30,6 +30,8 @@ struct Resident {
   int32_t work = -1;
   uint16_t workSpot = 0;
   int32_t leisure = -1;
+  int32_t lunch = -1;  // workers: café/park/plaza near work for the lunch break (-1: eat at work)
+  int32_t errand = -1; // a shop near home to go shopping at
   VillagerRole role = VillagerRole::Unemployed;
   uint32_t look = 0;
   float wake = 7.f, workStart = 9.f, workEnd = 17.f, bedtime = 22.5f, speed = 1.35f;
@@ -58,6 +60,7 @@ struct ResidentState {
   float rideOffset = 0.f; // distance behind the first car's front
   float rideSide = 0.f;   // across the car
   std::vector<glm::ivec3> nearbyDoors; // doors within reach right now (to open)
+  int building = -1;                   // indoors at a spot in this building (-1: outside or moving)
   enum class Activity : uint8_t { Sleeping, Home, Commuting, Working, Leisure } activity = Activity::Home;
 };
 
@@ -106,6 +109,7 @@ private:
     uint64_t routeKey = 0;          // Ride
     int vehicle = 0;
     float rideOffset = 0.f, rideSide = 0.f;
+    int building = -1; // Spot: inside this building (not parks, plazas, farms, wells)
   };
   struct Plan {
     int64_t day = -1;
@@ -139,6 +143,13 @@ private:
                  Plan &plan, ResidentState::Activity activity);
   double tripDuration(size_t i, int fromBuilding, const Spot *fromSpot, int toBuilding, const Spot *toSpot, double t);
   Segment spotSegment(int building, const Spot &spot, double t0, double t1, ResidentState::Activity a) const;
+  // Somewhere to be at `place` today: a seat (cafés, chapels, cinemas, benches), a customer's place
+  // across a shop counter, or a free spot in an open place (parks, plazas). False if none.
+  bool visitSpot(size_t i, int place, int64_t day, uint32_t salt, Spot &out) const;
+  // From (from, fromSpot) at `start` to `spot` in `place`, stay until `until` (at least a little),
+  // then back to (backTo, backSpot). Returns the arrival time back.
+  double addVisit(size_t i, int from, const Spot *fromSpot, int place, const Spot &spot, double start, double until,
+                  int backTo, const Spot *backSpot, Plan &plan, ResidentState::Activity a);
 
   std::shared_ptr<const Settlement> s;
   TransitNetwork *transit;

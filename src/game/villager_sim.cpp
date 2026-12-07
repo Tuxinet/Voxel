@@ -82,6 +82,9 @@ void VillagerSim::scan(const std::vector<glm::vec3> &players, double now, double
           // What the player can see first: people on the player's own level (the street, or the
           // floor they're on) and on the move; other storeys are behind floors and walls.
           float score = d + dy * 4.f;
+          if (st.building >= 0)
+            score += hiddenPenalty(&pop.settlement().buildings[static_cast<size_t>(st.building)].plot,
+                                   {p.x, 0.f, p.z});
           if (st.walking || st.riding)
             score *= 0.6f;
           wanted.push_back({score, &pop, i, r.key});
@@ -114,6 +117,7 @@ void VillagerSim::scan(const std::vector<glm::vec3> &players, double now, double
     a.feet = feetFor(st);
     a.yaw = st.yaw;
     a.pose = st.pose;
+    a.building = st.building;
     next.push_back(a);
   }
   for (const Active &a : active) {
@@ -156,6 +160,7 @@ void VillagerSim::update(float dt, const std::vector<glm::vec3> &players, double
     a.yaw = st.yaw;
     a.pose = st.pose;
     a.activity = st.activity;
+    a.building = st.building;
     for (const glm::ivec3 &door : st.nearbyDoors)
       doorsWanted.push_back({door.x, door.y, door.z});
   }
@@ -212,6 +217,14 @@ std::vector<MobSnapshot> VillagerSim::snapshots() const {
     m.pose = static_cast<uint8_t>(a.pose);
     out.push_back(m);
   }
+  return out;
+}
+
+std::vector<const IRect *> VillagerSim::indoorPlots() const {
+  std::vector<const IRect *> out;
+  out.reserve(active.size());
+  for (const Active &a : active)
+    out.push_back(a.building >= 0 ? &a.pop->settlement().buildings[static_cast<size_t>(a.building)].plot : nullptr);
   return out;
 }
 

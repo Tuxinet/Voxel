@@ -1808,9 +1808,12 @@ void GameServer::broadcastSnapshots() {
     // drops a mob when it hasn't been in any packet for a while.
     {
       auto snaps = ds.mobs.snapshots();
+      std::vector<const IRect *> indoor(snaps.size(), nullptr);
       if (ds.villagers) {
         auto vs = ds.villagers->snapshots();
         snaps.insert(snaps.end(), vs.begin(), vs.end());
+        const auto plots = ds.villagers->indoorPlots();
+        indoor.insert(indoor.end(), plots.begin(), plots.end());
       }
       constexpr size_t MAX_MOBS_PER_PLAYER = 150;
       constexpr size_t MOBS_PER_PACKET = 18; // ~46 bytes each: stays within one UDP fragment
@@ -1824,7 +1827,9 @@ void GameServer::broadcastSnapshots() {
           const float dist = glm::length(glm::vec2(snaps[i].feet.x - recipient.feet.x, snaps[i].feet.z - recipient.feet.z));
           // Same priority as the villager selection: other storeys are mostly hidden.
           if (dist < MOB_SYNC_RADIUS)
-            order.push_back({dist + std::abs(snaps[i].feet.y - recipient.feet.y) * 4.f, i});
+            order.push_back({dist + std::abs(snaps[i].feet.y - recipient.feet.y) * 4.f +
+                                 VillagerSim::hiddenPenalty(indoor[i], recipient.feet),
+                             i});
         }
         std::sort(order.begin(), order.end());
         if (order.size() > MAX_MOBS_PER_PLAYER)

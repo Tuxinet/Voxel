@@ -244,7 +244,7 @@ void apartmentFloor(const Emitter &e, bool groundFloor) {
       const int wallV = corridor + (side < 0 ? -1 : 1);
       if (wallV <= 0 || wallV >= f.d() - 1)
         continue;
-      const bool doorway = u % 6 == 2;
+      const bool doorway = u % 6 == 3; // the cell inside it (row vIn) stays free
       if (!doorway && !inStairwell(f, u, wallV))
         for (int dy = 0; dy < 3; dy++)
           e.put(u, wallV, BlockState::PLASTER, dy);
@@ -286,9 +286,9 @@ void apartmentFloor(const Emitter &e, bool groundFloor) {
       e.furn(u0 + 3, vWall, Furniture::STOVE, in);
       e.furn(u0 + 4, vIn, Furniture::FRIDGE, f.againstU());
       e.addSpot(u0 + 3, vWall + (side < 0 ? 1 : -1), SpotKind::Work, out);
-      e.furn(u0 + 3, vIn, Furniture::TABLE, 0);
-      e.furn(u0 + 2, vIn, Furniture::CHAIR, f.alongU());
-      e.addSpot(u0 + 2, vIn, SpotKind::Seat, f.alongU());
+      e.furn(u0 + 2, vIn, Furniture::TABLE, 0);
+      e.furn(u0 + 1, vIn, Furniture::CHAIR, f.alongU());
+      e.addSpot(u0 + 1, vIn, SpotKind::Seat, f.alongU());
       e.furn(u0, vIn, Furniture::WARDROBE, f.alongU());
       e.furn(u0 + 4, vWall + (side < 0 ? 1 : -1), Furniture::TV, f.againstU());
     }

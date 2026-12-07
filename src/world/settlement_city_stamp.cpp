@@ -161,6 +161,26 @@ struct Shell {
   bool fullGlass = false; // curtain wall (towers)
 };
 
+// Storey bands and cornices: a lighter or contrasting course between floors of masonry facades.
+BlockState bandFor(BlockState wall) {
+  switch (wall) {
+  case BlockState::BRICKS:
+    return BlockState::CONCRETE;
+  case BlockState::PLASTER:
+  case BlockState::CONCRETE_YELLOW:
+  case BlockState::CONCRETE_RED:
+  case BlockState::CONCRETE_BLUE:
+  case BlockState::CONCRETE_GREEN:
+    return BlockState::STONE_BRICKS;
+  case BlockState::CONCRETE_PANEL:
+    return BlockState::CONCRETE_BLACK;
+  case BlockState::STONE_BRICKS:
+    return BlockState::MARBLE;
+  default:
+    return wall;
+  }
+}
+
 Shell shellFor(const Settlement &s, const Building &b) {
   const uint32_t h = b.seed;
   static constexpr BlockState FACADES[] = {BlockState::BRICKS, BlockState::PLASTER, BlockState::CONCRETE_PANEL,
@@ -208,6 +228,12 @@ void stampBuildingShell(const Volume &vol, const Settlement &s, const Building &
   const IRect &r = b.plot;
   const int n = cityStoreyCount(b);
   const int roof = b.height;
+  const bool banded = !sh.fullGlass && (b.type == BuildingType::Apartment || b.type == BuildingType::Shop ||
+                                        b.type == BuildingType::School || b.type == BuildingType::Townhouse);
+  const BlockState band = bandFor(sh.wall);
+  const bool gabled = b.type == BuildingType::Townhouse;
+  // Townhouses: a stair gable roof with the ridge along the street (terraces share gable walls).
+  const bool ridgeAlongX = b.facing <= 1;
   vol.forRect(r, [&](int x, int z) {
     for (int h = L - 4; h < L; h++)
       if (!blockProperties(vol.get(x, h, z)).solid)
@@ -220,7 +246,7 @@ void stampBuildingShell(const Volume &vol, const Settlement &s, const Building &
     for (int k = 0; k < n; k++) {
       const int base = cityStoreyBase(b, k), next = cityStoreyBase(b, k + 1);
       BlockState floor = k == 0 && b.type == BuildingType::Tower ? BlockState::MARBLE : sh.floor;
-      vol.set(x, base, z, wall ? sh.corner : floor);
+      vol.set(x, base, z, wall ? (k > 0 && banded ? band : sh.corner) : floor);
       for (int h = base + 1; h < next; h++) {
         if (!wall) {
           vol.set(x, h, z, BlockState::AIR);
@@ -246,12 +272,88 @@ void stampBuildingShell(const Volume &vol, const Settlement &s, const Building &
         vol.set(x, h, z, w);
       }
     }
+    if (gabled) {
+      vol.set(x, roof, z, sh.floor);
+      const int dLow = ridgeAlongX ? z - r.z0 : x - r.x0, dHigh = ridgeAlongX ? r.z1 - z : r.x1 - x;
+      const int d = std::min(dLow, dHigh);
+      const int rise = ((ridgeAlongX ? r.depth() : r.width()) + 1) / 2;
+      for (int h = roof + 1; h <= roof + rise + 2; h++)
+        vol.set(x, h, z, BlockState::AIR);
+      const int roofH = roof + 1 + d;
+      vol.set(x, roofH, z,
+              dLow == dHigh ? BlockState::ROOF_TILES_GREY
+                            : furnitureState(Furniture::ROOF_STAIR_GREY,
+                                             ridgeAlongX ? (dLow < dHigh ? 0 : 1) : (dLow < dHigh ? 2 : 3)));
+      const bool gableEnd = ridgeAlongX ? (x == r.x0 || x == r.x1) : (z == r.z0 || z == r.z1);
+      if (gableEnd)
+        for (int h = roof; h < roofH; h++)
+          vol.set(x, h, z, sh.wall);
+      return;
+    }
     vol.set(x, roof, z, sh.roof);
     for (int h = roof + 1; h <= roof + 3; h++)
       vol.set(x, h, z, BlockState::AIR);
     if (wall)
-      vol.set(x, roof + 1, z, corner ? sh.corner : sh.wall == BlockState::GLASS ? BlockState::STEEL : sh.wall);
+      vol.set(x, roof + 1, z,
+              corner ? sh.corner : sh.wall == BlockState::GLASS ? BlockState::STEEL : (banded ? band : sh.wall));
+    // Rooftop air conditioners, away from the parapet.
+    const bool interior2 = x > r.x0 + 1 && x < r.x1 - 1 && z > r.z0 + 1 && z < r.z1 - 1;
+    if (interior2 && b.type != BuildingType::Park && b.type != BuildingType::Hangar &&
+        cellHash(x, roof, z, b.seed) % 41 == 0)
+      vol.set(x, roof + 1, z, furnitureState(Furniture::HVAC, static_cast<int>(cellHash(x, 0, z, b.seed) % 4)));
   });
+  // Towers: a mechanical penthouse on the roof and a mast on the tallest.
+  if (b.type == BuildingType::Tower && r.width() >= 9 && r.depth() >= 9) {
+    const int cx = (r.x0 + r.x1) / 2, cz = (r.z0 + r.z1) / 2;
+    for (int dx = -2; dx <= 2; dx++)
+      for (int dz = -2; dz <= 2; dz++)
+        for (int h = roof + 1; h <= roof + 4; h++)
+          vol.set(cx + dx, h, cz + dz,
+                  (std::abs(dx) == 2 || std::abs(dz) == 2 || h == roof + 4) ? BlockState::CONCRETE_PANEL
+                                                                            : BlockState::AIR);
+    if (roof - L > 70)
+      for (int h = roof + 5; h <= roof + 16; h++)
+        vol.set(cx, h, cz, BlockState::STEEL);
+  }
+  // Apartments: balconies (slab + railing) in front of every other window pair on the street side.
+  const glm::ivec2 out = b.facing == 0 ? glm::ivec2{0, -1} : b.facing == 1 ? glm::ivec2{0, 1}
+                         : b.facing == 2 ? glm::ivec2{-1, 0} : glm::ivec2{1, 0};
+  const glm::ivec2 alongDir = b.facing <= 1 ? glm::ivec2{1, 0} : glm::ivec2{0, 1};
+  const glm::ivec2 frontStart = b.facing == 0 ? glm::ivec2{r.x0, r.z0} : b.facing == 1 ? glm::ivec2{r.x0, r.z1}
+                                : b.facing == 2 ? glm::ivec2{r.x0, r.z0} : glm::ivec2{r.x1, r.z0};
+  const int frontLen = b.facing <= 1 ? r.width() : r.depth();
+  if (b.type == BuildingType::Apartment && (b.seed >> 5) % 3 != 0) {
+    for (int k = 1; k < n; k++) {
+      const int base = cityStoreyBase(b, k);
+      for (int u = 1; u < frontLen - 1; u++) {
+        if (u % 6 != 1 && u % 6 != 2)
+          continue;
+        const glm::ivec2 c = frontStart + alongDir * u + out;
+        if (vol.get(c.x, base + 1, c.y) != BlockState::AIR || vol.get(c.x, base, c.y) != BlockState::AIR)
+          continue;
+        vol.set(c.x, base, c.y, furnitureState(Furniture::STONE_SLAB, 0));
+        vol.set(c.x, base + 1, c.y, furnitureState(Furniture::RAILING, b.facing ^ 1));
+      }
+    }
+  }
+  // Shops: an awning over the shop front; other big entrances: a canopy over the doors.
+  if (b.type == BuildingType::Shop || b.type == BuildingType::MarketHall) {
+    static constexpr Furniture AWNINGS[3] = {Furniture::AWNING_RED, Furniture::AWNING_GREEN, Furniture::AWNING_BLUE};
+    const Furniture awning = AWNINGS[(static_cast<uint32_t>(b.shop) + b.seed) % 3];
+    for (int u = 1; u < frontLen - 1; u++) {
+      const glm::ivec2 c = frontStart + alongDir * u + out;
+      if (vol.get(c.x, L + 4, c.y) == BlockState::AIR)
+        vol.set(c.x, L + 4, c.y, furnitureState(awning, b.facing));
+    }
+  } else if (b.type == BuildingType::Apartment || b.type == BuildingType::Tower || b.type == BuildingType::School ||
+             b.type == BuildingType::Cinema) {
+    const glm::ivec2 d0{b.door.x, b.door.z};
+    for (int u = -1; u <= 2; u++) {
+      const glm::ivec2 c = d0 + alongDir * u + out;
+      if (vol.get(c.x, L + 4, c.y) == BlockState::AIR)
+        vol.set(c.x, L + 4, c.y, furnitureState(Furniture::STONE_SLAB, 0));
+    }
+  }
   // Factory chimney.
   if (b.type == BuildingType::Factory) {
     const int cx = r.x0 + 2, cz = r.z0 + 2;
@@ -571,6 +673,96 @@ void stampAirport(const Volume &vol, const Settlement &s) {
 }
 } // namespace
 
+// 2b. Street furniture, after the buildings (so doors can be kept clear): trees on the curb of the
+// side pedestrians don't walk on, traffic lights before crossings, bus shelters on avenues, bins
+// and hydrants on the building side.
+void stampStreetFurniture(const Volume &vol, const Settlement &s) {
+  const int L = s.level;
+  const IRect a = vol.area();
+  for (const Road &road : s.roads) {
+    if (road.kind == RoadKind::Lane || !road.rect().overlaps(a.grown(3)))
+      continue;
+    const bool alongX = road.a.y == road.b.y;
+    const int line = alongX ? road.a.y : road.a.x;
+    const int s0 = alongX ? std::min(road.a.x, road.b.x) : std::min(road.a.y, road.b.y);
+    const int s1 = alongX ? std::max(road.a.x, road.b.x) : std::max(road.a.y, road.b.y);
+    const int lo = std::max(s0, (alongX ? a.x0 : a.z0) - 3), hi = std::min(s1, (alongX ? a.x1 : a.z1) + 3);
+    auto cellAt = [&](int along, int across) {
+      return alongX ? glm::ivec2{along, line + across} : glm::ivec2{line + across, along};
+    };
+    // Distance (signed, along the road) to the nearest crossing road within 8, 0 if none.
+    auto crossingOffset = [&](int along) {
+      for (int k = 1; k <= 8; k++)
+        for (int sgn : {1, -1}) {
+          const glm::ivec2 c = cellAt(along + k * sgn, 0);
+          bool hit = false;
+          s.forRoadsNear(c.x, c.y, 1, [&](const Road &o) {
+            if (&o != &road && (o.a.y == o.b.y) != alongX && o.rect().contains(c.x, c.y))
+              hit = true;
+          });
+          if (hit)
+            return k * sgn;
+        }
+      return 0;
+    };
+    auto onGround = [&](glm::ivec2 c) { // paved, not a bridge, nothing on it yet
+      return vol.has(c.x, c.y) && vol.get(c.x, L, c.y) == BlockState::SIDEWALK && vol.ground(c.x, c.y) == L &&
+             vol.get(c.x, L + 1, c.y) == BlockState::AIR;
+    };
+    auto nearDoor = [&](glm::ivec2 c) {
+      for (int dx = -2; dx <= 2; dx++)
+        for (int dz = -2; dz <= 2; dz++)
+          if (isDoor(vol.get(c.x + dx, L + 1, c.y + dz)))
+            return true;
+      return false;
+    };
+    const int hw = road.halfWidth;
+    for (int along = lo; along <= hi; along++) {
+      const int cross = crossingOffset(along);
+      const int ac = std::abs(cross);
+      const uint32_t hsh = cellHash(along, line, static_cast<int>(alongX), s.seed);
+      // Trees on the - side curb (avenues every 12, streets every 16), clear of crossings.
+      const int treeStep = road.kind == RoadKind::Avenue ? 12 : 16;
+      if ((along % treeStep + treeStep) % treeStep == 6 && (cross == 0 || ac > 6)) {
+        const glm::ivec2 c = cellAt(along, -(hw - 1));
+        if (onGround(c)) {
+          vol.set(c.x, L, c.y, BlockState::GRASS);
+          smallTree(vol, c.x, L, c.y, hsh);
+        }
+      }
+      // Traffic lights on the outer sidewalk just before a crossing, facing traffic coming towards it.
+      if (ac == 4) {
+        for (int side : {1, -1}) {
+          const glm::ivec2 c = cellAt(along, side * hw);
+          if (!onGround(c) || nearDoor(c))
+            continue;
+          const int facing = alongX ? (cross > 0 ? 2 : 3) : (cross > 0 ? 0 : 1);
+          vol.set(c.x, L + 1, c.y, furnitureState(Furniture::TRAFFIC_LIGHT, facing));
+          vol.set(c.x, L + 2, c.y, furnitureState(Furniture::LAMP_POST, 0));
+        }
+      }
+      if (cross != 0 && ac <= 6)
+        continue;
+      // Bus shelters: avenues, every 128, two cells on the + side, facing the road.
+      const int m128 = (along % 128 + 128) % 128;
+      if (road.kind == RoadKind::Avenue && (m128 == 40 || m128 == 41)) {
+        const glm::ivec2 c = cellAt(along, hw);
+        if (onGround(c) && !nearDoor(c))
+          vol.set(c.x, L + 1, c.y, furnitureState(Furniture::BUS_SHELTER, alongX ? 0 : 2));
+      }
+      // Bins and hydrants on the outer sidewalk.
+      const int m16 = (along % 16 + 16) % 16, m48 = (along % 48 + 48) % 48;
+      if (m16 == 12 || m48 == 28) {
+        const int side = m16 == 12 ? 1 : -1;
+        const glm::ivec2 c = cellAt(along, side * hw);
+        if (onGround(c) && !nearDoor(c))
+          vol.set(c.x, L + 1, c.y,
+                  furnitureState(m16 == 12 ? Furniture::TRASH_BIN : Furniture::HYDRANT, static_cast<int>(hsh % 4)));
+      }
+    }
+  }
+}
+
 void stampCity(const Settlement &s, BlockState *volume, int workSize, int x0, int z0) {
   const Volume vol{volume, workSize, x0, z0};
   const IRect area = vol.area();
@@ -591,7 +783,7 @@ void stampCity(const Settlement &s, BlockState *volume, int workSize, int x0, in
     else
       stampBuildingShell(vol, s, b);
   }
-  // Residential gardens: grass around townhouses/apartments instead of paving.
+  stampStreetFurniture(vol, s);
   stampTerminals(vol, s);
   stampSubway(vol, s);
 }
