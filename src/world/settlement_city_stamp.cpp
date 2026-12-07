@@ -287,22 +287,31 @@ void stampPark(const Volume &vol, const Settlement &s, const Building &b) {
   const IRect &r = b.plot;
   const int cx = (r.x0 + r.x1) / 2, cz = (r.z0 + r.z1) / 2;
   const bool big = r.width() > 28;
+  // Merged lots (several city blocks) get a ring path, and a pond sized to the park in a quadrant.
+  const int span = std::min(r.width(), r.depth());
+  const bool huge = std::max(r.width(), r.depth()) > 60;
+  const float pondRadius = huge ? std::clamp(static_cast<float>(span) / 9.f, 5.5f, 11.f) : 5.5f;
+  const int sx = (b.seed & 1) ? 1 : -1, sz = (b.seed & 2) ? 1 : -1;
+  const int pcx = huge ? cx + sx * std::max(7, r.width() / 4) : cx + 7;
+  const int pcz = huge ? cz + sz * std::max(7, r.depth() / 4) : cz + 7;
   vol.forRect(r.grown(1), [&](int x, int z) {
     const int g = vol.ground(x, z);
     if (g != L)
       return; // water / not graded
-    const bool path = std::abs(x - cx) <= 1 || std::abs(z - cz) <= 1 || r.grown(1).distance(x, z) == 0 &&
-                                                                              (x == r.x0 - 1 || x == r.x1 + 1 || z == r.z0 - 1 || z == r.z1 + 1);
-    const float pond = std::hypot(static_cast<float>(x - cx - 7), static_cast<float>(z - cz - 7));
-    if (big && pond < 5.5f && !path) {
+    const int edge = std::min(std::min(x - r.x0, r.x1 - x), std::min(z - r.z0, r.z1 - z));
+    const bool ring = huge && span >= 40 && (edge == 6 || edge == 7);
+    const bool path = std::abs(x - cx) <= 1 || std::abs(z - cz) <= 1 || ring ||
+                      (r.grown(1).distance(x, z) == 0 && (x == r.x0 - 1 || x == r.x1 + 1 || z == r.z0 - 1 || z == r.z1 + 1));
+    const float pond = std::hypot(static_cast<float>(x - pcx), static_cast<float>(z - pcz));
+    if (big && pond < pondRadius && !path) {
       vol.set(x, L, z, BlockState::WATER);
-      vol.set(x, L - 1, z, pond < 3.5f ? BlockState::WATER : BlockState::SAND);
+      vol.set(x, L - 1, z, pond < pondRadius - 2.f ? BlockState::WATER : BlockState::SAND);
       vol.set(x, L - 2, z, BlockState::SAND);
       return;
     }
     vol.set(x, L, z, path ? BlockState::GRAVEL : BlockState::GRASS);
     const uint32_t h = cellHash(x, 3, z, s.seed);
-    if (!path && r.distance(x, z) == 0 && r.grown(-2).contains(x, z) && h % 100 < 4 && pond > 8.f)
+    if (!path && r.distance(x, z) == 0 && r.grown(-2).contains(x, z) && h % 100 < (huge ? 3u : 4u) && pond > pondRadius + 2.5f)
       smallTree(vol, x, L, z, h);
     else if (!path && h % 100 < 22)
       vol.set(x, L + 1, z, (h >> 8) % 5 == 0 ? BlockState::FLOWER_YELLOW : BlockState::SHORT_GRASS);
