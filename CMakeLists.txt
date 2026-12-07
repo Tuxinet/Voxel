@@ -240,6 +240,10 @@ target_link_libraries(WorldPreview PRIVATE voxel_core)
 add_executable(WorldGenTest ${PROJECT_SOURCE_DIR}/tools/worldgen_test.cpp)
 target_link_libraries(WorldGenTest PRIVATE voxel_core)
 
+# TrollTest: headless run of Trollgeir's day (leave the cave, hunt, drag prey home, grill, bed).
+add_executable(TrollTest ${PROJECT_SOURCE_DIR}/tools/troll_test.cpp)
+target_link_libraries(TrollTest PRIVATE voxel_core)
+
 # Standalone headless dedicated server (zero Vulkan/GLFW/ImGui dependencies).
 if (EXISTS "${PROJECT_SOURCE_DIR}/src/server_main.cpp")
   add_executable(VoxelServer ${PROJECT_SOURCE_DIR}/src/server_main.cpp)

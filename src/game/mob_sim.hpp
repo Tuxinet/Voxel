@@ -2,6 +2,7 @@
 
 #include "item_types.hpp"
 #include "world/server_world.hpp"
+#include "world/troll_cave.hpp"
 
 // libs
 #include <glm/glm.hpp>
@@ -20,7 +21,15 @@ enum class MobKind : uint8_t {
   BallefarWelder = 2,
   BallefarMechanic = 3,
   Villager = 4, // simulated by VillagerSim, not MobSim
+  // 5 is taken by Pogo-Dogo (separate branch)
+  Trollgeir = 6, // a huge troll living in a mountain cave (world/troll_cave.hpp), one per cave
 };
+
+// Trollgeir's MobSnapshot::pose: the activity in bits 0-2, TROLL_CARRYING when he drags prey,
+// and the roast's doneness (0..15) in bits 4-7 while grilling. MobSnapshot::variant is his height
+// in millimetres.
+enum class TrollPose : uint8_t { Stand = 0, Sleep = 1, Grill = 2, Feast = 3 };
+constexpr uint8_t TROLL_CARRYING = 0x08;
 
 struct MobPlayerTarget {
   uint32_t playerId = 0;
@@ -59,6 +68,7 @@ public:
   static constexpr float BALLEFAR_HEIGHT = 1.8f;
   static constexpr float BOAR_WIDTH = 0.85f;
   static constexpr float BOAR_HEIGHT = 0.9f;
+  static constexpr float TROLL_WIDTH_PER_HEIGHT = 0.3f; // hitbox width / height
 
   void update(float dt, ServerWorld &world, const std::vector<MobPlayerTarget> &players, float daylightNow,
               std::vector<MobAttackEvent> *attacksOut = nullptr);
@@ -78,8 +88,19 @@ public:
   std::vector<MobSnapshot> snapshots() const;
   size_t count() const { return mobs.size(); }
 
-  static float widthOf(MobKind kind) { return kind == MobKind::WildBoar ? BOAR_WIDTH : BALLEFAR_WIDTH; }
-  static float heightOf(MobKind kind) { return kind == MobKind::WildBoar ? BOAR_HEIGHT : BALLEFAR_HEIGHT; }
+  static float widthOf(MobKind kind) {
+    return kind == MobKind::WildBoar ? BOAR_WIDTH : kind == MobKind::Trollgeir ? 9.f * TROLL_WIDTH_PER_HEIGHT : BALLEFAR_WIDTH;
+  }
+  static float heightOf(MobKind kind) {
+    return kind == MobKind::WildBoar ? BOAR_HEIGHT : kind == MobKind::Trollgeir ? 9.f : BALLEFAR_HEIGHT;
+  }
+  // Size of a particular mob (trolls vary: their height is in `variant`).
+  static float heightOf(const MobSnapshot &m) {
+    return m.kind == MobKind::Trollgeir && m.variant ? static_cast<float>(m.variant) / 1000.f : heightOf(m.kind);
+  }
+  static float widthOf(const MobSnapshot &m) {
+    return m.kind == MobKind::Trollgeir ? heightOf(m) * TROLL_WIDTH_PER_HEIGHT : widthOf(m.kind);
+  }
   static const char *displayName(MobKind kind);
 
 private:
@@ -108,15 +129,44 @@ private:
     bool onGround = false;
     bool blocked = false;
     uint32_t rng = 1;
+    // Size (0 = by kind; set for trolls).
+    float width = 0.f, height = 0.f;
+    // Trollgeir: his cave, what he's doing, the route he's following (world x/z waypoints), the
+    // prey he chases, and how stuck he is.
+    TrollCave cave{};
+    uint8_t trollMode = 0;
+    bool carrying = false;
+    float modeTimer = 0.f;
+    uint32_t preyId = 0;
+    uint32_t ignoredPreyId = 0; // a boar he gave up on (out of reach), left alone for a while
+    float ignoreTimer = 0.f;
+    std::vector<glm::vec2> route;
+    size_t routeIndex = 0;
+    glm::vec2 roamTarget{0.f};
+    float progressTimer = 0.f, progressBest = 0.f, stuckTime = 0.f, detourTimer = 0.f, detourSide = 1.f;
   };
 
   void trySpawn(ServerWorld &world, const std::vector<MobPlayerTarget> &players, float daylight);
+  // One Trollgeir per troll cave near a player (none for a while after one was killed).
+  bool trySpawnTroll(ServerWorld &world, const std::vector<MobPlayerTarget> &players, float daylight);
+  void thinkTroll(Mob &mob, float dt, ServerWorld &world, const std::vector<MobPlayerTarget> &players,
+                  std::vector<MobAttackEvent> *attacksOut);
+  // Sets the troll's route from where he is to cave-local (u, v), through the tunnel and around
+  // the fire as needed; `outside` routes out of the mouth instead.
+  void routeTroll(Mob &mob, glm::vec2 targetLocal, bool outside);
+  // Steers along the route; true once the last waypoint is reached.
+  bool followRoute(Mob &mob, float dt, float speed, ServerWorld &world);
+  static float mobWidth(const Mob &m) { return m.width > 0.f ? m.width : widthOf(m.kind); }
+  static float mobHeight(const Mob &m) { return m.height > 0.f ? m.height : heightOf(m.kind); }
   float brightness(ServerWorld &world, glm::ivec3 cell, float daylight) const;
   float lighterRaise(const Mob &mob) const;
   void think(Mob &mob, float dt, ServerWorld &world, const std::vector<MobPlayerTarget> &players,
              std::vector<MobAttackEvent> *attacksOut);
   void physics(Mob &mob, float dt, ServerWorld &world);
-  bool collides(ServerWorld &world, MobKind kind, glm::vec3 feet) const;
+  bool collides(ServerWorld &world, MobKind kind, glm::vec3 feet) const {
+    return collidesBox(world, widthOf(kind), heightOf(kind), feet);
+  }
+  bool collidesBox(ServerWorld &world, float width, float height, glm::vec3 feet) const;
   bool moveAxis(ServerWorld &world, Mob &mob, int axis, float delta);
   static float random01(uint32_t &state);
 
@@ -125,6 +175,7 @@ private:
   float daylight = 1.f;
   float spawnTimer = 0.f;
   uint32_t spawnRng = 12345u;
+  std::vector<std::pair<uint64_t, float>> trollRespawn; // cave key -> seconds until a new troll moves in
 };
 
 } // namespace lve

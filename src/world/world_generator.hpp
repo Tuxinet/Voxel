@@ -2,6 +2,7 @@
 
 #include "chunk_data.hpp"
 #include "settlement.hpp"
+#include "troll_cave.hpp"
 
 // libs
 #include "FastNoiseLite/FastNoiseLite.h"
@@ -11,6 +12,10 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <unordered_map>
+#include <vector>
 
 namespace lve {
 
@@ -108,6 +113,14 @@ public:
 
   const SettlementIndex &settlements() const { return *settlementIndex; }
 
+  // Trollgeir's caves (troll_cave.hpp): the cave of region (rx, rz) if there is one (cached), and
+  // every cave reaching into the world box [x0, x1] x [z0, z1].
+  std::optional<TrollCave> trollCaveInRegion(int regionX, int regionZ) const;
+  void trollCavesNear(int x0, int z0, int x1, int z1, std::vector<TrollCave> &out) const;
+  // Height (upward) of the topmost terrain block of a column before caves and structures,
+  // computed exactly like generate() does (density lattice + interpolation).
+  int solidTopAt(int x, int z) const;
+
   // Timing stats (all threads): average milliseconds per generate().
   static double averageGenerateMs();
 
@@ -139,6 +152,10 @@ private:
       plateauNoise, swampNoise, detailNoise, lakeEdgeNoise;
 
   std::unique_ptr<SettlementIndex> settlementIndex;
+
+  std::optional<TrollCave> planTrollCave(int regionX, int regionZ) const;
+  mutable std::mutex trollCaveMutex;
+  mutable std::unordered_map<uint64_t, std::optional<TrollCave>> trollCaveCache;
 
   static std::atomic<uint64_t> generateMicros;
   static std::atomic<uint64_t> generateCount;

@@ -89,7 +89,7 @@ src/game/                    Vulkan-free survival simulation (in voxel_core)
   block_entity.*             Furnace (burning/smelting/lit state) + Chest (27-slot) map
   player_vitals.*, mining_system.hpp   Health, Hunger, Saturation, Exhaustion, Breath, Armor, Mining
   dropped_items.*            3D dropped item physics, stack merging, player magnet pickup
-  mob_sim.*                  Headless BALLEFAR + WildBoar AI, combat, loot drops
+  mob_sim.*                  Headless BALLEFAR + WildBoar + Trollgeir AI, combat, loot drops
   world_persistence.*        Atomic binary world.vxw save/load (edits, containers, drops, players)
 src/net/                     Multiplayer & zero-port-forwarding NAT (in voxel_core)
   binary_codec.hpp, protocol.hpp, transport.hpp, local_transport.hpp
@@ -272,6 +272,24 @@ mob count. Hitbox 0.6 × 1.8, own copy of the player's axis-separated collision.
 - `VOXEL_DISABLE_BALLEFAR=1` (or `DISABLE_BALLEFAR=1`) at launch stops all natural Ballefar spawning
   (every variant, overworld and garage; checked in `MobSim::trySpawn`, so it works for `VoxelServer`
   too); wild boars still spawn. Mobs aren't saved, so none come back.
+- **Trollgeir** (`MobKind::Trollgeir`, `MobSim::thinkTroll`, cave in `world/troll_cave.hpp`): a cave troll
+  4–6 times a player's height (per cave, from its seed; `MobSnapshot::variant` = height in mm, the model
+  is built 9 blocks tall and scaled; hitbox width 0.3 × height). One per troll cave: spawns when a
+  player is within 120 blocks of the cave (asleep in bed at night, by the fire in the day), despawns
+  beyond 170, and after being killed (60 hp, drops cooked meat, bones, leather, sticks) the cave stays
+  empty for 10 minutes. Day: walks out of the cave along a fixed route (tunnel → around the fire on
+  `PATH_V`) and roams within 52 blocks of the mouth; spots wild boars within 30 blocks, chases them
+  (they bolt when he's within 14), kills one with a swing of **geirs grein** (his big branch), drags it
+  home on a rope and grills it on the spit over the campfire for 45 s (flames, point light, smoke
+  puffs, roast going from pink to brown), eats a drumstick, rests, and goes out again. Night: walks to
+  his hay bed and sleeps on his back (no physics while lying; hitting him wakes him). Hit him and he
+  fights back (7 damage, big knockback) for 20 s. A troll stuck on his route for 15 s is put on the
+  next waypoint. `MobSnapshot::pose` carries `TrollPose` (bits 0-2), `TROLL_CARRYING` (bit 3) and the
+  roast's doneness (bits 4-7); the spit and fire are drawn relative to him (he stands at `GRILL_U`).
+  `VOXEL_TROLL_TEST=1` lets three boars loose outside the cave whenever a troll moves in.
+  `TrollTest [seed]` (tool) runs his day headless at the nearest cave and fails unless he goes out,
+  catches a boar, grills it at home and goes to bed at night.
+  F1 → World generation → **Teleport to Trollgeir** lands outside the nearest cave's mouth.
 - `VOXEL_MOB_TEST=1` (+ `VOXEL_TEST_STRUCTURES=1`) places three on the pavilion floor, standing still
   for 30 s (pose `41,138.6,41,-0.2,0.8`). Approach test: `VOXEL_CAMERA="44,138.6,28,-0.1,0"
   VOXEL_AUTOFLY="0,1.2"` walks the camera up to them, lighters come out ~8 s in.
@@ -650,6 +668,23 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
      checked with `describeColumn` at their corners (not the work volume, which doesn't reach that
      far in every chunk). Tree density follows `Climate::vegetation` (clearings vs thickets, groves
      in the plains).
+- **Trollgeir's caves** (`troll_cave.hpp`, `WorldGenerator::trollCaveInRegion` / `trollCavesNear`, stamped
+  as step 3e in `generate()`): one roll per 448² region, 10% chance (`TrollCave::CHANCE_PERCENT`); on a
+  hit, up to 12 random spots are tried until one is in the Mountains biome (away from rivers, lakes and
+  settlements) with rock over the room and, in one of the 4 directions, a slope within 96 blocks where
+  the ground drops to floor level (`solidTopAt` recomputes a column's exact pre-cave terrain height
+  from the density lattice). Cached per region. Room: a dome over a 27×23 ellipse, up to 16 high;
+  a winding tunnel (`TrollCave::tunnelV`, also the troll's route; 7–11 wide, 14–17 high) carved block by
+  block as a rough vault whose walls bulge out halfway up, with rubble along the walls, flaring into a ragged arch where the rock stops covering it
+  (`TrollCave::portal`), an open cut with leaning sides from there to the mouth, then a scree slope
+  (gravel/stone/moss, falling off to the sides) stepping down one block per block until it meets the
+  ground (`TrollCave::ramp`, ≤ 40), with torches on two boulders by the arch so it can be found. Below the ramp there must be dry hunting ground that doesn't climb
+  back above the mouth (no gorges). Furnishing: campfire in a stone ring with two log posts for the spit,
+  hay bed with fur rugs (`PELT` furniture), a rough cobblestone table with bones, a chest and a torch,
+  log stool, mossy boulder, firewood, chests, `BONE_PILE`s, torches on log posts. Cave crystals,
+  mushrooms and waterfalls stay out of its columns. `WorldGenTest` reports the caves within 12
+  regions and compares every chunk pair across the nearest one (seed 1337: room at 1031,-677, mouth
+  facing +z).
 - **Settlements** (`settlement.hpp/.cpp`, `settlement_stamp.cpp`, owned by the generator as
   `SettlementIndex`, `WorldGenerator::settlements()`): layouts are planned globally and stamped per
   chunk (like mineshafts). A layout is a pure function of (seed, region), planned once from cheap 2D

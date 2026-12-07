@@ -203,6 +203,30 @@ inline const std::array<Kind, FURNITURE_COUNT> &kinds() {
     at(F::PLANTER) = {"Planter",
                       {{2, 0, 2, 14, 7, 14, tex::PLANKS},
                        {3, 7, 3, 13, 13, 13, tex::FABRIC, glm::vec3{0.16f, 0.42f, 0.14f}}}};
+    // Trollgeir's cave: gnawed bones (a skull, long bones, ribs) and a fur rug.
+    {
+      const glm::vec3 bone{0.78f, 0.72f, 0.58f}, boneDark{0.52f, 0.46f, 0.34f};
+      at(F::BONE_PILE) = {"Bone Pile",
+                          {{2, 0, 3, 12, 1.5f, 5, tex::FABRIC, bone},        // long bone
+                           {1, 0, 2.5f, 3, 2.5f, 5.5f, tex::FABRIC, bone},    // its knobbly ends
+                           {11, 0, 2.5f, 13, 2.5f, 5.5f, tex::FABRIC, bone},
+                           {9, 0, 7, 11, 1.5f, 15, tex::FABRIC, boneDark},    // second bone, across
+                           {4, 0, 9, 9, 4, 14, tex::FABRIC, bone},            // skull
+                           {5, 1, 8.5f, 6.5f, 2.5f, 9, tex::FABRIC, glm::vec3{0.05f}}, // eye sockets
+                           {6.5f, 1, 8.5f, 8, 2.5f, 9, tex::FABRIC, glm::vec3{0.05f}},
+                           {13, 0, 9, 14, 3, 10, tex::FABRIC, bone},          // ribs
+                           {13, 0, 11, 14, 3, 12, tex::FABRIC, bone},
+                           {13, 0, 13, 14, 3, 14, tex::FABRIC, bone}},
+                          false};
+      const glm::vec3 fur{0.30f, 0.19f, 0.10f}, furDark{0.15f, 0.09f, 0.05f};
+      at(F::PELT) = {"Pelt",
+                     {{1, 0, 1, 15, 1, 15, tex::FABRIC, fur},
+                      {3, 1, 4, 7, 1.5f, 9, tex::FABRIC, furDark},
+                      {9, 1, 8, 13, 1.5f, 12, tex::FABRIC, furDark},
+                      {0, 0, 6, 1, 0.75f, 10, tex::FABRIC, fur},
+                      {15, 0, 6, 16, 0.75f, 10, tex::FABRIC, fur}},
+                     false};
+    }
     return k;
   }();
   return table;

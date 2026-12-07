@@ -30,6 +30,20 @@ constexpr float LIGHTER_COOLDOWN = 12.f;
 constexpr float CHASE_SPEED = 3.8f;
 constexpr float ATTACK_REACH = 2.05f;
 constexpr float ATTACK_COOLDOWN = 1.05f;
+// Trollgeir (speeds for a 9-block troll; scaled with his height).
+enum TrollMode : uint8_t { TM_HOME, TM_SLEEP, TM_TO_BED, TM_GO_OUT, TM_HUNT, TM_CHASE, TM_DRAG, TM_GRILL, TM_FEAST, TM_FIGHT };
+constexpr float TROLL_WALK_SPEED = 4.6f;
+constexpr float TROLL_CHASE_SPEED = 8.5f;
+constexpr float TROLL_DRAG_SPEED = 3.6f;
+constexpr float TROLL_JUMP_SPEED = 14.5f; // clears 3 blocks
+constexpr float TROLL_HUNT_RADIUS = 52.f; // roams this far from his cave's mouth
+constexpr float TROLL_SPOT_DISTANCE = 30.f;
+constexpr float TROLL_GRILL_TIME = 45.f;
+constexpr float TROLL_FEAST_TIME = 14.f;
+constexpr float TROLL_RESPAWN_TIME = 600.f;
+constexpr float TROLL_SPAWN_DISTANCE = 120.f;  // a player this close to his cave: he's home
+constexpr float TROLL_DESPAWN_DISTANCE = 170.f;
+constexpr float TROLL_HEALTH = 60.f;
 
 int blockIndex(float c) { return static_cast<int>(std::floor(c + 0.5f)); }
 bool isSolid(BlockState s) { return blockProperties(s).solid; }
@@ -82,6 +96,8 @@ const char *MobSim::displayName(MobKind kind) {
     return "Garasje-Ballefar";
   case MobKind::Villager:
     return "Villager";
+  case MobKind::Trollgeir:
+    return "Trollgeir";
   default:
     return "BALLEFAR";
   }
@@ -120,6 +136,9 @@ void MobSim::spawnAt(MobKind kind, glm::vec3 feet, float yaw) {
     break;
   case MobKind::BallefarMechanic:
     m.health = 16.f;
+    break;
+  case MobKind::Trollgeir:
+    m.health = TROLL_HEALTH;
     break;
   default:
     m.health = 10.f;
@@ -194,6 +213,9 @@ void MobSim::trySpawn(ServerWorld &world, const std::vector<MobPlayerTarget> &pl
     }
     return;
   }
+
+  if (trySpawnTroll(world, players, dl))
+    return;
 
   size_t ballefarCount = 0, boarCount = 0;
   for (const auto &m : mobs) {
@@ -271,8 +293,423 @@ void MobSim::trySpawn(ServerWorld &world, const std::vector<MobPlayerTarget> &pl
   }
 }
 
+// VOXEL_TROLL_TEST=1: a few wild boars are let loose outside the cave whenever a troll moves in,
+// so there's something to hunt right away.
+static bool trollTestMode() {
+  static const bool on = [] {
+    const char *v = std::getenv("VOXEL_TROLL_TEST");
+    return v && *v && std::string_view{v} != "0";
+  }();
+  return on;
+}
+
+bool MobSim::trySpawnTroll(ServerWorld &world, const std::vector<MobPlayerTarget> &players, float dl) {
+  if (world.getDimension() != Dimension::Overworld || players.empty())
+    return false;
+  for (const auto &p : players) {
+    const int px = static_cast<int>(std::round(p.feet.x)), pz = static_cast<int>(std::round(p.feet.z));
+    const int r = static_cast<int>(TROLL_SPAWN_DISTANCE);
+    std::vector<TrollCave> caves;
+    world.getGenerator().trollCavesNear(px - r, pz - r, px + r, pz + r, caves);
+    for (const TrollCave &cave : caves) {
+      if (glm::length(glm::vec2(cave.centre) - glm::vec2(p.feet.x, p.feet.z)) > TROLL_SPAWN_DISTANCE)
+        continue;
+      const bool home = std::any_of(mobs.begin(), mobs.end(), [&](const Mob &m) {
+        return m.kind == MobKind::Trollgeir && m.cave.key == cave.key;
+      });
+      const bool away = std::any_of(trollRespawn.begin(), trollRespawn.end(), [&](const auto &r) { return r.first == cave.key; });
+      if (home || away)
+        continue;
+      const bool day = dl > 0.35f;
+      // Asleep in bed at night; by the fire, about to go hunting, in the day.
+      const glm::vec2 at = day ? cave.point(TrollCave::GRILL_U, 0.f) : cave.point(TrollCave::BED_U, 0.f);
+      const float feetY = cave.floorFeetY() - SKIN - (day ? 0.f : 1.f);
+      const glm::vec2 side = glm::vec2(cave.perp());
+      spawnAt(MobKind::Trollgeir, {at.x, feetY, at.y}, std::atan2(side.x, side.y));
+      Mob &troll = mobs.back();
+      troll.cave = cave;
+      troll.height = cave.trollHeight;
+      troll.width = cave.trollHeight * TROLL_WIDTH_PER_HEIGHT;
+      troll.rng = static_cast<uint32_t>(cave.hash) ^ (troll.id * 2654435761u);
+      if (day) {
+        troll.trollMode = TM_HOME;
+        troll.modeTimer = 3.f + random01(troll.rng) * 4.f;
+        troll.yaw = troll.targetYaw = std::atan2(static_cast<float>(cave.dir.x), static_cast<float>(cave.dir.y));
+      } else {
+        troll.trollMode = TM_SLEEP;
+      }
+      if (trollTestMode()) {
+        const glm::vec2 out = cave.point(static_cast<float>(cave.mouth + cave.ramp + 10), 0.f);
+        for (int i = 0; i < 3; i++) {
+          const int x = static_cast<int>(std::round(out.x + (random01(spawnRng) - 0.5f) * 16.f));
+          const int z = static_cast<int>(std::round(out.y + (random01(spawnRng) - 0.5f) * 16.f));
+          const int y = world.surfaceY(x, z);
+          const glm::vec3 feet{static_cast<float>(x), y - 0.5f - SKIN, static_cast<float>(z)};
+          if (!collides(world, MobKind::WildBoar, feet))
+            spawnAt(MobKind::WildBoar, feet, random01(spawnRng) * glm::two_pi<float>());
+        }
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+void MobSim::routeTroll(Mob &mob, glm::vec2 target, bool outside) {
+  const TrollCave &c = mob.cave;
+  const glm::vec2 here = c.local({mob.feet.x, mob.feet.z});
+  const bool inCave = here.x < static_cast<float>(c.mouth) + 1.f && std::abs(here.y) < TrollCave::ROOM_RV + 2.f &&
+                      std::abs(mob.feet.y - c.floorFeetY()) < 3.5f;
+  const bool inRoom = inCave && here.x < static_cast<float>(TrollCave::ROOM_RU) + 1.f;
+  const float roomDoor = static_cast<float>(TrollCave::ROOM_RU + 2);
+  const float mouth = static_cast<float>(c.mouth);
+  // Around the fire (and its spit posts) along v = PATH_V, between the tunnel and the back.
+  const glm::vec2 pathFront{3.f, TrollCave::PATH_V}, pathBack{-4.f, TrollCave::PATH_V};
+  std::vector<glm::vec2> local;
+  // Waypoints along the winding tunnel, from u = a towards u = b (both excluded).
+  auto along = [&](float a, float b) {
+    const float step = b > a ? 5.f : -5.f;
+    for (float u = a + step; (b - u) * step > 2.f; u += step)
+      local.push_back({u, c.tunnelV(u)});
+  };
+  if (outside) {
+    if (inRoom) {
+      if (here.x < pathFront.x + 0.5f) { // behind the fire: round it via the path side
+        local.push_back(pathBack);
+        local.push_back(pathFront);
+      }
+      local.push_back({roomDoor, c.tunnelV(roomDoor)});
+    }
+    if (inCave) {
+      along(std::max(roomDoor, here.x), mouth);
+      local.push_back({mouth, 0.f});
+      local.push_back({mouth + c.ramp + 4.f, 0.f});
+    }
+    if (!inCave)
+      local.push_back(target);
+  } else {
+    if (!inCave) {
+      local.push_back({mouth + c.ramp + 2.f, 0.f});
+      local.push_back({mouth - 1.f, 0.f});
+    }
+    if (!inRoom) {
+      along(std::min(mouth - 1.f, here.x), roomDoor);
+      local.push_back({roomDoor, c.tunnelV(roomDoor)});
+    }
+    if (!inRoom || here.x > pathFront.x)
+      local.push_back(pathFront);
+    if (!inRoom || here.x > pathBack.x)
+      local.push_back(pathBack);
+    local.push_back(target);
+  }
+  mob.route.clear();
+  for (const glm::vec2 &l : local)
+    mob.route.push_back(c.point(l.x, l.y));
+  mob.routeIndex = 0;
+  mob.progressTimer = 0.f;
+  mob.progressBest = 1e9f;
+  mob.stuckTime = 0.f;
+  mob.detourTimer = 0.f;
+}
+
+bool MobSim::followRoute(Mob &mob, float dt, float speed, ServerWorld &world) {
+  while (mob.routeIndex < mob.route.size()) {
+    const bool last = mob.routeIndex + 1 == mob.route.size();
+    const glm::vec2 d = mob.route[mob.routeIndex] - glm::vec2(mob.feet.x, mob.feet.z);
+    if (glm::length(d) > (last ? 0.8f : 1.8f))
+      break;
+    mob.routeIndex++;
+    mob.progressTimer = 0.f;
+    mob.progressBest = 1e9f;
+    mob.stuckTime = 0.f;
+  }
+  if (mob.routeIndex >= mob.route.size()) {
+    mob.wish = {0.f, 0.f};
+    return true;
+  }
+  const glm::vec2 target = mob.route[mob.routeIndex];
+  const glm::vec2 d = target - glm::vec2(mob.feet.x, mob.feet.z);
+  const float dist = glm::length(d);
+  glm::vec2 dir = d / std::max(dist, 1e-4f);
+
+  // Not getting closer: try sideways for a moment; after a long while, the troll just gets there
+  // (they know their mountain).
+  mob.progressTimer += dt;
+  if (dist < mob.progressBest - 0.4f) {
+    mob.progressBest = dist;
+    mob.progressTimer = 0.f;
+    mob.stuckTime = 0.f;
+  } else if (mob.progressTimer > 2.5f) {
+    mob.stuckTime += mob.progressTimer;
+    mob.progressTimer = 0.f;
+    mob.detourTimer = 1.3f;
+    mob.detourSide = random01(mob.rng) < 0.5f ? 1.f : -1.f;
+    if (mob.stuckTime > 15.f) {
+      const glm::vec2 l = mob.cave.local(target);
+      float y;
+      if (l.x <= static_cast<float>(mob.cave.mouth) && std::abs(l.y) <= TrollCave::ROOM_RV)
+        y = mob.cave.floorFeetY() - SKIN;
+      else
+        y = static_cast<float>(world.surfaceY(blockIndex(target.x), blockIndex(target.y))) - 0.5f - SKIN;
+      mob.feet = {target.x, y, target.y};
+      for (int up = 0; up < 24 && collidesBox(world, mobWidth(mob), mobHeight(mob), mob.feet); up++)
+        mob.feet.y -= 1.f; // never inside a slope
+      mob.velocity = glm::vec3{0.f};
+      mob.stuckTime = 0.f;
+      mob.routeIndex++;
+      mob.progressBest = 1e9f;
+      mob.wish = {0.f, 0.f};
+      return mob.routeIndex >= mob.route.size();
+    }
+  }
+  if (mob.detourTimer > 0.f) {
+    mob.detourTimer -= dt;
+    const float a = 1.2f * mob.detourSide;
+    dir = {dir.x * std::cos(a) - dir.y * std::sin(a), dir.x * std::sin(a) + dir.y * std::cos(a)};
+  }
+  mob.wish = dir * speed;
+  mob.targetYaw = std::atan2(dir.x, dir.y);
+  return false;
+}
+
+void MobSim::thinkTroll(Mob &mob, float dt, ServerWorld &world, const std::vector<MobPlayerTarget> &players,
+                        std::vector<MobAttackEvent> *attacksOut) {
+  mob.hurtTimer = std::max(0.f, mob.hurtTimer - dt);
+  mob.attackCooldown = std::max(0.f, mob.attackCooldown - dt);
+  mob.swingAnim = std::max(0.f, mob.swingAnim - dt * 1.8f);
+  if (mob.deathTimer >= 0.f) {
+    mob.deathTimer += dt * 0.45f; // a big troll falls slowly
+    mob.wish = {0.f, 0.f};
+    return;
+  }
+  const TrollCave &cave = mob.cave;
+  const float scale = mobHeight(mob) / 9.f;
+  const bool day = daylight > 0.3f;
+  const glm::vec2 here{mob.feet.x, mob.feet.z};
+  const glm::vec2 outside = cave.point(static_cast<float>(cave.mouth + cave.ramp + 4), 0.f);
+  const float reach = mobWidth(mob) * 0.5f + 0.38f * mobHeight(mob);
+  const float faceIn = std::atan2(static_cast<float>(cave.dir.x), static_cast<float>(cave.dir.y));
+  mob.headYaw *= std::exp(-4.f * dt);
+  mob.modeTimer -= dt;
+  mob.ignoreTimer -= dt;
+
+  auto goHome = [&](uint8_t mode, glm::vec2 targetLocal) {
+    mob.trollMode = mode;
+    routeTroll(mob, targetLocal, false);
+  };
+  auto goToBed = [&]() { goHome(TM_TO_BED, {TrollCave::BED_U + 3.5f, 0.f}); };
+  auto goOut = [&]() {
+    mob.trollMode = TM_GO_OUT;
+    routeTroll(mob, cave.local(outside), true);
+  };
+  auto settle = [&]() { // after a fight or when he lost his prey
+    if (day && !mob.carrying) {
+      mob.trollMode = TM_HUNT;
+      mob.route.clear();
+      mob.routeIndex = 0;
+    } else if (mob.carrying) {
+      goHome(TM_DRAG, {TrollCave::GRILL_U, 0.f});
+    } else {
+      goToBed();
+    }
+  };
+
+  switch (mob.trollMode) {
+  case TM_FIGHT: {
+    const MobPlayerTarget *target = nullptr;
+    for (const auto &p : players)
+      if (p.playerId == mob.aggroPlayerId && !p.creative)
+        target = &p;
+    mob.aggroTimer -= dt;
+    if (!target || mob.aggroTimer <= 0.f || glm::length(target->feet - mob.feet) > 40.f) {
+      mob.aggroPlayerId = 0;
+      mob.aggroTimer = 0.f;
+      settle();
+      break;
+    }
+    const glm::vec2 toP = glm::vec2(target->feet.x, target->feet.z) - here;
+    const float hd = glm::length(toP);
+    if (hd > 1e-3f)
+      mob.targetYaw = std::atan2(toP.x, toP.y);
+    mob.wish = hd > reach * 0.7f ? toP / std::max(hd, 1e-3f) * (TROLL_CHASE_SPEED * 0.8f * scale) : glm::vec2{0.f};
+    if (hd <= reach && std::abs(target->feet.y - mob.feet.y) < mobHeight(mob) && mob.attackCooldown <= 0.f) {
+      mob.attackCooldown = 1.8f;
+      mob.swingAnim = 1.f;
+      if (attacksOut) {
+        const glm::vec2 k = hd > 1e-3f ? toP / hd : glm::vec2{1.f, 0.f};
+        attacksOut->push_back(MobAttackEvent{target->playerId, 7.f, glm::vec3{k.x * 13.f, -7.f, k.y * 13.f},
+                                             MobKind::Trollgeir});
+      }
+    }
+    break;
+  }
+  case TM_SLEEP:
+    mob.wish = {0.f, 0.f};
+    mob.velocity = glm::vec3{0.f};
+    if (daylight > 0.4f) { // morning: get up, off to hunt
+      const glm::vec2 front = cave.point(TrollCave::BED_U + 3.5f, 0.f);
+      mob.feet = {front.x, cave.floorFeetY() - SKIN, front.y};
+      mob.trollMode = TM_HOME;
+      mob.modeTimer = 4.f + random01(mob.rng) * 6.f;
+    }
+    break;
+  case TM_HOME: // pottering about by the fire
+    mob.wish = {0.f, 0.f};
+    if (!day)
+      goToBed();
+    else if (mob.modeTimer <= 0.f)
+      goOut();
+    break;
+  case TM_TO_BED:
+    if (followRoute(mob, dt, TROLL_WALK_SPEED * scale, world)) {
+      const glm::vec2 bed = cave.point(TrollCave::BED_U, 0.f);
+      mob.feet = {bed.x, cave.floorFeetY() - 1.f - SKIN, bed.y};
+      const glm::vec2 side = glm::vec2(cave.perp());
+      mob.yaw = mob.targetYaw = std::atan2(side.x, side.y);
+      mob.trollMode = TM_SLEEP;
+    }
+    break;
+  case TM_GO_OUT:
+    if (!day) {
+      goToBed();
+      break;
+    }
+    if (followRoute(mob, dt, TROLL_WALK_SPEED * scale, world)) {
+      mob.trollMode = TM_HUNT;
+      mob.route.clear();
+      mob.routeIndex = 0;
+    }
+    break;
+  case TM_HUNT: {
+    if (!day) {
+      goToBed();
+      break;
+    }
+    // Prey: the nearest wild boar he can see, not too far from home.
+    Mob *prey = nullptr;
+    float best = TROLL_SPOT_DISTANCE;
+    for (auto &m : mobs) {
+      if (m.kind != MobKind::WildBoar || m.deathTimer >= 0.f || (m.id == mob.ignoredPreyId && mob.ignoreTimer > 0.f))
+        continue;
+      const float d = glm::length(glm::vec2(m.feet.x, m.feet.z) - here);
+      if (d < best && glm::length(glm::vec2(m.feet.x, m.feet.z) - outside) < TROLL_HUNT_RADIUS + 20.f) {
+        best = d;
+        prey = &m;
+      }
+    }
+    if (prey) {
+      mob.trollMode = TM_CHASE;
+      mob.preyId = prey->id;
+      mob.modeTimer = 25.f;
+      mob.progressBest = 1e9f;
+      mob.progressTimer = 0.f;
+      break;
+    }
+    // Roam around below the cave.
+    if (mob.route.empty() || mob.routeIndex >= mob.route.size() || mob.modeTimer <= 0.f) {
+      const float a = random01(mob.rng) * glm::two_pi<float>();
+      const float r = 8.f + random01(mob.rng) * (TROLL_HUNT_RADIUS - 8.f);
+      mob.route = {outside + glm::vec2{std::sin(a), std::cos(a)} * r};
+      mob.routeIndex = 0;
+      mob.progressBest = 1e9f;
+      mob.progressTimer = mob.stuckTime = 0.f;
+      mob.modeTimer = 20.f;
+    }
+    if (followRoute(mob, dt, TROLL_WALK_SPEED * scale, world))
+      mob.modeTimer = std::min(mob.modeTimer, 1.5f + random01(mob.rng) * 3.f); // look around, then on
+    mob.headYaw = 0.5f * std::sin(mob.walkPhase * 0.3f);
+    break;
+  }
+  case TM_CHASE: {
+    Mob *prey = nullptr;
+    for (auto &m : mobs)
+      if (m.id == mob.preyId && m.deathTimer < 0.f)
+        prey = &m;
+    if (!day) {
+      goToBed();
+      break;
+    }
+    const float d = prey ? glm::length(glm::vec2(prey->feet.x, prey->feet.z) - here) : 1e9f;
+    // Not gaining on it for a while (up a cliff, across water): let that one go.
+    mob.progressTimer += dt;
+    if (d < mob.progressBest - 0.5f) {
+      mob.progressBest = d;
+      mob.progressTimer = 0.f;
+    }
+    if (!prey || d > TROLL_SPOT_DISTANCE + 12.f || mob.modeTimer <= 0.f || mob.progressTimer > 6.f) {
+      if (prey) {
+        mob.ignoredPreyId = prey->id;
+        mob.ignoreTimer = 60.f;
+      }
+      mob.trollMode = TM_HUNT;
+      mob.route.clear();
+      break;
+    }
+    const glm::vec2 to = (glm::vec2(prey->feet.x, prey->feet.z) - here) / std::max(d, 1e-3f);
+    mob.targetYaw = std::atan2(to.x, to.y);
+    mob.wish = to * (TROLL_CHASE_SPEED * scale);
+    if (d < 14.f && prey->fleeTimer < 0.5f) { // the boar notices the troll and bolts
+      prey->fleeTimer = 2.5f;
+      prey->targetYaw = std::atan2(to.x, to.y);
+    }
+    if (d <= reach && std::abs(prey->feet.y - mob.feet.y) < mobHeight(mob) * 0.6f && mob.attackCooldown <= 0.f) {
+      // Geirs grein comes down: that's dinner.
+      mob.swingAnim = 1.f;
+      mob.attackCooldown = 1.5f;
+      prey->deathTimer = 0.f;
+      prey->health = 0.f;
+      prey->velocity = glm::vec3{to.x * 2.f, -3.f, to.y * 2.f};
+      mob.trollMode = TM_DRAG;
+      mob.carrying = false;
+      mob.modeTimer = 0.9f; // picks it up once it stops kicking
+      mob.wish = {0.f, 0.f};
+    }
+    break;
+  }
+  case TM_DRAG:
+    if (!mob.carrying) {
+      mob.wish = {0.f, 0.f};
+      if (mob.modeTimer <= 0.f) {
+        mob.carrying = true;
+        goHome(TM_DRAG, {TrollCave::GRILL_U, 0.f});
+      }
+      break;
+    }
+    if (followRoute(mob, dt, TROLL_DRAG_SPEED * scale, world)) {
+      const glm::vec2 spot = cave.point(TrollCave::GRILL_U, 0.f); // the spit is drawn relative to him
+      mob.feet.x = spot.x;
+      mob.feet.z = spot.y;
+      mob.trollMode = TM_GRILL;
+      mob.carrying = false;
+      mob.modeTimer = TROLL_GRILL_TIME;
+    }
+    break;
+  case TM_GRILL:
+  case TM_FEAST:
+    mob.wish = {0.f, 0.f};
+    mob.targetYaw = faceIn; // facing the fire (towards the mouth, +u)
+    if (mob.modeTimer <= 0.f) {
+      if (mob.trollMode == TM_GRILL) {
+        mob.trollMode = TM_FEAST;
+        mob.modeTimer = TROLL_FEAST_TIME;
+      } else {
+        mob.trollMode = TM_HOME; // a rest by the fire, then out again (or to bed)
+        mob.modeTimer = 15.f + random01(mob.rng) * 15.f;
+      }
+    }
+    break;
+  default:
+    mob.trollMode = TM_HOME;
+    break;
+  }
+}
+
 void MobSim::think(Mob &mob, float dt, ServerWorld &world, const std::vector<MobPlayerTarget> &players,
                    std::vector<MobAttackEvent> *attacksOut) {
+  if (mob.kind == MobKind::Trollgeir) {
+    thinkTroll(mob, dt, world, players, attacksOut);
+    return;
+  }
   mob.hurtTimer = std::max(0.f, mob.hurtTimer - dt);
   mob.lighterCooldown = std::max(0.f, mob.lighterCooldown - dt);
   mob.attackCooldown = std::max(0.f, mob.attackCooldown - dt);
@@ -458,6 +895,8 @@ void MobSim::think(Mob &mob, float dt, ServerWorld &world, const std::vector<Mob
 }
 
 void MobSim::physics(Mob &mob, float dt, ServerWorld &world) {
+  if (mob.kind == MobKind::Trollgeir && mob.trollMode == TM_SLEEP && mob.deathTimer < 0.f)
+    return; // lying still on his bed (placed there, not standing on it)
   const float turnDiff = wrapAngle(mob.targetYaw - mob.yaw);
   mob.yaw = wrapAngle(mob.yaw + turnDiff * std::min(1.f, 8.f * dt));
 
@@ -490,7 +929,7 @@ void MobSim::physics(Mob &mob, float dt, ServerWorld &world) {
 
   // Hop single blocks when blocked horizontally.
   if (mob.blocked && mob.onGround && glm::dot(mob.wish, mob.wish) > 0.01f) {
-    mob.velocity.y = -JUMP_SPEED;
+    mob.velocity.y = mob.kind == MobKind::Trollgeir ? -TROLL_JUMP_SPEED : -JUMP_SPEED;
     mob.onGround = false;
   }
 
@@ -499,8 +938,8 @@ void MobSim::physics(Mob &mob, float dt, ServerWorld &world) {
     mob.onGround = dy > 0.f;
     mob.velocity.y = 0.f;
   } else {
-    mob.onGround =
-        mob.velocity.y >= 0.f && collides(world, mob.kind, mob.feet + glm::vec3{0.f, 2.f * SKIN, 0.f});
+    mob.onGround = mob.velocity.y >= 0.f &&
+                   collidesBox(world, mobWidth(mob), mobHeight(mob), mob.feet + glm::vec3{0.f, 2.f * SKIN, 0.f});
     if (mob.onGround)
       mob.velocity.y = 0.f;
   }
@@ -510,9 +949,8 @@ void MobSim::physics(Mob &mob, float dt, ServerWorld &world) {
     mob.walkPhase += horizSpeed * h * 3.5f;
 }
 
-bool MobSim::collides(ServerWorld &world, MobKind kind, glm::vec3 p) const {
-  const float halfW = widthOf(kind) * 0.5f;
-  const float height = heightOf(kind);
+bool MobSim::collidesBox(ServerWorld &world, float width, float height, glm::vec3 p) const {
+  const float halfW = width * 0.5f;
   constexpr float eps = 1e-4f;
   const int x0 = blockIndex(p.x - halfW), x1 = blockIndex(p.x + halfW - eps);
   const int z0 = blockIndex(p.z - halfW), z1 = blockIndex(p.z + halfW - eps);
@@ -530,11 +968,11 @@ bool MobSim::moveAxis(ServerWorld &world, Mob &mob, int axis, float delta) {
     return false;
   const float prev = mob.feet[axis];
   mob.feet[axis] += delta;
-  if (!collides(world, mob.kind, mob.feet))
+  const float width = mobWidth(mob), height = mobHeight(mob);
+  if (!collidesBox(world, width, height, mob.feet))
     return false;
 
-  const float halfW = widthOf(mob.kind) * 0.5f;
-  const float height = heightOf(mob.kind);
+  const float halfW = width * 0.5f;
   if (axis == 1) {
     if (delta > 0.f)
       mob.feet.y = blockIndex(mob.feet.y) - 0.5f - SKIN;
@@ -545,7 +983,7 @@ bool MobSim::moveAxis(ServerWorld &world, Mob &mob, int axis, float delta) {
   } else {
     mob.feet[axis] = blockIndex(mob.feet[axis] - halfW) + 0.5f + SKIN + halfW;
   }
-  if (collides(world, mob.kind, mob.feet))
+  if (collidesBox(world, width, height, mob.feet))
     mob.feet[axis] = prev;
   return true;
 }
@@ -554,6 +992,11 @@ void MobSim::update(float dt, ServerWorld &world, const std::vector<MobPlayerTar
                     std::vector<MobAttackEvent> *attacksOut) {
   daylight = daylightNow;
   dt = std::min(dt, 0.1f);
+
+  for (auto &r : trollRespawn)
+    r.second -= dt;
+  trollRespawn.erase(std::remove_if(trollRespawn.begin(), trollRespawn.end(), [](const auto &r) { return r.second <= 0.f; }),
+                     trollRespawn.end());
 
   spawnTimer += dt;
   if (spawnTimer >= SPAWN_INTERVAL) {
@@ -567,16 +1010,16 @@ void MobSim::update(float dt, ServerWorld &world, const std::vector<MobPlayerTar
   }
 
   // Despawn finished deaths or mobs > DESPAWN_DISTANCE from all players.
-  const float despawnSq = DESPAWN_DISTANCE * DESPAWN_DISTANCE;
   mobs.erase(std::remove_if(mobs.begin(), mobs.end(),
                             [&](const Mob &m) {
-                              if (m.deathTimer >= 0.8f)
+                              if (m.deathTimer >= (m.kind == MobKind::Trollgeir ? 2.5f : 0.8f))
                                 return true;
                               if (players.empty())
                                 return false;
+                              const float far = m.kind == MobKind::Trollgeir ? TROLL_DESPAWN_DISTANCE : DESPAWN_DISTANCE;
                               for (const auto &p : players) {
                                 const glm::vec3 d = m.feet - p.feet;
-                                if (glm::dot(d, d) <= despawnSq)
+                                if (glm::dot(d, d) <= far * far)
                                   return false;
                               }
                               return true;
@@ -599,8 +1042,12 @@ std::optional<std::pair<uint32_t, float>> MobSim::raycast(glm::vec3 origin, glm:
   for (const auto &m : mobs) {
     if (m.deathTimer >= 0.f)
       continue;
-    const float hw = widthOf(m.kind) * 0.55f;
-    const glm::vec3 lo{m.feet.x - hw, m.feet.y - heightOf(m.kind), m.feet.z - hw};
+    float hw = mobWidth(m) * 0.55f, height = mobHeight(m);
+    if (m.kind == MobKind::Trollgeir && m.trollMode == TM_SLEEP) {
+      hw = height * 0.5f; // lying on his bed
+      height = 2.f;
+    }
+    const glm::vec3 lo{m.feet.x - hw, m.feet.y - height, m.feet.z - hw};
     const glm::vec3 hi{m.feet.x + hw, m.feet.y, m.feet.z + hw};
     float tmin = 0.f, tmax = maxDistance;
     bool hitBox = true;
@@ -646,7 +1093,23 @@ bool MobSim::hit(uint32_t id, glm::vec3 from, float damage, std::vector<ItemStac
     m.velocity.y = -4.5f;
     m.onGround = false;
 
-    if (m.kind == MobKind::BallefarMechanic && attackerPlayerId != 0) {
+    if (m.kind == MobKind::Trollgeir) {
+      // Hardly budges, drops whatever he was dragging, and comes for you with his grein.
+      m.velocity.x *= 0.15f;
+      m.velocity.z *= 0.15f;
+      m.velocity.y = -1.5f;
+      m.carrying = false;
+      if (m.trollMode == TM_SLEEP) {
+        // Woken up: off the bed, in front of it.
+        const glm::vec2 front = m.cave.point(TrollCave::BED_U + 3.5f, 0.f);
+        m.feet = {front.x, m.cave.floorFeetY() - SKIN, front.y};
+      }
+      if (attackerPlayerId != 0) {
+        m.aggroPlayerId = attackerPlayerId;
+        m.aggroTimer = 20.f;
+        m.trollMode = TM_FIGHT;
+      }
+    } else if (m.kind == MobKind::BallefarMechanic && attackerPlayerId != 0) {
       // Garasje-Ballefar doesn't run — he gets mad and grabs his wrench!
       m.aggroPlayerId = attackerPlayerId;
       m.aggroTimer = 25.f;
@@ -659,8 +1122,14 @@ bool MobSim::hit(uint32_t id, glm::vec3 from, float damage, std::vector<ItemStac
 
     if (m.health <= 0.f) {
       m.deathTimer = 0.f;
-      deathPosOut = m.feet - glm::vec3{0.f, heightOf(m.kind) * 0.5f, 0.f};
-      if (m.kind == MobKind::WildBoar) {
+      deathPosOut = m.feet - glm::vec3{0.f, std::min(mobHeight(m) * 0.5f, 1.5f), 0.f};
+      if (m.kind == MobKind::Trollgeir) {
+        trollRespawn.emplace_back(m.cave.key, TROLL_RESPAWN_TIME);
+        dropsOut.push_back(ItemStack::make(ItemId::COOKED_MEAT, static_cast<uint16_t>(3 + static_cast<int>(random01(m.rng) * 4.f))));
+        dropsOut.push_back(ItemStack::make(ItemId::BONE, static_cast<uint16_t>(2 + static_cast<int>(random01(m.rng) * 3.f))));
+        dropsOut.push_back(ItemStack::make(ItemId::LEATHER, 2));
+        dropsOut.push_back(ItemStack::make(ItemId::STICK, 6)); // what's left of geirs grein
+      } else if (m.kind == MobKind::WildBoar) {
         const uint16_t meat = static_cast<uint16_t>(1 + (static_cast<uint32_t>(random01(m.rng) * 3.f) % 3));
         dropsOut.push_back(ItemStack::make(ItemId::RAW_MEAT, meat));
         if (random01(m.rng) < 0.7f)
@@ -707,6 +1176,25 @@ std::vector<MobSnapshot> MobSim::snapshots() const {
     s.deathTimer = m.deathTimer;
     s.lighterRaise = lighterRaise(m);
     s.health = m.health;
+    if (m.kind == MobKind::Trollgeir) {
+      s.lighterRaise = std::clamp(m.swingAnim, 0.f, 1.f); // grein swing
+      s.variant = static_cast<uint32_t>(std::lround(mobHeight(m) * 1000.f));
+      TrollPose pose = TrollPose::Stand;
+      uint8_t extra = 0;
+      if (m.deathTimer < 0.f) {
+        if (m.trollMode == TM_SLEEP) {
+          pose = TrollPose::Sleep;
+        } else if (m.trollMode == TM_GRILL) {
+          pose = TrollPose::Grill;
+          const float done = std::clamp(1.f - m.modeTimer / TROLL_GRILL_TIME, 0.f, 1.f);
+          extra = static_cast<uint8_t>(static_cast<int>(std::lround(done * 15.f)) << 4);
+        } else if (m.trollMode == TM_FEAST) {
+          pose = TrollPose::Feast;
+          extra = 0xF0;
+        }
+      }
+      s.pose = static_cast<uint8_t>(static_cast<uint8_t>(pose) | (m.carrying ? TROLL_CARRYING : 0) | extra);
+    }
     out.push_back(s);
   }
   return out;

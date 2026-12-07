@@ -128,6 +128,88 @@ void bfArmBoxes(std::vector<ChunkVertex> &v, glm::vec3 o) {
   appendBox(v, o + glm::vec3{-0.09f, 0.45f, -0.09f}, o + glm::vec3{0.09f, 0.6f, 0.09f}, SKIN_COLOUR);
 }
 
+// Trollgeir: modelled 9 blocks tall (TROLL_MODEL_HEIGHT), scaled to each troll's height.
+constexpr float TROLL_MODEL_HEIGHT = 9.f;
+constexpr glm::vec3 TROLL_SKIN{0.16f, 0.19f, 0.10f};
+constexpr glm::vec3 TROLL_SKIN_DARK{0.10f, 0.12f, 0.06f};
+constexpr glm::vec3 TROLL_NOSE{0.22f, 0.20f, 0.10f};
+constexpr glm::vec3 TROLL_HAIR{0.07f, 0.05f, 0.03f};
+constexpr glm::vec3 TROLL_EYE{0.70f, 0.52f, 0.05f};
+constexpr glm::vec3 TROLL_TUSK{0.80f, 0.74f, 0.58f};
+constexpr glm::vec3 TROLL_FUR{0.26f, 0.15f, 0.07f};
+constexpr glm::vec3 TROLL_BELT{0.08f, 0.05f, 0.025f};
+constexpr glm::vec3 GREIN_WOOD{0.19f, 0.11f, 0.05f};
+constexpr glm::vec3 GREIN_BARK{0.10f, 0.065f, 0.035f};
+constexpr glm::vec3 GREIN_LEAVES{0.07f, 0.20f, 0.04f};
+constexpr glm::vec3 TROLL_LEG_PIVOT{0.62f, -3.0f, 0.f};   // x mirrored for the left leg
+constexpr glm::vec3 TROLL_ARM_PIVOT{1.75f, -6.1f, 0.1f};  // x mirrored for the left arm
+constexpr glm::vec3 TROLL_HEAD_PIVOT{0.f, -6.45f, 0.45f};
+constexpr glm::vec3 TROLL_HAND{0.f, 3.85f, 0.05f};        // in the arm's frame
+constexpr float TROLL_GRILL_DISTANCE = TrollCave::FIRE_U - TrollCave::GRILL_U; // fire, in front of him
+
+void trollBodyBoxes(std::vector<ChunkVertex> &v, glm::vec3 o) {
+  appendBox(v, o + glm::vec3{-1.25f, -3.6f, -0.75f}, o + glm::vec3{1.25f, -2.75f, 0.75f}, TROLL_FUR); // loin pelt
+  appendBox(v, o + glm::vec3{-0.6f, -2.8f, 0.5f}, o + glm::vec3{0.6f, -2.2f, 0.78f}, TROLL_FUR);      // front flap
+  appendBox(v, o + glm::vec3{-1.3f, -6.5f, -0.75f}, o + glm::vec3{1.3f, -3.5f, 0.8f}, TROLL_SKIN);    // torso
+  appendBox(v, o + glm::vec3{-1.0f, -4.9f, 0.8f}, o + glm::vec3{1.0f, -3.6f, 1.15f}, TROLL_SKIN);     // belly
+  appendBox(v, o + glm::vec3{-1.32f, -3.78f, -0.8f}, o + glm::vec3{1.32f, -3.5f, 0.85f}, TROLL_BELT); // belt
+  appendBox(v, o + glm::vec3{-1.55f, -6.7f, -0.8f}, o + glm::vec3{1.55f, -5.8f, 0.6f}, TROLL_SKIN);   // shoulders
+  appendBox(v, o + glm::vec3{-0.9f, -6.95f, -1.05f}, o + glm::vec3{0.9f, -6.0f, -0.3f}, TROLL_SKIN_DARK); // hunch
+  appendBox(v, o + glm::vec3{-0.5f, -7.05f, -1.0f}, o + glm::vec3{0.5f, -6.8f, -0.5f}, TROLL_HAIR);
+  appendBox(v, o + glm::vec3{-0.35f, -5.6f, 0.78f}, o + glm::vec3{0.35f, -5.0f, 0.86f}, TROLL_HAIR);  // chest hair
+}
+void trollHeadBoxes(std::vector<ChunkVertex> &v, glm::vec3 o) {
+  appendBox(v, o + glm::vec3{-0.85f, -2.3f, -0.7f}, o + glm::vec3{0.85f, 0.f, 0.9f}, TROLL_SKIN);
+  appendBox(v, o + glm::vec3{-0.28f, -1.35f, 0.9f}, o + glm::vec3{0.28f, -0.65f, 1.7f}, TROLL_NOSE);  // the nose
+  appendBox(v, o + glm::vec3{-0.36f, -0.95f, 1.3f}, o + glm::vec3{0.36f, -0.5f, 1.8f}, TROLL_NOSE);
+  appendBox(v, o + glm::vec3{-0.82f, -1.8f, 0.85f}, o + glm::vec3{0.82f, -1.62f, 1.02f}, TROLL_SKIN_DARK); // brow
+  for (const float s : {-1.f, 1.f}) {
+    appendBox(v, o + glm::vec3{s > 0 ? 0.24f : -0.56f, -1.6f, 0.9f}, o + glm::vec3{s > 0 ? 0.56f : -0.24f, -1.32f, 0.95f},
+              TROLL_EYE);
+    appendBox(v, o + glm::vec3{s > 0 ? 0.34f : -0.46f, -1.55f, 0.95f}, o + glm::vec3{s > 0 ? 0.46f : -0.34f, -1.37f, 0.97f},
+              EYES);
+    appendBox(v, o + glm::vec3{s > 0 ? 0.85f : -1.18f, -1.65f, -0.1f}, o + glm::vec3{s > 0 ? 1.18f : -0.85f, -0.85f, 0.28f},
+              TROLL_SKIN_DARK); // ears
+    appendBox(v, o + glm::vec3{s > 0 ? 0.32f : -0.5f, -0.62f, 0.86f}, o + glm::vec3{s > 0 ? 0.5f : -0.32f, -0.25f, 1.02f},
+              TROLL_TUSK); // tusks over the lip
+  }
+  appendBox(v, o + glm::vec3{-0.78f, -0.38f, 0.35f}, o + glm::vec3{0.78f, 0.12f, 1.0f}, TROLL_SKIN_DARK); // underbite jaw
+  appendBox(v, o + glm::vec3{-0.55f, -2.65f, -0.55f}, o + glm::vec3{0.55f, -2.25f, 0.35f}, TROLL_HAIR);   // tuft
+  appendBox(v, o + glm::vec3{-0.12f, -2.95f, -0.2f}, o + glm::vec3{0.12f, -2.6f, 0.05f}, TROLL_HAIR);
+}
+void trollLegBoxes(std::vector<ChunkVertex> &v, glm::vec3 o) {
+  appendBox(v, o + glm::vec3{-0.5f, 0.f, -0.5f}, o + glm::vec3{0.5f, 2.7f, 0.55f}, TROLL_SKIN);
+  appendBox(v, o + glm::vec3{-0.55f, 2.7f, -0.55f}, o + glm::vec3{0.55f, 3.0f, 0.95f}, TROLL_SKIN_DARK); // big feet
+  appendBox(v, o + glm::vec3{-0.5f, 0.f, -0.52f}, o + glm::vec3{0.5f, 0.55f, 0.57f}, TROLL_FUR);        // pelt edge
+}
+void trollArmBoxes(std::vector<ChunkVertex> &v, glm::vec3 o) {
+  appendBox(v, o + glm::vec3{-0.42f, -0.3f, -0.42f}, o + glm::vec3{0.42f, 2.6f, 0.42f}, TROLL_SKIN);
+  appendBox(v, o + glm::vec3{-0.48f, 2.6f, -0.48f}, o + glm::vec3{0.48f, 3.6f, 0.48f}, TROLL_SKIN);
+  appendBox(v, o + glm::vec3{-0.5f, 3.6f, -0.42f}, o + glm::vec3{0.5f, 4.1f, 0.55f}, TROLL_SKIN_DARK); // fist
+}
+// Geirs grein: a gnarly branch, thicker towards the far end, with a couple of leafy twigs. In the
+// hand's frame, pointing forward (+Z).
+void greinBoxes(std::vector<ChunkVertex> &v, glm::vec3 o) {
+  appendBox(v, o + glm::vec3{-0.2f, -0.2f, -1.2f}, o + glm::vec3{0.2f, 0.2f, 3.4f}, GREIN_WOOD);
+  appendBox(v, o + glm::vec3{-0.33f, -0.33f, 3.3f}, o + glm::vec3{0.33f, 0.33f, 5.3f}, GREIN_WOOD);
+  appendBox(v, o + glm::vec3{-0.26f, -0.3f, 1.4f}, o + glm::vec3{0.24f, 0.26f, 1.75f}, GREIN_BARK); // knots
+  appendBox(v, o + glm::vec3{-0.38f, -0.36f, 4.4f}, o + glm::vec3{0.36f, 0.4f, 4.8f}, GREIN_BARK);
+  appendBox(v, o + glm::vec3{-0.12f, 0.2f, -1.25f}, o + glm::vec3{0.14f, 0.28f, -0.6f}, GREIN_BARK);
+  appendBox(v, o + glm::vec3{0.12f, -1.05f, 2.2f}, o + glm::vec3{0.27f, -0.18f, 2.36f}, GREIN_WOOD); // twig up
+  appendBox(v, o + glm::vec3{-0.05f, -1.45f, 1.95f}, o + glm::vec3{0.5f, -0.95f, 2.6f}, GREIN_LEAVES);
+  appendBox(v, o + glm::vec3{-1.0f, -0.08f, 3.9f}, o + glm::vec3{-0.3f, 0.06f, 4.05f}, GREIN_WOOD); // twig out
+  appendBox(v, o + glm::vec3{-1.4f, -0.3f, 3.7f}, o + glm::vec3{-0.9f, 0.15f, 4.3f}, GREIN_LEAVES);
+}
+// Rotation taking +Z to `d` (unit).
+glm::mat4 alignZ(glm::vec3 d) {
+  const glm::vec3 from{0.f, 0.f, 1.f};
+  const float c = glm::dot(from, d);
+  if (c < -0.9999f)
+    return glm::rotate(glm::mat4(1.f), glm::pi<float>(), glm::vec3{0.f, 1.f, 0.f});
+  const glm::vec3 axis = glm::cross(from, d);
+  return glm::mat4_cast(glm::normalize(glm::quat(1.f + c, axis.x, axis.y, axis.z)));
+}
+
 glm::vec4 entityVoxelLight(LveWorld &world, glm::vec3 pos) {
   const glm::ivec3 cell{blockIndex(pos.x), blockIndex(pos.y), blockIndex(pos.z)};
   float sky = 1.f;
@@ -344,6 +426,58 @@ EntityRenderer::EntityRenderer(LveDevice &device, LveUploadQueue &uploadQueue)
     appendBox(v, {-0.28f, -0.78f, -0.44f}, {0.28f, -0.28f, 0.44f}, BOAR_FUR);
     appendBox(v, {-0.22f, -0.80f, 0.36f}, {0.22f, -0.40f, 0.74f}, BOAR_FUR);
     boarRestPose = uploadPart(v);
+  }
+
+  // --- Trollgeir + his grill ---
+  {
+    std::vector<ChunkVertex> v;
+    trollBodyBoxes(v, {0.f, 0.f, 0.f});
+    trollBody = uploadPart(v);
+    v.clear();
+    trollHeadBoxes(v, {0.f, 0.f, 0.f});
+    trollHead = uploadPart(v);
+    v.clear();
+    trollLegBoxes(v, {0.f, 0.f, 0.f});
+    trollLeg = uploadPart(v);
+    v.clear();
+    trollArmBoxes(v, {0.f, 0.f, 0.f});
+    trollArm = uploadPart(v);
+    v.clear();
+    greinBoxes(v, {0.f, 0.f, 0.f});
+    trollGrein = uploadPart(v);
+    v.clear();
+    trollBodyBoxes(v, {0.f, 0.f, 0.f});
+    trollHeadBoxes(v, TROLL_HEAD_PIVOT);
+    for (const float s : {-1.f, 1.f}) {
+      trollLegBoxes(v, TROLL_LEG_PIVOT * glm::vec3{s, 1.f, 1.f});
+      trollArmBoxes(v, TROLL_ARM_PIVOT * glm::vec3{s, 1.f, 1.f});
+    }
+    trollRestPose = uploadPart(v);
+
+    v.clear(); // a roast leg on the bone (in the hand's frame)
+    appendBox(v, {-0.09f, -0.09f, -0.3f}, {0.09f, 0.09f, 0.9f}, TROLL_TUSK);
+    appendBox(v, {-0.3f, -0.3f, 0.45f}, {0.3f, 0.3f, 1.25f}, {0.30f, 0.12f, 0.04f});
+    trollDrumstick = uploadPart(v);
+
+    v.clear(); // the spit across the fire (along x), with a crank at +x
+    appendBox(v, {-2.6f, -0.06f, -0.06f}, {2.6f, 0.06f, 0.06f}, {0.42f, 0.42f, 0.44f}, BlockState::STEEL, tex::STEEL);
+    appendBox(v, {2.5f, -0.06f, -0.06f}, {2.6f, 0.45f, 0.06f}, {0.42f, 0.42f, 0.44f}, BlockState::STEEL, tex::STEEL);
+    appendBox(v, {2.5f, 0.4f, -0.06f}, {2.95f, 0.5f, 0.06f}, GREIN_WOOD);
+    spitBar = uploadPart(v);
+
+    v.clear(); // flames on top of the campfire (emissive, like the lighter's)
+    appendBox(v, {-0.42f, -0.55f, -0.3f}, {0.38f, 0.f, 0.32f}, {1.f, 0.42f, 0.08f}, BlockState::TORCH, tex::LAVA);
+    appendBox(v, {-0.25f, -0.95f, -0.18f}, {0.22f, -0.4f, 0.2f}, {1.f, 0.62f, 0.15f}, BlockState::TORCH, tex::LAVA);
+    appendBox(v, {-0.12f, -1.25f, -0.1f}, {0.1f, -0.85f, 0.1f}, {1.f, 0.88f, 0.45f}, BlockState::TORCH, tex::LAVA);
+    grillFlame = uploadPart(v);
+
+    v.clear();
+    appendBox(v, {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, {1.f, 1.f, 1.f});
+    smokePuff = uploadPart(v);
+
+    v.clear(); // a twisted rope along +z, unit length
+    appendBox(v, {-0.05f, -0.05f, 0.f}, {0.05f, 0.05f, 1.f}, {0.30f, 0.24f, 0.12f});
+    dragRope = uploadPart(v);
   }
 
   // --- Remote Player Avatar (bright torso/arms so per-player tint colours shirt cleanly) ---
@@ -662,8 +796,12 @@ std::optional<std::pair<uint32_t, float>> EntityRenderer::raycastMobs(const std:
   for (const auto &m : mobs) {
     if (m.deathTimer >= 0.f)
       continue;
-    float hw = MobSim::widthOf(m.kind) * 0.55f;
-    float height = MobSim::heightOf(m.kind);
+    float hw = MobSim::widthOf(m) * 0.55f;
+    float height = MobSim::heightOf(m);
+    if (m.kind == MobKind::Trollgeir && static_cast<TrollPose>(m.pose & 7) == TrollPose::Sleep) {
+      hw = height * 0.5f; // lying on his bed
+      height = 2.f;
+    }
     if (m.kind == MobKind::Villager) {
       const auto pose = static_cast<VillagerPose>(m.pose);
       if (pose == VillagerPose::Sit)
@@ -794,7 +932,8 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
   // --- Mobs (tag = 1) ---
   for (const auto &m : mobs) {
     const glm::mat4 root = mobRootTransform(m);
-    const glm::vec4 light = entityVoxelLight(world, m.feet - glm::vec3{0.f, MobSim::heightOf(m.kind) * 0.5f, 0.f});
+    const glm::vec4 light =
+        entityVoxelLight(world, m.feet - glm::vec3{0.f, std::min(MobSim::heightOf(m) * 0.5f, 2.f), 0.f});
     const glm::vec4 tint = m.hurtTimer > 0.f ? glm::vec4{1.8f, 0.45f, 0.45f, 1.f} : glm::vec4{1.f};
     const uint64_t baseKey = (1ull << 56) | (static_cast<uint64_t>(m.id) << 8);
     const float swing = std::sin(m.walkPhase) * 0.55f * blendAmplitude(baseKey, m.walkPhase);
@@ -944,6 +1083,170 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
       }
       if (plRestPose && distSq < 80.f * 80.f)
         instancesOut.push_back(EntityInstance{plRestPose, vRoot});
+    } else if (m.kind == MobKind::Trollgeir) {
+      // Trollgeir: the model is 9 blocks tall; `root` is unscaled (props like the spit, the fire
+      // and his prey keep their size), `body` scales him to his height.
+      const float height = MobSim::heightOf(m);
+      const float s = height / TROLL_MODEL_HEIGHT;
+      const auto pose = static_cast<TrollPose>(m.pose & 7);
+      const bool carrying = (m.pose & TROLL_CARRYING) != 0;
+      const float done = static_cast<float>(m.pose >> 4) / 15.f;
+      const glm::mat4 scaleM = glm::scale(glm::mat4(1.f), glm::vec3{s});
+      glm::mat4 body = root * scaleM;
+      if (pose == TrollPose::Sleep && m.deathTimer < 0.f) {
+        // On his back on the hay, head towards the pillow end; slow breathing.
+        const float breathe = 1.f + 0.025f * std::sin(clock * 1.3f + m.id);
+        body = glm::translate(glm::mat4(1.f), m.feet) * glm::rotate(glm::mat4(1.f), m.yaw, glm::vec3{0.f, 1.f, 0.f}) *
+               glm::translate(glm::mat4(1.f), {0.f, -0.78f * s, height * 0.5f}) *
+               glm::rotate(glm::mat4(1.f), glm::half_pi<float>(), glm::vec3{1.f, 0.f, 0.f}) * scaleM *
+               glm::scale(glm::mat4(1.f), {1.f, 1.f, breathe});
+      }
+      // His long legs swing slower than a person's.
+      const float tSwing = std::sin(m.walkPhase * 0.45f / s) * 0.42f * blendAmplitude(baseKey, m.walkPhase);
+      const bool still = pose != TrollPose::Stand;
+      const float legSwing = still ? 0.f : tSwing;
+
+      // Right arm: grein held forward; a swing goes up over his head and smashes down.
+      float rightArm = 0.25f + legSwing * 0.3f;
+      if (m.lighterRaise > 0.f) {
+        const float p = 1.f - m.lighterRaise;
+        rightArm = p < 0.25f ? glm::mix(rightArm, -2.9f, p / 0.25f) : glm::mix(-2.9f, 0.45f, std::min(1.f, (p - 0.25f) / 0.45f));
+      }
+      float leftArm = -legSwing * 0.6f;
+      if (carrying)
+        leftArm = -0.42f; // hand back, dragging the rope
+      if (pose == TrollPose::Grill) {
+        rightArm = 0.85f + 0.12f * std::sin(clock * 2.2f + m.id); // turning the spit
+        leftArm = 0.7f;
+      } else if (pose == TrollPose::Feast) {
+        rightArm = 1.75f + 0.3f * std::sin(clock * 1.7f + m.id); // munching
+        leftArm = 0.35f;
+      } else if (pose == TrollPose::Sleep) {
+        rightArm = leftArm = 0.f;
+      }
+      const glm::vec3 lArmPivot = TROLL_ARM_PIVOT * glm::vec3{-1.f, 1.f, 1.f};
+      const glm::vec3 lLegPivot = TROLL_LEG_PIVOT * glm::vec3{-1.f, 1.f, 1.f};
+      const glm::mat4 rArmM = body * glm::translate(glm::mat4(1.f), TROLL_ARM_PIVOT) *
+                              glm::rotate(glm::mat4(1.f), rightArm, glm::vec3{1.f, 0.f, 0.f}) *
+                              glm::rotate(glm::mat4(1.f), -0.12f, glm::vec3{0.f, 0.f, 1.f});
+      const glm::mat4 lArmM = body * glm::translate(glm::mat4(1.f), lArmPivot) *
+                              glm::rotate(glm::mat4(1.f), leftArm, glm::vec3{1.f, 0.f, 0.f}) *
+                              glm::rotate(glm::mat4(1.f), 0.12f, glm::vec3{0.f, 0.f, 1.f});
+      const float nod = pose == TrollPose::Sleep ? 0.f : (pose == TrollPose::Grill ? 0.35f : 0.08f);
+      emitPart(baseKey + 0, trollBody, body, light, tint);
+      emitPart(baseKey + 1, trollHead,
+               body * glm::translate(glm::mat4(1.f), TROLL_HEAD_PIVOT) *
+                   glm::rotate(glm::mat4(1.f), m.headYaw, glm::vec3{0.f, 1.f, 0.f}) *
+                   glm::rotate(glm::mat4(1.f), nod, glm::vec3{1.f, 0.f, 0.f}),
+               light, tint);
+      emitPart(baseKey + 2, trollLeg,
+               body * glm::translate(glm::mat4(1.f), lLegPivot) * glm::rotate(glm::mat4(1.f), legSwing, glm::vec3{1.f, 0.f, 0.f}),
+               light, tint);
+      emitPart(baseKey + 3, trollLeg,
+               body * glm::translate(glm::mat4(1.f), TROLL_LEG_PIVOT) *
+                   glm::rotate(glm::mat4(1.f), -legSwing, glm::vec3{1.f, 0.f, 0.f}),
+               light, tint);
+      emitPart(baseKey + 4, trollArm, lArmM, light, tint);
+      emitPart(baseKey + 5, trollArm, rArmM, light, tint);
+
+      const bool atFire = pose == TrollPose::Grill || pose == TrollPose::Feast;
+      if (atFire || pose == TrollPose::Sleep) {
+        // Grein put down: leaning against him (grilling) / lying beside the bed (asleep).
+        glm::mat4 g = atFire ? root * glm::translate(glm::mat4(1.f), {2.4f * s, -1.25f * s, -0.4f * s}) *
+                                   glm::rotate(glm::mat4(1.f), 0.15f, glm::vec3{0.f, 0.f, 1.f}) *
+                                   glm::rotate(glm::mat4(1.f), glm::half_pi<float>(), glm::vec3{1.f, 0.f, 0.f}) * scaleM
+                             : glm::translate(glm::mat4(1.f), m.feet) *
+                                   glm::rotate(glm::mat4(1.f), m.yaw, glm::vec3{0.f, 1.f, 0.f}) *
+                                   glm::translate(glm::mat4(1.f), {-2.6f, 0.75f, 0.f}) * scaleM;
+        emitPart(baseKey + 6, trollGrein, g, light, tint);
+      } else if (m.deathTimer < 0.f) {
+        emitPart(baseKey + 6, trollGrein,
+                 rArmM * glm::translate(glm::mat4(1.f), TROLL_HAND) * glm::rotate(glm::mat4(1.f), 0.3f, glm::vec3{1.f, 0.f, 0.f}),
+                 light, tint);
+      }
+      if (pose == TrollPose::Feast)
+        emitPart(baseKey + 7, trollDrumstick,
+                 rArmM * glm::translate(glm::mat4(1.f), TROLL_HAND) * glm::rotate(glm::mat4(1.f), -0.9f, glm::vec3{1.f, 0.f, 0.f}),
+                 light, tint);
+
+      if (carrying) {
+        // The boar on its side on the ground behind him, on a rope from his left fist.
+        const glm::vec3 hand = glm::vec3(lArmM * glm::vec4(TROLL_HAND, 1.f));
+        const float wobble = 0.12f * std::sin(clock * 2.6f + m.id);
+        const glm::mat4 boarM = root * glm::translate(glm::mat4(1.f), {-1.6f * s, -0.27f, -(height * 0.17f + 2.4f)}) *
+                                glm::rotate(glm::mat4(1.f), glm::pi<float>() + wobble, glm::vec3{0.f, 1.f, 0.f}) *
+                                glm::rotate(glm::mat4(1.f), glm::half_pi<float>(), glm::vec3{0.f, 0.f, 1.f}) *
+                                glm::translate(glm::mat4(1.f), {0.f, 0.53f, 0.f});
+        emitPart(baseKey + 8, boarBody, boarM, light, tint);
+        emitPart(baseKey + 9, boarHead, boarM * glm::translate(glm::mat4(1.f), boarHeadPivot), light, tint);
+        for (int i = 0; i < 4; i++) {
+          static constexpr glm::vec3 LEGS[4] = {
+              {-0.18f, -0.32f, 0.28f}, {0.18f, -0.32f, 0.28f}, {-0.18f, -0.32f, -0.28f}, {0.18f, -0.32f, -0.28f}};
+          emitPart(baseKey + 10 + i, boarLeg, boarM * glm::translate(glm::mat4(1.f), LEGS[i]), light, tint);
+        }
+        const glm::vec3 tied = glm::vec3(boarM * glm::vec4{0.f, -0.45f, -0.5f, 1.f}); // hind legs
+        const glm::vec3 d = tied - hand;
+        const float len = glm::length(d);
+        if (len > 1e-3f)
+          emitPart(baseKey + 14, dragRope,
+                   glm::translate(glm::mat4(1.f), hand) * alignZ(d / len) * glm::scale(glm::mat4(1.f), {1.f, 1.f, len}),
+                   light, tint);
+      }
+
+      if (atFire) {
+        // The spit over the campfire in front of him: flames, the roast turning, smoke rising.
+        const glm::mat4 fire = root * glm::translate(glm::mat4(1.f), {0.f, 0.f, TROLL_GRILL_DISTANCE});
+        const glm::mat4 spit = fire * glm::translate(glm::mat4(1.f), {0.f, -TrollCave::SPIT_HEIGHT, 0.f});
+        const glm::vec4 bright{1.f, 1.f, 1.f, 1.f};
+        emitPart(baseKey + 16, spitBar, spit * glm::rotate(glm::mat4(1.f), clock * 0.9f, glm::vec3{1.f, 0.f, 0.f}), light,
+                 glm::vec4{1.f});
+        const float flick = 0.85f + 0.15f * std::sin(clock * 17.f + m.id) * std::sin(clock * 7.3f);
+        emitPart(baseKey + 17, grillFlame,
+                 fire * glm::translate(glm::mat4(1.f), {0.f, -1.0f, 0.f}) * glm::scale(glm::mat4(1.f), {1.f, flick, 1.f}),
+                 light, bright);
+        emitPart(baseKey + 18, grillFlame,
+                 fire * glm::translate(glm::mat4(1.f), {0.15f, -1.0f, 0.1f}) *
+                     glm::rotate(glm::mat4(1.f), 0.8f, glm::vec3{0.f, 1.f, 0.f}) *
+                     glm::scale(glm::mat4(1.f), {0.7f, 1.7f - flick, 0.7f}),
+                 light, bright);
+        const glm::vec3 firePos = glm::vec3(fire * glm::vec4{0.f, -1.5f, 0.f, 1.f});
+        lightsOut.push_back(Light{firePos, glm::vec3{1.f, 0.5f, 0.16f} * (0.9f * flick)});
+        if (pose == TrollPose::Grill) {
+          // Raw pink to crackling brown.
+          const glm::vec3 roast = glm::mix(glm::vec3{2.3f, 1.25f, 1.25f}, glm::vec3{1.25f, 0.8f, 0.42f}, done);
+          const glm::vec4 roastTint = glm::vec4(roast, 1.f) * tint;
+          const glm::mat4 boarM = spit * glm::rotate(glm::mat4(1.f), clock * 0.9f, glm::vec3{1.f, 0.f, 0.f}) *
+                                  glm::rotate(glm::mat4(1.f), glm::half_pi<float>(), glm::vec3{0.f, 1.f, 0.f}) *
+                                  glm::translate(glm::mat4(1.f), {0.f, 0.53f, 0.f});
+          emitPart(baseKey + 19, boarBody, boarM, light, roastTint);
+          emitPart(baseKey + 20, boarHead, boarM * glm::translate(glm::mat4(1.f), boarHeadPivot), light, roastTint);
+          for (int i = 0; i < 4; i++) {
+            static constexpr glm::vec3 LEGS[4] = {
+                {-0.18f, -0.4f, 0.3f}, {0.18f, -0.4f, 0.3f}, {-0.18f, -0.4f, -0.3f}, {0.18f, -0.4f, -0.3f}};
+            emitPart(baseKey + 21 + i, boarLeg,
+                     boarM * glm::translate(glm::mat4(1.f), LEGS[i]) *
+                         glm::rotate(glm::mat4(1.f), i < 2 ? 1.3f : -1.3f, glm::vec3{1.f, 0.f, 0.f}),
+                     light, roastTint);
+          }
+        }
+        // Smoke puffs drifting up from the fire, growing and fading (smaller) near the top.
+        const int puffs = pose == TrollPose::Grill ? 8 : 4;
+        for (int i = 0; i < puffs; i++) {
+          const float t = std::fmod(clock * 0.22f + static_cast<float>(i) / puffs, 1.f);
+          const float size = (0.35f + 0.9f * t) * (1.f - 0.6f * t * t);
+          const float drift = static_cast<float>(i) * 2.399f;
+          const glm::vec3 p{0.35f * std::sin(drift + clock * 0.4f) + 0.6f * t, -2.5f - t * 7.f,
+                            0.35f * std::cos(drift + clock * 0.3f)};
+          const float grey = 0.10f + 0.12f * t;
+          emitPart(baseKey + 32 + i, smokePuff,
+                   fire * glm::translate(glm::mat4(1.f), p) *
+                       glm::rotate(glm::mat4(1.f), drift + clock * 0.2f, glm::vec3{0.f, 1.f, 0.f}) *
+                       glm::scale(glm::mat4(1.f), glm::vec3{size}),
+                   light, glm::vec4{grey, grey, grey * 1.05f, 1.f});
+        }
+      }
+      if (trollRestPose)
+        instancesOut.push_back(EntityInstance{trollRestPose, body});
     } else {
       // WildBoar
       emitPart(baseKey + 0, boarBody, root, light, tint);

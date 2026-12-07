@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 using namespace lve;
 int main(int argc, char **argv) {
   const WorldGenerator g(argc > 1 ? std::atoi(argv[1]) : 1337);
@@ -134,6 +135,67 @@ int main(int argc, char **argv) {
                   city->centre.x, city->centre.y, city->buildings.size(), cPairs, cCompared, cMismatches);
       if (cMismatches)
         return 1;
+    }
+  }
+
+  // Trollgeir's caves: how many mountain regions got one, and every chunk pair across the nearest
+  // cave (room, tunnel and ramp cross chunk borders).
+  {
+    const auto t0 = std::chrono::steady_clock::now();
+    int caves = 0, mountainRegions = 0;
+    std::optional<TrollCave> nearest;
+    constexpr int RADIUS = 12; // regions
+    for (int rx = -RADIUS; rx < RADIUS; rx++)
+      for (int rz = -RADIUS; rz < RADIUS; rz++) {
+        const int mx = rx * TrollCave::REGION + TrollCave::REGION / 2, mz = rz * TrollCave::REGION + TrollCave::REGION / 2;
+        if (g.describeColumn(mx, mz).biome == Biome::Mountains)
+          mountainRegions++;
+        if (auto c = g.trollCaveInRegion(rx, rz)) {
+          caves++;
+          if (!nearest || glm::length(glm::vec2(c->centre)) < glm::length(glm::vec2(nearest->centre)))
+            nearest = c;
+        }
+      }
+    std::printf("troll caves: %d in %d regions (%d with mountains in the middle), planned in %.0f ms\n", caves,
+                4 * RADIUS * RADIUS, mountainRegions,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    if (nearest) {
+      const TrollCave &c = *nearest;
+      const glm::ivec2 mouth = c.cell(c.mouth + 8, 0);
+      std::printf("nearest troll cave: room %d,%d floor %d, tunnel dir %d,%d, mouth at %d (outside %d,%d), troll %.1f "
+                  "blocks\n",
+                  c.centre.x, c.centre.y, c.floor, c.dir.x, c.dir.y, c.mouth, mouth.x, mouth.y, c.trollHeight);
+      const int far = TrollCave::ROOM_RU + c.mouth + c.ramp + 1;
+      long tMismatches = 0, tCompared = 0, furnished = 0;
+      int tPairs = 0;
+      for (int cx = static_cast<int>(std::floor((c.centre.x - far) / 32.0)); cx <= static_cast<int>(std::floor((c.centre.x + far) / 32.0)); cx++)
+        for (int cz = static_cast<int>(std::floor((c.centre.y - far) / 32.0)); cz <= static_cast<int>(std::floor((c.centre.y + far) / 32.0)); cz++) {
+          auto a = g.generate(cx, cz);
+          for (auto [dx, dz] : {std::pair{1, 0}, std::pair{0, 1}, std::pair{1, 1}}) {
+            auto b = g.generate(cx + dx, cz + dz);
+            tPairs++;
+            for (int x = a->originX(); x < a->originX() + ChunkData::SIZE_X; x++)
+              for (int z = a->originZ(); z < a->originZ() + ChunkData::SIZE_Z; z++) {
+                if (!b->contains(x, z))
+                  continue;
+                for (int y = 0; y < CHUNK_SIZE_Y; y++) {
+                  tCompared++;
+                  const BlockState s = a->get(x, y, z);
+                  if (s == BlockState::HAY_BALE || s == BlockState::CAMPFIRE || isFurniture(s))
+                    furnished++;
+                  if (s != b->get(x, y, z) && tMismatches++ < 5)
+                    std::printf("troll cave mismatch at %d,%d,%d: %d vs %d\n", x, y, z, static_cast<int>(s),
+                                static_cast<int>(b->get(x, y, z)));
+                }
+              }
+          }
+        }
+      std::printf("troll cave: %d chunk pairs, %ld blocks compared, %ld mismatches (%ld furnishing blocks in overlaps)\n",
+                  tPairs, tCompared, tMismatches, furnished);
+      if (tMismatches)
+        return 1;
+    } else {
+      std::printf("no troll cave within %d regions to test\n", RADIUS);
     }
   }
 

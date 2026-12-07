@@ -26,6 +26,7 @@ namespace lve {
 // ChunkRenderSystem::renderEntities & RtScene pipelines:
 //  - BALLEFAR (underground mob with two-bone IK lighter + dynamic flame light)
 //  - WildBoar (surface wildlife)
+//  - Trollgeir (huge cave troll with his grein; drags prey home and grills it)
 //  - Remote players (articulated avatars with distinct shirt colours)
 //  - 3D dropped items (spinning, bobbing miniature blocks/items on the ground)
 class EntityRenderer {
@@ -75,6 +76,11 @@ private:
   // WildBoar parts
   std::shared_ptr<ChunkMesh> boarBody, boarHead, boarLeg, boarRestPose;
   glm::vec3 boarHeadPivot{0.f};
+
+  // Trollgeir parts (modelled 9 blocks tall, scaled per troll) + his grein, and the cave grill:
+  // spit, flames, a smoke puff (unit cube, tinted) and the rope he drags his prey with.
+  std::shared_ptr<ChunkMesh> trollBody, trollHead, trollLeg, trollArm, trollGrein, trollRestPose, trollDrumstick;
+  std::shared_ptr<ChunkMesh> spitBar, grillFlame, smokePuff, dragRope;
 
   // Remote player parts (tinted per player via EntityDraw::tint)
   std::shared_ptr<ChunkMesh> plBody, plHead, plLeg, plArm, plRestPose;
