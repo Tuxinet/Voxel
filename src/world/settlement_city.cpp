@@ -798,10 +798,95 @@ std::shared_ptr<const Settlement> SettlementIndex::planCity(int rx, int rz, cons
       lines.push_back({i * AVENUE_STEP + 85, STREET_HALF});
     }
   }
-  for (const auto &[off, hw] : lines) {
+  // --- Merged blocks: inside each avenue cell (3x3 blocks), some neighbouring blocks are joined
+  // into one bigger lot (parks, squares, big buildings) and the streets between them dropped.
+  // Avenues are never dropped (subway lines and stations run under them). The choice is a pure
+  // function of the city seed and the cell, so it varies from cell to cell and city to city.
+  const int nb = static_cast<int>(lines.size()) - 1; // blocks per axis (3 per avenue cell)
+  std::vector<int> group(static_cast<size_t>(nb * nb));
+  for (int i = 0; i < nb * nb; i++)
+    group[static_cast<size_t>(i)] = i; // block (ix, iz) = ix * nb + iz; a group is named by its first block
+  auto groupOf = [&](int ix, int iz) { return group[static_cast<size_t>(ix * nb + iz)]; };
+  auto blockOffset = [&](int i) { // block centre offset from the city centre (same for x and z)
+    return (lines[static_cast<size_t>(i)].first + lines[static_cast<size_t>(i) + 1].first) / 2;
+  };
+  auto centralParkBlock = [&](int ix, int iz) {
+    const int bx = blockOffset(ix), bz = blockOffset(iz);
+    return bx > AVENUE_STEP && bx < 2 * AVENUE_STEP && bz < -AVENUE_STEP && bz > -2 * AVENUE_STEP;
+  };
+  for (int ax = 0; ax * 3 < nb; ax++)
+    for (int az = 0; az * 3 < nb; az++) {
+      Rng mr{hashOf(ax, 6161, az, static_cast<int>(s.seed))};
+      std::vector<IRect> merges; // in local block coordinates 0..2
+      if (centralParkBlock(ax * 3 + 1, az * 3 + 1)) {
+        merges.push_back({0, 0, 2, 2}); // the central park is one big park
+      } else {
+        const float roll = mr.unit();
+        const bool alongX = mr.unit() < 0.5f;
+        auto oriented = [&](int w, int d) { // w x d blocks at a random place in the cell
+          if (!alongX)
+            std::swap(w, d);
+          const int x0 = mr.range(0, 3 - w), z0 = mr.range(0, 3 - d);
+          return IRect{x0, z0, x0 + w - 1, z0 + d - 1};
+        };
+        if (roll < 0.04f) {
+          merges.push_back({0, 0, 2, 2});
+        } else if (roll < 0.11f) {
+          merges.push_back(oriented(3, 2));
+        } else if (roll < 0.22f) {
+          merges.push_back(oriented(2, 2));
+        } else if (roll < 0.31f) {
+          merges.push_back(oriented(3, 1));
+        } else if (roll < 0.50f) {
+          merges.push_back(oriented(2, 1));
+          if (mr.unit() < 0.35f) // sometimes a second pair elsewhere in the cell
+            merges.push_back(mr.unit() < 0.5f ? oriented(2, 1) : oriented(1, 2));
+        }
+      }
+      for (const IRect &m : merges) {
+        bool free = true;
+        for (int ix = m.x0; ix <= m.x1; ix++)
+          for (int iz = m.z0; iz <= m.z1; iz++)
+            free &= groupOf(ax * 3 + ix, az * 3 + iz) == (ax * 3 + ix) * nb + az * 3 + iz;
+        if (!free)
+          continue;
+        const int root = (ax * 3 + m.x0) * nb + az * 3 + m.z0;
+        for (int ix = m.x0; ix <= m.x1; ix++)
+          for (int iz = m.z0; iz <= m.z1; iz++)
+            group[static_cast<size_t>((ax * 3 + ix) * nb + az * 3 + iz)] = root;
+      }
+    }
+
+  // Roads: avenues run the whole core; streets are split into segments between crossings and
+  // skip the stretches between two blocks of the same group.
+  for (int l = 0; l <= nb; l++) {
+    const auto [off, hw] = lines[static_cast<size_t>(l)];
     const RoadKind kind = hw == AVENUE_HALF ? RoadKind::Avenue : RoadKind::Street;
-    s.roads.push_back({{c.x + off, c.y - CITY_HALF}, {c.x + off, c.y + CITY_HALF}, hw, kind, L});
-    s.roads.push_back({{c.x - CITY_HALF, c.y + off}, {c.x + CITY_HALF, c.y + off}, hw, kind, L});
+    if (kind == RoadKind::Avenue || l == 0 || l == nb) {
+      s.roads.push_back({{c.x + off, c.y - CITY_HALF}, {c.x + off, c.y + CITY_HALF}, hw, kind, L});
+      s.roads.push_back({{c.x - CITY_HALF, c.y + off}, {c.x + CITY_HALF, c.y + off}, hw, kind, L});
+      continue;
+    }
+    for (bool alongZ : {true, false}) {
+      // The road at line l separates blocks l - 1 and l across it; span i runs beside block row i.
+      int start = 0;
+      bool open = false;
+      for (int i = 0; i <= nb; i++) {
+        const bool keep = i < nb && (alongZ ? groupOf(l - 1, i) != groupOf(l, i) : groupOf(i, l - 1) != groupOf(i, l));
+        if (keep && !open) {
+          start = i;
+          open = true;
+        } else if (!keep && open) {
+          open = false;
+          const int a = start == 0 ? -CITY_HALF : lines[static_cast<size_t>(start)].first;
+          const int b = i == nb ? CITY_HALF : lines[static_cast<size_t>(i)].first;
+          if (alongZ)
+            s.roads.push_back({{c.x + off, c.y + a}, {c.x + off, c.y + b}, hw, kind, L});
+          else
+            s.roads.push_back({{c.x + a, c.y + off}, {c.x + b, c.y + off}, hw, kind, L});
+        }
+      }
+    }
   }
 
   // Natural-water test for a rect (blocks on rivers/sea become waterfront parks).
@@ -851,11 +936,26 @@ std::shared_ptr<const Settlement> SettlementIndex::planCity(int rx, int rz, cons
     s.buildings.push_back(std::move(b));
   };
 
-  for (size_t ix = 0; ix + 1 < lines.size(); ix++) {
-    for (size_t iz = 0; iz + 1 < lines.size(); iz++) {
+  auto plazaBlock = [&](int ix, int iz) {
+    const int bx = blockOffset(ix), bz = blockOffset(iz);
+    return bx > 0 && bx < 40 && bz > 0 && bz < 40;
+  };
+  for (int ix = 0; ix < nb; ix++) {
+    for (int iz = 0; iz < nb; iz++) {
+      const int root = ix * nb + iz;
+      if (groupOf(ix, iz) != root)
+        continue; // part of a merged lot planned at its first block
+      // The group's extent (a rectangle of blocks starting here).
+      int ix1 = ix, iz1 = iz;
+      while (ix1 + 1 < nb && groupOf(ix1 + 1, iz) == root)
+        ix1++;
+      while (iz1 + 1 < nb && groupOf(ix, iz1 + 1) == root)
+        iz1++;
+      const bool merged = ix1 > ix || iz1 > iz;
+      const int blocks = (ix1 - ix + 1) * (iz1 - iz + 1);
       const IRect block{c.x + lines[ix].first + lines[ix].second + 1, c.y + lines[iz].first + lines[iz].second + 1,
-                        c.x + lines[ix + 1].first - lines[ix + 1].second - 1,
-                        c.y + lines[iz + 1].first - lines[iz + 1].second - 1};
+                        c.x + lines[ix1 + 1].first - lines[ix1 + 1].second - 1,
+                        c.y + lines[iz1 + 1].first - lines[iz1 + 1].second - 1};
       const int bx = (block.x0 + block.x1) / 2 - c.x, bz = (block.z0 + block.z1) / 2 - c.y;
       const uint32_t h = hashOf(block.x0, 11, block.z0, seed);
       const float jitter = (static_cast<float>(h % 1000) / 1000.f - 0.5f) * 0.12f;
@@ -863,12 +963,18 @@ std::shared_ptr<const Settlement> SettlementIndex::planCity(int rx, int rz, cons
       const IRect lot = block.grown(-1);
       // Door towards the avenue/street on the block's longer side nearest the centre.
       const int facingToCentre = std::abs(bx) > std::abs(bz) ? (bx > 0 ? 2 : 3) : (bz > 0 ? 0 : 1);
+      bool plaza = false, centralPark = false;
+      for (int x = ix; x <= ix1; x++)
+        for (int z = iz; z <= iz1; z++) {
+          plaza |= plazaBlock(x, z);
+          centralPark |= centralParkBlock(x, z);
+        }
       // Central plaza, central park, water.
-      if (bx > 0 && bx < 40 && bz > 0 && bz < 40) {
+      if (plaza) {
         addBuilding(BuildingType::Plaza, lot, facingToCentre, 1);
         continue;
       }
-      if (bx > AVENUE_STEP && bx < 2 * AVENUE_STEP && bz < -AVENUE_STEP && bz > -2 * AVENUE_STEP) {
+      if (centralPark) {
         addBuilding(BuildingType::Park, lot, facingToCentre, 1);
         continue;
       }
@@ -879,6 +985,51 @@ std::shared_ptr<const Settlement> SettlementIndex::planCity(int rx, int rz, cons
       const glm::ivec2 toIndustry = sideDir(industrySide);
       const float industryCoord = static_cast<float>(bx * toIndustry.x + bz * toIndustry.y) / CITY_HALF;
       const float industryLateral = static_cast<float>(std::abs(bx * toIndustry.y + bz * toIndustry.x)) / CITY_HALF;
+      const bool industry = r >= 0.5f && industryCoord > 0.72f && industryLateral < 0.5f;
+      if (merged) {
+        // Merged lots: mostly parks and squares, some big buildings for their district.
+        const uint32_t pick = (h >> 10) % 100;
+        BuildingType type = BuildingType::Park;
+        if (industry) {
+          type = pick < 70 ? BuildingType::Warehouse : (pick < 90 ? BuildingType::Factory : BuildingType::Park);
+        } else if (r < 0.25f) {
+          type = blocks >= 4 ? (pick < 55 ? BuildingType::Park : BuildingType::Plaza)
+                             : (pick < 40 ? BuildingType::Tower : (pick < 70 ? BuildingType::Plaza : BuildingType::Park));
+        } else if (r < 0.5f) {
+          type = pick < 45 ? BuildingType::Park
+                           : (pick < 65 ? BuildingType::Plaza
+                                        : (pick < 85 || blocks >= 4 ? BuildingType::MarketHall : BuildingType::Cinema));
+        } else {
+          type = pick < 70 ? BuildingType::Park : (pick < 88 ? BuildingType::School : BuildingType::Apartment);
+        }
+        switch (type) {
+        case BuildingType::Tower: {
+          const int maxStoreys = std::min(27, (236 - L - GROUND_STOREY) / UPPER_STOREY);
+          const int storeys = std::clamp(static_cast<int>(maxStoreys * (1.f - r * 2.2f)) - static_cast<int>(h % 4), 10, maxStoreys);
+          addBuilding(BuildingType::Tower, lot.grown(-2), facingToCentre, storeys);
+          break;
+        }
+        case BuildingType::School:
+          addBuilding(BuildingType::School, lot.grown(-3), facingToCentre, 3);
+          break;
+        case BuildingType::MarketHall:
+          addBuilding(BuildingType::MarketHall, lot.grown(-1), facingToCentre, 1, ShopKind::Greengrocer);
+          break;
+        case BuildingType::Apartment: {
+          // A long apartment slab along the lot's length, with a garden beside it.
+          const bool longX = lot.width() >= lot.depth();
+          const IRect slab = longX ? IRect{lot.x0, lot.z0, lot.x1, lot.z0 + 15} : IRect{lot.x0, lot.z0, lot.x0 + 15, lot.z1};
+          addBuilding(BuildingType::Apartment, slab, longX ? 0 : 2, 5 + static_cast<int>(h % 4));
+          addBuilding(BuildingType::Park, longX ? IRect{lot.x0, lot.z0 + 17, lot.x1, lot.z1} : IRect{lot.x0 + 17, lot.z0, lot.x1, lot.z1},
+                      facingToCentre, 1);
+          break;
+        }
+        default:
+          addBuilding(type, lot, facingToCentre, 1);
+          break;
+        }
+        continue;
+      }
       if (r < 0.25f) {
         // Downtown: one tower per block, taller towards the centre.
         const int maxStoreys = std::min(27, (236 - L - GROUND_STOREY) / UPPER_STOREY);
