@@ -542,22 +542,29 @@ void DeferredRenderer::rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet gl
   rtHistoryValid = true;
 
   VkDescriptorSet sets[] = {globalSet, rtSets[rtParity], materialSet, rtSceneSet};
-  auto run = [&](Pass &pass) {
+  auto run = [&](Pass &pass, const RtPush &constants) {
     pass.pipeline->bind(cmd);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.layout, 0, 4, sets, 0, nullptr);
-    vkCmdPushConstants(cmd, pass.layout, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push),
-                       &push);
+    vkCmdPushConstants(cmd, pass.layout, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(constants), &constants);
     vkCmdDispatch(cmd, groups(renderSize.width, 8), groups(renderSize.height, 8), 1);
     fullBarrier(cmd);
   };
+  // DLSS-RR accumulates over time itself. ReSTIR's temporal reuse makes the block-light noise
+  // correlated across frames (a reservoir keeps its light for many frames and the spatial pass
+  // spreads it over neighbours), so lit patches blink in and out, worst at low render resolutions,
+  // and RR keeps that instead of averaging it away. With RR, reuse only within the frame.
+  RtPush restirPush = push;
+  if (dlssRRActive())
+    restirPush.reset = 1;
   int zRestir = profiler ? profiler->beginZone(cmd, "ReSTIR") : -1;
-  run(rtRestirTemporal); // block-light reservoirs: fresh + last frame's
-  run(rtRestirSpatial);  // + neighbours'
+  run(rtRestirTemporal, restirPush); // block-light reservoirs: fresh + last frame's
+  run(rtRestirSpatial, restirPush);  // + neighbours'
   if (profiler)
     profiler->endZone(cmd, zRestir);
 
   int zTrace = profiler ? profiler->beginZone(cmd, "RT trace") : -1;
-  run(rtTrace);
+  run(rtTrace, push);
   if (profiler)
     profiler->endZone(cmd, zTrace);
 
@@ -565,22 +572,22 @@ void DeferredRenderer::rayTracedLighting(VkCommandBuffer cmd, VkDescriptorSet gl
     // Compose noisy HDR colour + normals/roughness + sky motion; translucent draws on top next,
     // then runDLSS() runs DLSS Ray Reconstruction into display-res `hdr`.
     int zPrep = profiler ? profiler->beginZone(cmd, "RR prep") : -1;
-    run(rrPrep);
+    run(rrPrep, push);
     if (profiler)
       profiler->endZone(cmd, zPrep);
     return;
   }
   int zDenoise = profiler ? profiler->beginZone(cmd, "RT denoise+resolve") : -1;
-  run(rtTemporal);
+  run(rtTemporal, push);
   constexpr int ATROUS_ITERATIONS = 4; // even: the result ends in filterB
   if (rt.denoise) {
     for (int i = 0; i < ATROUS_ITERATIONS; i++) {
       push.iteration = i;
-      run(rtAtrous);
+      run(rtAtrous, push);
     }
     push.source = 1;
   }
-  run(rtResolve);
+  run(rtResolve, push);
   if (profiler)
     profiler->endZone(cmd, zDenoise);
 }
