@@ -1,5 +1,7 @@
 #include "rt_scene.hpp"
 
+#include <iostream>
+
 // std
 #include <algorithm>
 #include <cstdlib>
@@ -161,6 +163,7 @@ void RtScene::buildBlases(VkCommandBuffer cmd, const std::vector<LveChunk *> &ch
     const auto cutout = chunk->getModel(RenderLayer::Cutout);
     const auto translucent = chunk->getTranslucent().geometry;
     const bool hasTranslucent = translucent && translucent->blasIndices;
+    const uint64_t previousGeneration = chunk->rtBlasGeneration;
     chunk->rtBlasGeneration = chunk->modelGeneration;
     changed = true;
     if (!solid && !cutout && !hasTranslucent) {
@@ -216,10 +219,20 @@ void RtScene::buildBlases(VkCommandBuffer cmd, const std::vector<LveChunk *> &ch
     VkAccelerationStructureBuildSizesInfoKHR sizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
     lveDevice.rt().getBuildSizes(lveDevice.device(), VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &b.info,
                                  maxPrimitives, &sizes);
-    b.blas->buffer = std::make_unique<LveBuffer>(
-        lveDevice, sizes.accelerationStructureSize, 1,
-        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    try {
+      b.blas->buffer = std::make_unique<LveBuffer>(
+          lveDevice, sizes.accelerationStructureSize, 1,
+          VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    } catch (const std::exception &e) {
+      // Out of memory (or similar): keep the old BLAS, retry on a later frame instead of crashing.
+      chunk->rtBlasGeneration = previousGeneration;
+      pending++;
+      static int reported = 0;
+      if (reported++ < 3)
+        std::cerr << "RtScene: BLAS allocation failed, retrying later: " << e.what() << std::endl;
+      break;
+    }
     VkAccelerationStructureCreateInfoKHR create{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
     create.buffer = b.blas->buffer->getBuffer();
     create.size = sizes.accelerationStructureSize;
@@ -235,9 +248,19 @@ void RtScene::buildBlases(VkCommandBuffer cmd, const std::vector<LveChunk *> &ch
     return;
 
   // One scratch buffer for the whole batch; it lives until the GPU is done with this frame.
-  auto scratch = std::make_shared<LveBuffer>(lveDevice, scratchTotal, 1,
-                                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, lveDevice.scratchAlignment());
+  std::shared_ptr<LveBuffer> scratch;
+  try {
+    scratch = std::make_shared<LveBuffer>(lveDevice, scratchTotal, 1,
+                                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, lveDevice.scratchAlignment());
+  } catch (const std::exception &e) {
+    for (Build &b : builds)
+      b.chunk->rtBlasGeneration = 0; // rebuild later (the new BLASes were never used)
+    static int reported = 0;
+    if (reported++ < 3)
+      std::cerr << "RtScene: scratch allocation failed, retrying later: " << e.what() << std::endl;
+    return;
+  }
   const VkDeviceAddress scratchAddress = scratch->deviceAddress();
   std::vector<VkAccelerationStructureBuildGeometryInfoKHR> infos;
   std::vector<const VkAccelerationStructureBuildRangeInfoKHR *> ranges;

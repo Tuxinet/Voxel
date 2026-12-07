@@ -171,6 +171,12 @@ public:
   std::atomic<bool> dirtyMesh{true};
   // Remesh ahead of queued work (set with dirtyMesh after a block edit, so it feels instant).
   std::atomic<bool> urgentMesh{false};
+  // Interior level of detail: indoor furniture (Boxes blocks with little sky light) is only meshed
+  // for chunks within this many blocks of the camera. The render system remeshes chunks that
+  // cross it (with some hysteresis) when they have any interiors.
+  static constexpr float INTERIOR_DETAIL_RADIUS = 160.f;
+  std::atomic<bool> meshedInteriors{false}; // the current mesh includes indoor furniture
+  std::atomic<bool> hasInteriors{false};    // the chunk has indoor furniture at all
 
   // Vertical extent (chunk-local y, inclusive) of the current meshes, for frustum culling.
   // Published together with the models; the full height until the first mesh lands.

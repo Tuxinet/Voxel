@@ -150,6 +150,12 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   const LightVolume &light = *volume;
   auto getBlock = [&light](int32_t x, int32_t y, int32_t z) { return light.get(x, y, z); };
 
+  // Indoor furniture only for chunks near the camera (see INTERIOR_DETAIL_RADIUS).
+  constexpr uint8_t INDOOR_SKY_LIGHT = 12;
+  const glm::vec2 chunkCentre{static_cast<float>(global_x + CHUNK_SIZE_X / 2), static_cast<float>(global_z + CHUNK_SIZE_Z / 2)};
+  const bool withInteriors = glm::length(chunkCentre - glm::vec2{cameraWorld.x, cameraWorld.z}) <= INTERIOR_DETAIL_RADIUS;
+  bool indoorBoxes = false;
+
   // Blocks that darken corners next to them (voxel ambient occlusion).
   auto occludes = [&](int32_t x, int32_t y, int32_t z) {
     const BlockProperties &p = blockProperties(getBlock(x, y, z));
@@ -374,10 +380,17 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
         }
 
         if (props.shape == BlockShape::Boxes) {
-          // Furniture & fixtures: every face of each box (they're small; no culling), lit by the
-          // block's own cell. Each box has its own tile, tint and material (lamp arms use steel's
-          // so only the lamp head glows).
+          // Furniture & fixtures: the faces of each box, lit by the block's own cell. Each box has
+          // its own tile, tint and material (lamp arms use steel's so only the lamp head glows).
           const LightVolume::Level l = light.lightAt(x, y, z);
+          // Interior level of detail: indoor furniture (little sky light) of chunks far from the
+          // camera isn't meshed. A city has thousands of desks, beds and chairs per chunk (~3 MB
+          // of vertices downtown) that nobody can see from outside.
+          if (l.sky < INDOOR_SKY_LIGHT) {
+            indoorBoxes = true;
+            if (!withInteriors)
+              continue;
+          }
           const glm::vec4 level = glm::vec4{l.sky, l.r, l.g, l.b} / 15.f;
           const float jitter = 0.96f + 0.04f * blockNoise(x, y, z);
           // Solid geometry lives in the per-section buckets (section culling), like cube faces.
@@ -393,10 +406,23 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
           auto &out = *outPtr;
           const int order[6] = {0, 1, 2, 0, 4, 1};
           const int orderFlip[6] = {0, 2, 1, 0, 1, 4};
+          // Faces on the cell boundary against an opaque full block (backs against walls,
+          // bottoms on floors) are hidden.
+          bool covered[6];
+          for (size_t i = 0; i < FACES.size(); i++) {
+            const BlockProperties &n = blockProperties(getBlock(x + FACES[i].dx, y + FACES[i].dy, z + FACES[i].dz));
+            covered[i] = n.shape == BlockShape::Cube && n.layer == RenderLayer::Solid && n.lightOpacity >= 15;
+          }
           for (const ShapeBox &box : blockBoxes(state)) {
             const glm::vec4 tint{glm::vec3(props.tint) * box.tint * jitter, 1.f};
             for (size_t i = 0; i < FACES.size(); i++) {
               const FaceInfo &f = FACES[i];
+              if (covered[i]) {
+                const float edge = f.dx > 0 ? box.hi.x : f.dx < 0 ? -box.lo.x : f.dy > 0 ? box.hi.y : f.dy < 0 ? -box.lo.y
+                                   : f.dz > 0 ? box.hi.z : -box.lo.z;
+                if (edge >= 0.5f - 1e-4f)
+                  continue;
+              }
               const bool flipWinding = (f.face == Face::Bottom || f.face == Face::Right || f.face == Face::Tail);
               const int *idx = flipWinding ? orderFlip : order;
               for (int k = 0; k < 6; k++) {
@@ -541,9 +567,14 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
     solidVerts.insert(solidVerts.end(), solidSections[sec].begin(), solidSections[sec].end());
   }
 
+  hasInteriors = indoorBoxes;
+  meshedInteriors = withInteriors;
+
   // Empty layers get no model. Old models keep being drawn until the swap in onReady.
   UploadBatch batch;
   LayerModels models{};
+  TranslucentDraw translucent{};
+  try {
   for (size_t layer = 0; layer < RENDER_LAYER_COUNT; layer++) {
     if (!layerVertices[layer].empty())
       models[layer] = ChunkMesh::create(lveDevice, layerVertices[layer], batch);
@@ -564,7 +595,6 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
 
   // Sorted for the camera position at enqueue time, so a fresh mesh never shows
   // an unsorted frame. The render system re-sorts as the camera moves.
-  TranslucentDraw translucent{};
   if (!translucentVertices.empty()) {
     auto geometry = std::make_shared<TranslucentGeometry>();
     geometry->vertices = ChunkMesh::create(lveDevice, translucentVertices, batch);
@@ -587,6 +617,16 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
     translucent.indices = LveModel::createIndexBuffer(lveDevice, indices, &batch);
     translucent.indexCount = static_cast<uint32_t>(indices.size());
     translucent.geometry = std::move(geometry);
+  }
+  } catch (const std::exception &e) {
+    // Out of GPU memory (or similar): keep the current mesh and try again later, instead of
+    // taking the whole game down from a worker thread.
+    static std::atomic<int> reported{0};
+    if (reported++ < 3)
+      std::cerr << "Chunk mesh upload failed, retrying later: " << e.what() << std::endl;
+    dirtyMesh = true;
+    hasStartedThread = false;
+    return;
   }
 
   batch.onReady = [self = shared_from_this(), models = std::move(models), translucent = std::move(translucent),
