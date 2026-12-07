@@ -26,6 +26,7 @@ namespace lve {
 // ChunkRenderSystem::renderEntities & RtScene pipelines:
 //  - BALLEFAR (underground mob with two-bone IK lighter + dynamic flame light)
 //  - WildBoar (surface wildlife)
+//  - Pogo-Dogo (a dog on a pogo stick, bouncing around cities)
 //  - Remote players (articulated avatars with distinct shirt colours)
 //  - 3D dropped items (spinning, bobbing miniature blocks/items on the ground)
 class EntityRenderer {
@@ -75,6 +76,10 @@ private:
   // WildBoar parts
   std::shared_ptr<ChunkMesh> boarBody, boarHead, boarLeg, boarRestPose;
   glm::vec3 boarHeadPivot{0.f};
+
+  // Pogo-Dogo parts: the stick (foot, spring scaled by the squash, the rest riding on it) and the dog
+  std::shared_ptr<ChunkMesh> pogoFoot, pogoSpring, pogoUpper, dogBody, dogHead, dogEar, dogTail;
+  std::shared_ptr<ChunkMesh> pogoUpperRt, dogBodyRt, dogHeadRt; // slightly inset copies for ray tracing
 
   // Remote player parts (tinted per player via EntityDraw::tint)
   std::shared_ptr<ChunkMesh> plBody, plHead, plLeg, plArm, plRestPose;

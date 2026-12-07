@@ -97,6 +97,90 @@ constexpr glm::vec3 BOAR_DARK{0.11f, 0.06f, 0.035f};
 constexpr glm::vec3 BOAR_SNOUT{0.52f, 0.30f, 0.26f};
 constexpr glm::vec3 BOAR_TUSK{0.82f, 0.78f, 0.68f};
 
+// Pogo-Dogo linear colours.
+constexpr glm::vec3 DOG_FUR{0.52f, 0.30f, 0.10f};
+constexpr glm::vec3 DOG_LIGHT{0.86f, 0.78f, 0.62f};
+constexpr glm::vec3 DOG_DARK{0.16f, 0.08f, 0.03f};
+constexpr glm::vec3 DOG_NOSE{0.02f, 0.015f, 0.015f};
+constexpr glm::vec3 DOG_TONGUE{0.85f, 0.22f, 0.28f};
+constexpr glm::vec3 COLLAR{0.06f, 0.20f, 0.70f};
+constexpr glm::vec3 POGO_RED{0.70f, 0.04f, 0.03f};
+constexpr glm::vec3 RUBBER{0.03f, 0.03f, 0.035f};
+
+// Pogo-Dogo model (feet = the stick's tip at the origin, -Y up, facing +z). The dog stands on the
+// foot pegs behind the stick, front paws on the handlebar.
+constexpr float POGO_SPRING_TOP = -0.36f; // spring from the rubber foot (-0.06) up to here
+constexpr float POGO_TRAVEL = 0.18f;      // how far the stick's upper part sinks at full squash
+constexpr glm::vec3 DOG_NECK{0.f, -1.0f, -0.15f};
+constexpr glm::vec3 DOG_TAIL{0.f, -0.58f, -0.31f};
+constexpr glm::vec3 DOG_EAR_L{-0.13f, -0.24f, -0.02f}; // in head space
+constexpr glm::vec3 DOG_EAR_R{0.13f, -0.24f, -0.02f};
+
+// Pogo-Dogo boxes go through this: the ray-traced copies are inset (shrunk on every side) so
+// shadow rays leaving the raster surface don't hit the dog's own coplanar RT faces (acne streaks).
+float pogoInset = 0.f;
+void pogoBox(std::vector<ChunkVertex> &v, glm::vec3 lo, glm::vec3 hi, glm::vec3 tint) {
+  const glm::vec3 in = glm::min(glm::vec3(pogoInset), (hi - lo) * 0.25f);
+  appendBox(v, lo + in, hi - in, tint);
+}
+
+void pogoFootBoxes(std::vector<ChunkVertex> &v) {
+  pogoBox(v, {-0.045f, -0.07f, -0.045f}, {0.045f, 0.f, 0.045f}, RUBBER);
+  pogoBox(v, {-0.025f, -0.12f, -0.025f}, {0.025f, -0.06f, 0.025f}, CHROME);
+}
+void pogoSpringBoxes(std::vector<ChunkVertex> &v) {
+  // Coils: alternating wide chrome rings and the thin rod inside.
+  pogoBox(v, {-0.02f, POGO_SPRING_TOP + 0.004f, -0.02f}, {0.02f, -0.065f, 0.02f}, WORK_GREY);
+  for (int i = 0; i < 5; i++) {
+    const float y0 = -0.06f - (i + 0.25f) * 0.06f;
+    pogoBox(v, {-0.055f, y0 - 0.025f, -0.055f}, {0.055f, y0, 0.055f}, CHROME);
+  }
+}
+void pogoUpperBoxes(std::vector<ChunkVertex> &v) {
+  pogoBox(v, {-0.05f, -1.015f, -0.05f}, {0.05f, POGO_SPRING_TOP, 0.05f}, POGO_RED);        // tube
+  pogoBox(v, {-0.055f, -0.48f, -0.055f}, {0.055f, POGO_SPRING_TOP - 0.006f, 0.055f}, WORK_GREY); // collar
+  pogoBox(v, {-0.22f, -0.43f, -0.035f}, {0.22f, -0.39f, 0.035f}, WORK_GREY);              // peg bar
+  pogoBox(v, {-0.23f, -0.445f, -0.07f}, {-0.09f, -0.425f, 0.05f}, RUBBER);                // peg pads
+  pogoBox(v, {0.09f, -0.445f, -0.07f}, {0.23f, -0.425f, 0.05f}, RUBBER);
+  pogoBox(v, {-0.24f, -1.04f, -0.025f}, {0.24f, -1.0f, 0.025f}, CHROME);                  // handlebar
+  pogoBox(v, {-0.27f, -1.05f, -0.035f}, {-0.16f, -0.99f, 0.035f}, RUBBER);                // grips
+  pogoBox(v, {0.16f, -1.05f, -0.035f}, {0.27f, -0.99f, 0.035f}, RUBBER);
+}
+void dogBodyBoxes(std::vector<ChunkVertex> &v) {
+  pogoBox(v, {-0.14f, -1.0f, -0.32f}, {0.14f, -0.5f, -0.08f}, DOG_FUR);         // torso, sitting up
+  pogoBox(v, {-0.09f, -0.92f, -0.09f}, {0.09f, -0.6f, -0.065f}, DOG_LIGHT);     // chest
+  pogoBox(v, {-0.145f, -1.02f, -0.29f}, {0.145f, -0.96f, -0.06f}, COLLAR);      // collar
+  pogoBox(v, {-0.025f, -0.985f, -0.065f}, {0.025f, -0.945f, -0.045f}, HIVIS_YELLOW); // tag
+  for (const float x : {-0.12f, 0.12f}) {
+    const float s = x < 0.f ? -1.f : 1.f;
+    pogoBox(v, {x - 0.06f, -0.66f, -0.30f}, {x + 0.06f, -0.48f, -0.10f}, DOG_FUR);   // thigh
+    pogoBox(v, {x - 0.045f, -0.52f, -0.16f}, {x + 0.045f, -0.458f, -0.04f}, DOG_FUR); // hock
+    pogoBox(v, {x - 0.052f, -0.478f, -0.085f}, {x + 0.052f, -0.449f, 0.04f}, DOG_LIGHT); // paw on the peg
+    // Front leg from the shoulder to the grip.
+    pogoBox(v, {x - 0.045f, -0.955f, -0.14f}, {x + 0.045f, -0.88f, -0.03f}, DOG_FUR);
+    pogoBox(v, {s * 0.13f - 0.042f, -1.06f, -0.06f}, {s * 0.13f + 0.042f, -0.935f, 0.025f}, DOG_FUR);
+    pogoBox(v, {s * 0.21f - 0.053f, -1.083f, -0.048f}, {s * 0.21f + 0.053f, -1.028f, 0.052f}, DOG_LIGHT);
+  }
+}
+void dogHeadBoxes(std::vector<ChunkVertex> &v) {
+  pogoBox(v, {-0.13f, -0.28f, -0.12f}, {0.13f, 0.f, 0.14f}, DOG_FUR);
+  pogoBox(v, {-0.075f, -0.13f, 0.13f}, {0.075f, -0.01f, 0.30f}, DOG_LIGHT);  // muzzle
+  pogoBox(v, {-0.035f, -0.14f, 0.29f}, {0.035f, -0.08f, 0.32f}, DOG_NOSE);   // nose
+  pogoBox(v, {-0.035f, -0.02f, 0.2f}, {0.035f, 0.07f, 0.26f}, DOG_TONGUE);   // tongue out
+  pogoBox(v, {-0.10f, -0.2f, 0.13f}, {-0.045f, -0.145f, 0.15f}, EYES);
+  pogoBox(v, {0.045f, -0.2f, 0.13f}, {0.10f, -0.145f, 0.15f}, EYES);
+  pogoBox(v, {-0.06f, -0.29f, -0.02f}, {0.06f, -0.27f, 0.1f}, DOG_LIGHT);    // blaze on the forehead
+}
+void dogEarBoxes(std::vector<ChunkVertex> &v) {
+  // Floppy ear hanging from its pivot (top of the head side).
+  pogoBox(v, {-0.03f, -0.03f, -0.07f}, {0.03f, 0.2f, 0.07f}, DOG_DARK);
+}
+void dogTailBoxes(std::vector<ChunkVertex> &v) {
+  pogoBox(v, {-0.035f, -0.03f, -0.16f}, {0.035f, 0.03f, 0.f}, DOG_FUR);
+  pogoBox(v, {-0.03f, -0.2f, -0.2f}, {0.03f, -0.02f, -0.12f}, DOG_FUR);
+  pogoBox(v, {-0.032f, -0.26f, -0.205f}, {0.032f, -0.19f, -0.135f}, DOG_LIGHT);
+}
+
 void bfHeadBoxes(std::vector<ChunkVertex> &v, glm::vec3 o) {
   appendBox(v, o + glm::vec3{-0.225f, -0.45f, -0.225f}, o + glm::vec3{0.225f, 0.f, 0.225f}, SKIN_COLOUR);
   appendBox(v, o + glm::vec3{-0.23f, -0.2f, 0.12f}, o + glm::vec3{0.23f, 0.06f, 0.29f}, BEARD);
@@ -344,6 +428,43 @@ EntityRenderer::EntityRenderer(LveDevice &device, LveUploadQueue &uploadQueue)
     appendBox(v, {-0.28f, -0.78f, -0.44f}, {0.28f, -0.28f, 0.44f}, BOAR_FUR);
     appendBox(v, {-0.22f, -0.80f, 0.36f}, {0.22f, -0.40f, 0.74f}, BOAR_FUR);
     boarRestPose = uploadPart(v);
+  }
+
+  // --- Pogo-Dogo ---
+  {
+    std::vector<ChunkVertex> v;
+    pogoFootBoxes(v);
+    pogoFoot = uploadPart(v);
+    v.clear();
+    pogoSpringBoxes(v);
+    pogoSpring = uploadPart(v);
+    v.clear();
+    pogoUpperBoxes(v);
+    pogoUpper = uploadPart(v);
+    v.clear();
+    dogBodyBoxes(v);
+    dogBody = uploadPart(v);
+    v.clear();
+    dogHeadBoxes(v);
+    dogHead = uploadPart(v);
+    v.clear();
+    dogEarBoxes(v);
+    dogEar = uploadPart(v);
+    v.clear();
+    dogTailBoxes(v);
+    dogTail = uploadPart(v);
+
+    pogoInset = 0.012f;
+    v.clear();
+    pogoUpperBoxes(v);
+    pogoUpperRt = uploadPart(v);
+    v.clear();
+    dogBodyBoxes(v);
+    dogBodyRt = uploadPart(v);
+    v.clear();
+    dogHeadBoxes(v);
+    dogHeadRt = uploadPart(v);
+    pogoInset = 0.f;
   }
 
   // --- Remote Player Avatar (bright torso/arms so per-player tint colours shirt cleanly) ---
@@ -944,6 +1065,64 @@ void EntityRenderer::build(LveWorld &world, const std::vector<MobSnapshot> &mobs
       }
       if (plRestPose && distSq < 80.f * 80.f)
         instancesOut.push_back(EntityInstance{plRestPose, vRoot});
+    } else if (m.kind == MobKind::PogoDogo) {
+      // The whole rig tilts about the stick's tip: forward lean (into the hop) and a little roll
+      // wobble; the spring squashes on landings and everything above it sinks with it.
+      const float squash = std::clamp(m.lighterRaise, 0.f, 1.f);
+      const float wobble = m.deathTimer < 0.f ? std::sin(m.walkPhase * 0.5f) * 0.06f : 0.f;
+      // Frontflip: one forward turn about the middle of the dog, finished just before landing.
+      glm::mat4 flip(1.f);
+      if (m.pose > 0 && m.deathTimer < 0.f) {
+        const float q = std::clamp((m.pose - 1) / 254.f * 1.12f, 0.f, 1.f);
+        constexpr glm::vec3 FLIP_PIVOT{0.f, -0.75f, 0.f};
+        flip = glm::translate(glm::mat4(1.f), FLIP_PIVOT) *
+               glm::rotate(glm::mat4(1.f), -glm::two_pi<float>() * (q * q * (3.f - 2.f * q)), glm::vec3{1.f, 0.f, 0.f}) *
+               glm::translate(glm::mat4(1.f), -FLIP_PIVOT);
+      }
+      const glm::mat4 rig = root * flip * glm::rotate(glm::mat4(1.f), -m.lean, glm::vec3{1.f, 0.f, 0.f}) *
+                            glm::rotate(glm::mat4(1.f), wobble, glm::vec3{0.f, 0.f, 1.f});
+      emitPart(baseKey + 0, pogoFoot, rig, light, tint);
+      const float springLen = -0.06f - POGO_SPRING_TOP;
+      const float springScale = (springLen - POGO_TRAVEL * squash) / springLen;
+      emitPart(baseKey + 1, pogoSpring,
+               rig * glm::translate(glm::mat4(1.f), {0.f, -0.06f, 0.f}) *
+                   glm::scale(glm::mat4(1.f), {1.f, springScale, 1.f}) *
+                   glm::translate(glm::mat4(1.f), {0.f, 0.06f, 0.f}),
+               light, tint);
+      const glm::mat4 upper = rig * glm::translate(glm::mat4(1.f), {0.f, POGO_TRAVEL * squash, 0.f});
+      emitPart(baseKey + 2, pogoUpper, upper, light, tint);
+      // The dog crouches a bit more than the stick sinks, and leans into the push.
+      constexpr glm::vec3 HIP{0.f, -0.5f, -0.2f};
+      const glm::mat4 body = upper * glm::translate(glm::mat4(1.f), glm::vec3{0.f, 0.05f * squash, 0.f} + HIP) *
+                             glm::rotate(glm::mat4(1.f), -0.12f * squash, glm::vec3{1.f, 0.f, 0.f}) *
+                             glm::translate(glm::mat4(1.f), -HIP);
+      emitPart(baseKey + 3, dogBody, body, light, tint);
+      const glm::mat4 head = body * glm::translate(glm::mat4(1.f), DOG_NECK) *
+                             glm::rotate(glm::mat4(1.f), m.headYaw, glm::vec3{0.f, 1.f, 0.f}) *
+                             glm::rotate(glm::mat4(1.f), -0.25f * squash, glm::vec3{1.f, 0.f, 0.f}); // nods on landing
+      emitPart(baseKey + 4, dogHead, head, light, tint);
+      // Ears flap up in the air and flop down on landing.
+      const float flap = 0.25f + 0.3f * std::sin(m.walkPhase) * (1.f - squash) - 0.2f * squash;
+      emitPart(baseKey + 5, dogEar,
+               head * glm::translate(glm::mat4(1.f), DOG_EAR_L) *
+                   glm::rotate(glm::mat4(1.f), flap, glm::vec3{0.f, 0.f, 1.f}),
+               light, tint);
+      emitPart(baseKey + 6, dogEar,
+               head * glm::translate(glm::mat4(1.f), DOG_EAR_R) *
+                   glm::rotate(glm::mat4(1.f), -flap, glm::vec3{0.f, 0.f, 1.f}),
+               light, tint);
+      const float wag = std::sin(m.walkPhase * 2.3f) * 0.6f;
+      emitPart(baseKey + 7, dogTail,
+               body * glm::translate(glm::mat4(1.f), DOG_TAIL) *
+                   glm::rotate(glm::mat4(1.f), wag, glm::vec3{0.f, 1.f, 0.f}),
+               light, tint);
+      // Ray tracing gets the posed parts too (inset copies: a rest-pose mesh, or one exactly on the
+      // raster surfaces, would shadow them in streaks).
+      if (pogoUpperRt) {
+        instancesOut.push_back(EntityInstance{pogoUpperRt, upper});
+        instancesOut.push_back(EntityInstance{dogBodyRt, body});
+        instancesOut.push_back(EntityInstance{dogHeadRt, head});
+      }
     } else {
       // WildBoar
       emitPart(baseKey + 0, boarBody, root, light, tint);

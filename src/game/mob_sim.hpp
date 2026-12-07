@@ -20,6 +20,7 @@ enum class MobKind : uint8_t {
   BallefarWelder = 2,
   BallefarMechanic = 3,
   Villager = 4, // simulated by VillagerSim, not MobSim
+  PogoDogo = 5,  // a dog bouncing around a city on a pogo stick (at most one per city)
 };
 
 struct MobPlayerTarget {
@@ -45,10 +46,11 @@ struct MobSnapshot {
   float walkPhase = 0.f;
   float hurtTimer = 0.f;
   float deathTimer = -1.f;
-  float lighterRaise = 0.f; // 0..1 (BALLEFAR lighter / Welder arc / Mechanic wrench swing)
+  float lighterRaise = 0.f; // 0..1 (BALLEFAR lighter / Welder arc / Mechanic wrench swing / Pogo-Dogo spring squash)
+  float lean = 0.f;         // Pogo-Dogo: forward tilt of the stick (radians)
   float health = 10.f;
   uint32_t variant = 0; // villagers: look seed + role (villager_look.hpp)
-  uint8_t pose = 0;     // villagers: VillagerPose
+  uint8_t pose = 0;     // villagers: VillagerPose; Pogo-Dogo: frontflip progress 1..255 (0 = not flipping)
 };
 
 // Headless Vulkan-free mob simulation running on GameServer.
@@ -59,6 +61,8 @@ public:
   static constexpr float BALLEFAR_HEIGHT = 1.8f;
   static constexpr float BOAR_WIDTH = 0.85f;
   static constexpr float BOAR_HEIGHT = 0.9f;
+  static constexpr float POGO_WIDTH = 0.6f;
+  static constexpr float POGO_HEIGHT = 1.45f;
 
   void update(float dt, ServerWorld &world, const std::vector<MobPlayerTarget> &players, float daylightNow,
               std::vector<MobAttackEvent> *attacksOut = nullptr);
@@ -78,8 +82,12 @@ public:
   std::vector<MobSnapshot> snapshots() const;
   size_t count() const { return mobs.size(); }
 
-  static float widthOf(MobKind kind) { return kind == MobKind::WildBoar ? BOAR_WIDTH : BALLEFAR_WIDTH; }
-  static float heightOf(MobKind kind) { return kind == MobKind::WildBoar ? BOAR_HEIGHT : BALLEFAR_HEIGHT; }
+  static float widthOf(MobKind kind) {
+    return kind == MobKind::WildBoar ? BOAR_WIDTH : kind == MobKind::PogoDogo ? POGO_WIDTH : BALLEFAR_WIDTH;
+  }
+  static float heightOf(MobKind kind) {
+    return kind == MobKind::WildBoar ? BOAR_HEIGHT : kind == MobKind::PogoDogo ? POGO_HEIGHT : BALLEFAR_HEIGHT;
+  }
   static const char *displayName(MobKind kind);
 
 private:
@@ -108,9 +116,22 @@ private:
     bool onGround = false;
     bool blocked = false;
     uint32_t rng = 1;
+    // Pogo-Dogo: the city it belongs to (cityKey != 0) and its street grid, which it stays on;
+    // time spent on the ground in the current bounce (spring compressing, then launching) and
+    // the smoothed tilt of the stick.
+    uint64_t cityKey = 0;
+    IRect cityCore{};
+    float pogoGround = 0.f;
+    float pogoSquash = 0.f;
+    float lean = 0.f;
+    float flipTime = -1.f; // >= 0 while doing a frontflip (seconds since take-off)
+    float flipCooldown = 0.f;
   };
 
   void trySpawn(ServerWorld &world, const std::vector<MobPlayerTarget> &players, float daylight);
+  // At most one Pogo-Dogo per city: spawns one on a street of a city near `anchor` that has none.
+  bool trySpawnPogoDogo(ServerWorld &world, glm::vec3 anchor, const std::vector<MobPlayerTarget> &players);
+  void thinkPogoDogo(Mob &mob, float dt, ServerWorld &world);
   float brightness(ServerWorld &world, glm::ivec3 cell, float daylight) const;
   float lighterRaise(const Mob &mob) const;
   void think(Mob &mob, float dt, ServerWorld &world, const std::vector<MobPlayerTarget> &players,
