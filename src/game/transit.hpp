@@ -56,6 +56,8 @@ struct TransitRoute {
   int cars = 1;
   float carLength = 9.f;
   float carWidth = 3.f;
+  // Timetable offset (seconds): routes sharing tracks, runways or platforms don't run in lockstep.
+  double phase = 0.0;
 
   // Derived by build().
   std::vector<float> cumulative; // distance at each point

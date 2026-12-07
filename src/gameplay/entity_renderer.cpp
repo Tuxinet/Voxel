@@ -743,8 +743,9 @@ EntityRenderer::EntityRenderer(LveDevice &device, LveUploadQueue &uploadQueue)
       // Under-wing jet engine nacelle
       const float ex0 = sx > 0.f ? 4.4f : -6.0f;
       const float ex1 = sx > 0.f ? 6.0f : -4.4f;
-      appendBox(pv, {ex0, -0.68f, -11.6f}, {ex1, 0.22f, -8.2f}, engineDark);
-      appendBox(pv, {ex0 + 0.15f, -0.52f, -8.2f}, {ex1 - 0.15f, 0.08f, -7.95f}, silver);
+      // (hangs from the wing, clear of the ground: wheels end at y = 0, +y is down)
+      appendBox(pv, {ex0, -0.68f, -11.6f}, {ex1, -0.06f, -8.2f}, engineDark);
+      appendBox(pv, {ex0 + 0.15f, -0.56f, -8.2f}, {ex1 - 0.15f, -0.16f, -7.95f}, silver);
     }
     // Landing gear wheels
     appendBox(pv, {-0.30f, -0.36f, -2.0f}, {0.30f, 0.0f, -1.2f}, tyreBlack);

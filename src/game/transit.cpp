@@ -91,7 +91,7 @@ float TransitRoute::runDistance(const Run &r, float t) const {
 }
 
 float TransitRoute::distanceAt(double t, int v, int *stopOut) const {
-  const double shifted = t + static_cast<double>(v) * cycle / std::max(vehicles, 1);
+  const double shifted = t + phase + static_cast<double>(v) * cycle / std::max(vehicles, 1);
   const float x = static_cast<float>(shifted - std::floor(shifted / cycle) * cycle);
   for (size_t i = 0; i < stops.size(); i++) {
     const float ds = dwellStart[i];
@@ -132,7 +132,7 @@ double TransitRoute::nextDeparture(double t, int stop, int *vehicleOut) const {
   const double period = cycle;
   for (int v = 0; v < std::max(vehicles, 1); v++) {
     // Vehicle v leaves `stop` when (t + v * cycle / N) mod cycle == runs[stop].start.
-    const double offset = static_cast<double>(v) * period / std::max(vehicles, 1);
+    const double offset = phase + static_cast<double>(v) * period / std::max(vehicles, 1);
     const double base = runs[static_cast<size_t>(stop)].start - offset;
     const double k = std::ceil((t - base) / period);
     const double when = base + k * period;
@@ -233,12 +233,18 @@ void TransitNetwork::addCityRoutes(int rx, int rz) {
     if (!cityA || !cityB)
       continue;
     // Train: platform centre A -> line -> platform centre B, back on the other track.
+    // The middle of the platform of the line's lane (its tracks are shifted across per lane).
     auto platformCentre = [](const Settlement &c, glm::vec3 trackStart) {
       for (const auto &t : c.terminals)
-        if (std::abs(t.trackStart.x - static_cast<int>(trackStart.x)) <= 2 &&
-            std::abs(t.trackStart.y - static_cast<int>(trackStart.z)) <= 2) {
+        for (int lane = 0; lane < t.lanes; lane++) {
+          const bool alongX = t.direction >= 2;
+          const int shift = Settlement::RailTerminal::RAIL_LANE_STEP * lane;
+          const glm::ivec2 ts = t.trackStart + (alongX ? glm::ivec2{0, shift} : glm::ivec2{shift, 0});
+          if (std::abs(ts.x - static_cast<int>(trackStart.x)) > 2 || std::abs(ts.y - static_cast<int>(trackStart.z)) > 2)
+            continue;
           const glm::ivec2 mid{(t.platform.x0 + t.platform.x1) / 2, (t.platform.z0 + t.platform.z1) / 2};
-          return glm::vec3{static_cast<float>(mid.x), static_cast<float>(t.track + 1), static_cast<float>(mid.y)};
+          return glm::vec3{static_cast<float>(alongX ? mid.x : ts.x), static_cast<float>(t.track + 1),
+                           static_cast<float>(alongX ? ts.y : mid.y)};
         }
       return trackStart;
     };
@@ -301,8 +307,10 @@ void TransitNetwork::addCityRoutes(int rx, int rz) {
         glm::vec3 gate, runwayA, runwayB; // runway ends (wheels height)
         glm::vec2 axis;                    // runway direction (unit)
       };
-      auto field = [](const Settlement &c) {
+      // Each route has its own gate along the apron (planes of different routes never share one).
+      auto field = [&](const Settlement &c, glm::ivec2 region, glm::ivec2 other) {
         Field f{};
+        const int gateIndex = index.partnerIndex(region.x, region.y, other);
         const IRect &rw = c.runways.front();
         const bool alongX = rw.width() > rw.depth();
         const float h = static_cast<float>(c.level + 1);
@@ -319,10 +327,12 @@ void TransitNetwork::addCityRoutes(int rx, int rz) {
         const glm::vec2 toRunway = mid - gate;
         const glm::vec2 perp = alongX ? glm::vec2{0.f, toRunway.y} : glm::vec2{toRunway.x, 0.f};
         gate += perp * 0.45f;
+        // Gates 40 apart along the terminal (along the runway), centred.
+        gate += f.axis * (static_cast<float>(gateIndex) - 1.f) * 40.f;
         f.gate = {gate.x, h, gate.y};
         return f;
       };
-      const Field fa = field(*cityA), fb = field(*cityB);
+      const Field fa = field(*cityA, ra, rb), fb = field(*cityB, rb, ra);
       // One-way flight from X to Y as points with segment speeds.
       auto flight = [](const Field &x, const Field &y, glm::vec2 towards, std::vector<glm::vec3> &pts,
                        std::vector<float> &speeds) {
@@ -384,6 +394,12 @@ void TransitNetwork::addCityRoutes(int rx, int rz) {
     if (routes.count(r->key))
       continue;
     r->build();
+    if (r->kind != VehicleKind::Subway) {
+      // Spread routes over the headway (from the key: the same on server and clients).
+      uint64_t h = r->key * 0x9E3779B97F4A7C15ull;
+      h ^= h >> 29;
+      r->phase = static_cast<double>(h % 10007u) / 10007.0 * r->cycle / std::max(r->vehicles, 1);
+    }
     routes[r->key] = std::move(r);
   }
 }

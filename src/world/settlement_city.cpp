@@ -637,13 +637,71 @@ constexpr int TERMINAL_HALF = 14; // across the track
 int trackStartOffset() { return SettlementIndex::CITY_HALF + TERMINAL_IN + TERMINAL_LEN + 4; }
 } // namespace
 
+std::vector<glm::ivec2> SettlementIndex::cityPartners(int rx, int rz) const {
+  std::vector<glm::ivec2> partners;
+  if (!citySite(rx, rz))
+    return partners;
+  partners = cityNeighbours(rx, rz);
+  for (int dx = -2; dx <= 2; dx++)
+    for (int dz = -2; dz <= 2; dz++) {
+      if ((dx == 0 && dz == 0) || !citySite(rx + dx, rz + dz))
+        continue;
+      const glm::ivec2 o{rx + dx, rz + dz};
+      if (std::find(partners.begin(), partners.end(), o) != partners.end())
+        continue;
+      const auto theirs = cityNeighbours(o.x, o.y);
+      if (std::find(theirs.begin(), theirs.end(), glm::ivec2{rx, rz}) != theirs.end())
+        partners.push_back(o);
+    }
+  std::sort(partners.begin(), partners.end(),
+            [](glm::ivec2 a, glm::ivec2 b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+  return partners;
+}
+
+int SettlementIndex::railLane(int rx, int rz, glm::ivec2 other) const {
+  const CitySite *self = citySite(rx, rz), *o = citySite(other.x, other.y);
+  if (!self || !o)
+    return 0;
+  const int side = sideTowards(self->centre, o->centre);
+  int lane = 0;
+  for (const glm::ivec2 p : cityPartners(rx, rz)) {
+    if (p == other)
+      break;
+    if (const CitySite *ps = citySite(p.x, p.y); ps && sideTowards(self->centre, ps->centre) == side)
+      lane++;
+  }
+  return std::min(lane, 1);
+}
+
+int SettlementIndex::railLanes(int rx, int rz, int side) const {
+  const CitySite *self = citySite(rx, rz);
+  int n = 0;
+  for (const glm::ivec2 p : cityPartners(rx, rz))
+    if (const CitySite *ps = citySite(p.x, p.y); self && ps && sideTowards(self->centre, ps->centre) == side)
+      n++;
+  return std::clamp(n, 1, 2);
+}
+
+int SettlementIndex::partnerIndex(int rx, int rz, glm::ivec2 other) const {
+  const auto partners = cityPartners(rx, rz);
+  const auto it = std::find(partners.begin(), partners.end(), other);
+  return it == partners.end() ? 0 : static_cast<int>(it - partners.begin());
+}
+
 std::shared_ptr<const RailLine> SettlementIndex::planRail(int ax, int az, int bx, int bz) const {
   const CitySite *A = citySite(ax, az), *B = citySite(bx, bz);
   if (!A || !B)
     return nullptr;
   const int sideA = sideTowards(A->centre, B->centre), sideB = sideTowards(B->centre, A->centre);
-  const glm::ivec2 startA = A->centre + sideDir(sideA) * trackStartOffset();
-  const glm::ivec2 startB = B->centre + sideDir(sideB) * trackStartOffset();
+  auto acrossOf = [](int side) {
+    const glm::ivec2 d = sideDir(side);
+    return glm::ivec2{std::abs(d.y), std::abs(d.x)};
+  };
+  const int laneA = railLane(ax, az, {bx, bz}), laneB = railLane(bx, bz, {ax, az});
+  const glm::ivec2 startA = A->centre + sideDir(sideA) * trackStartOffset() +
+                            acrossOf(sideA) * (Settlement::RailTerminal::RAIL_LANE_STEP * laneA);
+  const glm::ivec2 startB = B->centre + sideDir(sideB) * trackStartOffset() +
+                            acrossOf(sideB) * (Settlement::RailTerminal::RAIL_LANE_STEP * laneB);
   auto line = std::make_shared<RailLine>();
   line->line.kind = TransitLine::Kind::Intercity;
   line->line.id = hashOf(ax * 7 + bx, az * 7 + bz, 31, generator.getSeed());
@@ -738,19 +796,7 @@ void SettlementIndex::railLinesOfCity(int rx, int rz, std::vector<std::shared_pt
   if (!citySite(rx, rz))
     return;
   // Linked if either city picks the other as one of its nearest neighbours.
-  std::vector<glm::ivec2> partners = cityNeighbours(rx, rz);
-  for (int dx = -2; dx <= 2; dx++)
-    for (int dz = -2; dz <= 2; dz++) {
-      if ((dx == 0 && dz == 0) || !citySite(rx + dx, rz + dz))
-        continue;
-      const glm::ivec2 o{rx + dx, rz + dz};
-      if (std::find(partners.begin(), partners.end(), o) != partners.end())
-        continue;
-      const auto theirs = cityNeighbours(o.x, o.y);
-      if (std::find(theirs.begin(), theirs.end(), glm::ivec2{rx, rz}) != theirs.end())
-        partners.push_back(o);
-    }
-  for (const glm::ivec2 o : partners) {
+  for (const glm::ivec2 o : cityPartners(rx, rz)) {
     // Canonical order so both cities share one line object.
     const bool selfFirst = rx < o.x || (rx == o.x && rz < o.y);
     const glm::ivec2 a = selfFirst ? glm::ivec2{rx, rz} : o, b = selfFirst ? o : glm::ivec2{rx, rz};
@@ -1188,6 +1234,7 @@ std::shared_ptr<const Settlement> SettlementIndex::planCity(int rx, int rz, cons
     term.track = L + 1;
     term.direction = side;
     term.trackStart = c + dir * trackStartOffset();
+    term.lanes = railLanes(rx, rz, side);
     s.terminals.push_back(term);
     // An avenue extension from the core edge to the station.
     const glm::ivec2 r0 = c + dir * CITY_HALF + across * 20, r1 = c + dir * (CITY_HALF + TERMINAL_IN + 10) + across * 20;

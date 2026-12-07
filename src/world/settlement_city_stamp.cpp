@@ -591,13 +591,21 @@ void stampTerminals(const Volume &vol, const Settlement &s) {
                                                                                 : glm::ivec2{1, 0};
     const bool alongX = dir.x != 0;
     IRect r = t.platform;
-    // Extend the track to where the intercity line starts.
-    const IRect trackRect{std::min(t.trackStart.x, alongX ? (dir.x > 0 ? r.x0 : r.x1) : t.trackStart.x - 4),
-                          std::min(t.trackStart.y, alongX ? t.trackStart.y - 4 : (dir.y > 0 ? r.z0 : r.z1)),
+    // Extend the tracks to where the intercity lines start (one pair per lane).
+    const int laneSpan = Settlement::RailTerminal::RAIL_LANE_STEP * (t.lanes - 1); // <= 0
+    const IRect trackRect{std::min(t.trackStart.x, alongX ? (dir.x > 0 ? r.x0 : r.x1) : t.trackStart.x - 4 + laneSpan),
+                          std::min(t.trackStart.y, alongX ? t.trackStart.y - 4 + laneSpan : (dir.y > 0 ? r.z0 : r.z1)),
                           std::max(t.trackStart.x, alongX ? (dir.x > 0 ? r.x0 : r.x1) : t.trackStart.x + 4),
                           std::max(t.trackStart.y, alongX ? t.trackStart.y + 4 : (dir.y > 0 ? r.z0 : r.z1))};
     auto work = [&](int x, int z, bool inPlatform) {
-      const int across = alongX ? z - t.trackStart.y : x - t.trackStart.x;
+      // Across the nearest lane's centre line.
+      const int across0 = alongX ? z - t.trackStart.y : x - t.trackStart.x;
+      int across = across0;
+      for (int lane = 1; lane < t.lanes; lane++) {
+        const int a = across0 - Settlement::RailTerminal::RAIL_LANE_STEP * lane;
+        if (std::abs(a) < std::abs(across))
+          across = a;
+      }
       const int a = std::abs(across);
       const int along = alongX ? x : z;
       if (a <= 2) {
