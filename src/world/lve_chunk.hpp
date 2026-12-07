@@ -138,8 +138,9 @@ public:
   using Emitters = std::vector<glm::i16vec4>;
   // Set in `w` when the emitter (or an open neighbour) gets any voxel sky light, i.e. it's on the
   // surface rather than in a cave; distant lights are only used for RT when this is set.
-  static constexpr int16_t EMITTER_SEES_SKY = 0x100;
-  static BlockState emitterBlock(const glm::i16vec4 &e) { return static_cast<BlockState>(e.w & 0xFF); }
+  // Above the 11 block-id bits (MAX_BLOCK_STATES = 2048).
+  static constexpr int16_t EMITTER_SEES_SKY = 0x4000;
+  static BlockState emitterBlock(const glm::i16vec4 &e) { return static_cast<BlockState>(e.w & 0x7FF); }
   static bool emitterSeesSky(const glm::i16vec4 &e) { return (e.w & EMITTER_SEES_SKY) != 0; }
   std::shared_ptr<const Emitters> getEmitters() {
     std::lock_guard<std::mutex> lock(m_modelMutex);
