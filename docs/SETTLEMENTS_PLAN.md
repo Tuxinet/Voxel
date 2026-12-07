@@ -58,8 +58,10 @@ mismatches, including across a village and a city.
   - `GameServer` owns `TransitNetwork` and `VillagerSim` in the Overworld `DimensionState`
     (rebuilt on load/reset), tracks `dayCount`, persists `dayCount`, dead residents, and shop stock
     in save format v5 (v1–v4 still load), sends `tickCount` + `dayCount` in `S2C_WorldTime`,
-    broadcasts up to 160 mob + villager snapshots (auto-switching to Reliable fragmentation over
-    UDP when exceeding `MAX_FRAGMENT_PAYLOAD`), handles villager door edits and `C2S_AttackMob`.
+    sends each player the nearest 150 mobs + villagers within 128 blocks (priority distance +
+    4 × height difference + 48 if indoors in a building the player isn't in) as unreliable packets
+    of 18 (the client drops a mob unseen for 0.4 s), handles villager door edits and
+    `C2S_AttackMob`.
   - `GameClient` extrapolates `transitSeconds()` and `dayCount()`, and carries `variant`/`pose`
     through mob interpolation.
   - `EntityRenderer` builds white villager part meshes tinted with `villagerColours(variant)`,
@@ -86,6 +88,21 @@ mismatches, including across a village and a city.
   - End-to-end Catch2 tests in `tests/test_settlements_e2e.cpp` covering villagers, barter trading,
     v5 persistence, daily restock, and subway boarding/riding/leaving sync.
 
+### Quality pass (after the first complete version)
+
+| Commit | What |
+|---|---|
+| `a03cc76` | Interior level of detail (indoor furniture only meshed within 160 blocks), furniture faces culled against walls, GPU allocation failures recoverable. Compile time: block table, furniture defs and miniaudio moved out of headers. |
+| `7a012da` | City crowds: plans anchored to their own timeline (paused/drifting time no longer re-plans everyone every scan), per-player mob snapshots. Test: `tests/test_city_crowds.cpp`. |
+| `bd101a9` | Villagers navigate indoors: an occupancy grid per storey from the layout, a BFS around furniture, stairs flight by flight (`buildingStairClimb`). Spots placed in front of furniture. |
+| `c1e44f5` | Items, recipes and hardware-store trades for all city blocks and furniture; furniture placed facing the player; beds take two cells. |
+| `d148677`, `53cad0e` | Stairs/slabs (opaque to light), fences, window boxes, awnings, street furniture. Villages: stair gable roofs, chimneys, front yards with paths/fences/flowers, door canopies, shop awnings. |
+| `7380026` | City: street trees, traffic lights, bus shelters, bins, hydrants (after the buildings, never in front of doors); storey bands, cornices, balconies, shop awnings, entrance canopies, rooftop units, tower penthouses, townhouse gable roofs. Day plans: lunch breaks (café/park/plaza near work), errands (customers stand across shop counters), spread evenings. Apartment unit doorways were blocked by a chair (every route out went through walls). |
+| `165efb1` | Intercity lines leaving a city through the same side get their own lane (tracks 9 blocks across, island platform); each flight its own gate; per-route timetable phases. |
+
+Measured (seed 1337, city at 27663,3378): villagers inside solid blocks 0.01% (stair steps);
+on a commercial avenue ~140 people walking at noon (was 0), 350-400 in the evening.
+
 ## Notes and gotchas found along the way
 
 - **Coordinates.**
@@ -100,7 +117,13 @@ mismatches, including across a village and a city.
     115 blocks per game hour.
   - So: jobs go nearest-first within 256 blocks, or to subway commuters near stations on the same
     line. Wake time adapts to the commute (earliest about 3:30), and commutes over 35% of a day
-    mean working from home.
+    mean working from home. Downtown towers draw commuters from all over, so the morning rush
+    is downtown (subway exits), while residential streets empty early.
+  - Day plan (`Population::buildPlan`): sleep → home → commute → work, with a lunch outing on
+    ~70% of days (`Resident::lunch`, within 140 blocks of work) → commute home → optional
+    evening outing (18:12-19:48 start) → home → bed. Non-workers: errands to a shop
+    (`Resident::errand`, standing across a counter, `visitSpot`) on ~70% of days. All outings go
+    through `addVisit`.
   - Result in a 23k-resident city: about 9k at work at 11:00, about 400 on the subway at 8 AM.
     Tools: scratch `popstats` / `popwhy` (see below).
 - **Furniture.** Solid-layer `Boxes` vertices must go into `solidSections` (section buckets), not

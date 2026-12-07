@@ -307,10 +307,16 @@ plants), `solid` (collision), `breakable`, `biomeTint`. Adding a block = enum va
   `blockBoxes(state)` gives the rotated boxes; each box has its own tile, tint and *material* (a block
   id used for shading, e.g. a street lamp's arm uses STEEL so only the head glows). The mesher emits
   all faces of every box (solid ones go into the section buckets like cube faces); selection and
-  raycasts use the union of the boxes. Furniture is see-through for light (opacity 0). Chunk vertex
-  UVs are 1 bit per axis, so every box face shows its whole tile: use plain tintable tiles (FABRIC,
-  APPLIANCE, DARK_WOOD, STEEL...) for small parts. Furniture states are the last block states (keep
-  new kinds in the X-macro).
+  raycasts use the union of the boxes. Furniture is see-through for light (opacity 0), except kinds
+  with `blocksLight` (stairs, slabs: opacity 15, lit by their brightest open neighbour, so stair
+  roofs keep rooms dark). Faces on the cell boundary against an opaque full cube are culled. Chunk
+  vertex UVs are 1 bit per axis, so every box face shows its whole tile: use plain tintable tiles
+  (FABRIC, APPLIANCE, DARK_WOOD, STEEL...) for small parts. Furniture states are the last block
+  states (append new kinds at the end of the X-macro so existing ids don't move). Every kind is an
+  item (`ItemId::FURN_<KIND>`, from the same X-macro; `FURN_BED_HEAD` is hidden, a bed places both
+  halves) with a recipe; placement faces the player (`game_server.cpp`), road markings follow the
+  view direction. Indoor furniture (sky light < 12) is only meshed within
+  `LveChunk::INTERIOR_DETAIL_RADIUS` (160) of the camera; chunks crossing it are remeshed.
 - **Block ids are 16 bits** (`enum BlockState : uint16_t`), capped at `MAX_BLOCK_STATES` = 2048 (11 bits)
   because that's what the renderer carries: `ChunkVertex` stores bits 0-7 in `blockId` and bits 8-10
   in bits 5-7 of `normalUv` (`setNormalUvBlock`; shaders `chunk_vertex.glsl`,
@@ -671,8 +677,10 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
     ravines, cave entrances, shallow caves (< 16 below) and cave decorations out.
   - **Stamping** (3d in `generate()`, after mineshafts, before plants/features): streets (gravel or
     sandstone, plank bridges over water), building shells (foundation down to the ground, floors,
-    walls with windows, stained glass in chapels, door, ceiling lamps, gable roof with overhang or a
-    flat roof), the planned interior, lamps. Farms: wheat with a water channel.
+    walls with windows, stained glass in chapels, door, ceiling lamps, a stair gable roof with
+    overhang (snow stairs in snowy villages) or a flat roof), the planned interior, lamps. Outside:
+    brick chimneys on a gable end, front yards (path to the door, fences, flower beds), window boxes,
+    door canopies, shop awnings. Farms: wheat with a water channel.
   - **Cities** (`settlement_city.cpp` plans, `settlement_city_stamp.cpp` stamps): at most one per
     16384² region (60%, then site checks: ≥ 85% dry land within 700 blocks, ≤ 15% mountains, even
     enough), so they're extremely rare (6 in 49 regions for seed 1337). `citySite` (cheap, cached)
@@ -693,6 +701,13 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
     shop floors (counter + register + shelves, cafe tables), halls, classrooms, townhouses; a
     zigzag stairwell in a back corner and ceiling lamps on every floor. Storey heights:
     `cityStoreyBase` (5 for tall ground floors, 4 above, 9/16 for single-storey halls/hangars).
+    Keep a free cell inside every doorway: villagers route through the rooms (below).
+  - **City exteriors** (`stampBuildingShell`): storey bands and cornices on masonry facades
+    (`bandFor`), balconies on most apartment blocks, shop awnings, entrance canopies, rooftop air
+    conditioners, tower penthouses (and masts above 70 blocks), townhouse stair gable roofs.
+    `stampStreetFurniture` runs after the buildings: trees on the − side curb (pedestrians use the
+    + side), traffic lights before crossings, bus shelters on avenues, bins and hydrants, never in
+    front of doors.
   - **Subway**: line A along x (rails at level-14), line B along z (level-24), each a loop of two
     tracks (+-2) in a tiled tunnel; stations every 256 (platforms 4..6 out, yellow edge, benches,
     lamps) with stair shafts at the +along end (across 5..7) up to the avenue sidewalk.
@@ -704,15 +719,22 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
     (`stampRailLines`, 3d) as ballast + two tracks, viaducts with piers and parapets over low ground
     and water, embankments, cuttings, and lined tunnels with lamps. City side: a station hall
     (`TrainStation`) + covered platforms on the central axis just outside the core
-    (`RailTerminal`).
+    (`RailTerminal`). Lines leaving a city through the same side get their own lane (`railLane`,
+    tracks shifted `RAIL_LANE_STEP` = −9 across, shared island platform; `RailTerminal::lanes`),
+    so trains of different lines never share track near a city.
   - **Airport** on a side without a station: two parallel runways (markings, threshold bars),
     apron, terminal (`Terminal`, seats, counters, gates), three hangars, a control tower.
   - **Villagers** (`src/game/population.*`, `villager_look.hpp`, `villager_sim.*`): deterministic
     residents per settlement with daily schedules (sleep in bed, commute on the street graph or
-    city subway, work at shop counters/desks/farms, leisure, return home; weekends off). Server
-    materialises residents within 64 blocks of players (`VillagerSim::ID_FLAG` in mob ids, up to
-    120 active, opens/closes doors, killed residents stay away 3 days, persisted with `dayCount`
-    in save format v5). Rendered in `EntityRenderer` with per-role/look tinted parts (`Stand`,
+    city subway, work at shop counters/desks/farms, lunch out near work, errands at shops (standing
+    across the counter), evening outings, return home; weekends off; all outings via `addVisit`).
+    Indoors they walk an occupancy grid per storey built from the layout (`indoorGrid`, BFS
+    without corner cutting, `buildingStairClimb` flight by flight). Plans are built per day and
+    evaluated on their own timeline (pausing the time doesn't re-plan). The server materialises
+    residents within 110 blocks of players (`VillagerSim::ID_FLAG` in mob ids, up to 500 active,
+    opens/closes doors, killed residents stay away 3 days, persisted with `dayCount` in save format
+    v5) and sends each player the nearest 150 (indoor ones in other buildings rank lower) as small
+    unreliable packets. Rendered in `EntityRenderer` with per-role/look tinted parts (`Stand`,
     `Sit`, `Lie` poses) and RT instances. Ballefars are excluded from city underground zones
     (subway tunnels/stations within 40 blocks below street level).
   - **Barter trading** (`src/game/trade_registry.*`): pure item-for-item barter per `ShopKind`
@@ -722,7 +744,9 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
     `C2S_InteractMob` → `S2C_TradeOffers` and opens the Trade window in `GameHud` (`C2S_Trade`).
   - **Rideable transit** (`src/game/transit.*`): `TransitNetwork` computes deterministic timetables
     for city subways (3 × 9-block cars), intercity trains (4 × 12-block cars), and intercity planes
-    (~22-block fuselage with wings) from the world seed. Both server and client compute identical
+    (~22-block fuselage with wings, a gate per route) from the world seed, with a per-route
+    timetable `phase` so routes sharing tracks or runways don't run in lockstep. Both server and
+    client compute identical
     poses via the synced transit clock (`S2C_WorldTime` carries `tickCount` and `dayCount`).
     `EntityRenderer` renders hollow box models with interiors, motion vectors, and RT instances.
     Right-clicking a stopped vehicle sends `C2S_VehicleBoard` → `S2C_RiderState`; Left/Right Shift
