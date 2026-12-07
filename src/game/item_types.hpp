@@ -209,6 +209,37 @@ enum class ItemId : uint16_t {
   RED_LIGHTER,
   GARAGE_WRENCH,
 
+  // --- Settlements: building blocks ---
+  ASPHALT,
+  ROAD_MARKING, // white dashes, oriented along the player's view when placed
+  YELLOW_LINE,
+  CROSSWALK,
+  SIDEWALK,
+  CONCRETE,
+  CONCRETE_RED,
+  CONCRETE_BLUE,
+  CONCRETE_YELLOW,
+  CONCRETE_GREEN,
+  CONCRETE_BLACK,
+  CONCRETE_PANEL,
+  OFFICE_WINDOW,
+  ROOF_TILES_RED,
+  ROOF_TILES_GREY,
+  PLASTER,
+  TILE_FLOOR,
+  PARQUET,
+  METRO_TILE,
+  STEEL,
+  MARBLE,
+  BRONZE,
+  BOOKSHELF,
+  LAMP,
+  // --- Furniture & fixtures: one per Furniture kind (FURN_BED_FOOT is "Bed"; FURN_BED_HEAD is
+  // hidden, the bed's head comes with it) ---
+#define VOXEL_FURNITURE_ITEM(name) FURN_##name,
+  VOXEL_FURNITURE(VOXEL_FURNITURE_ITEM)
+#undef VOXEL_FURNITURE_ITEM
+
   ITEM_COUNT
 };
 

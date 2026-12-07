@@ -1044,6 +1044,41 @@ void GameServer::handlePacket(PeerId peer, bool isLocal, const std::vector<uint8
       break;
     }
 
+    // Furniture faces the player; road markings run along the view; a bed takes two cells (the
+    // head one further away).
+    {
+      const float fx = std::sin(p.rotation.y), fz = std::cos(p.rotation.y);
+      const bool alongX = std::abs(fx) > std::abs(fz);
+      const int towardsPlayer = !alongX ? (fz >= 0.f ? 0 : 1) : (fx >= 0.f ? 2 : 3);
+      if (alongX && placing == BlockState::ROAD_LINE_WHITE_Z)
+        placing = BlockState::ROAD_LINE_WHITE_X;
+      if (alongX && placing == BlockState::ROAD_LINE_YELLOW_Z)
+        placing = BlockState::ROAD_LINE_YELLOW_X;
+      if (alongX && placing == BlockState::CROSSWALK_Z)
+        placing = BlockState::CROSSWALK_X;
+      if (isFurniture(placing)) {
+        const Furniture kind = furnitureKind(placing);
+        placing = furnitureState(kind, towardsPlayer);
+        if (kind == Furniture::BED_FOOT) {
+          static constexpr int FX[4] = {0, 0, -1, 1}, FZ[4] = {-1, 1, 0, 0}; // front of each facing
+          const glm::ivec3 headPos = pos - glm::ivec3{FX[towardsPlayer], 0, FZ[towardsPlayer]};
+          const BlockState headCur = world.getBlock(headPos.x, headPos.y, headPos.z);
+          if (headCur != BlockState::AIR && !isLiquid(headCur) && !isPlant(headCur))
+            break;
+          const BlockState head = furnitureState(Furniture::BED_HEAD, towardsPlayer);
+          world.setBlock(pos, placing);
+          world.setBlock(headPos, head);
+          if (!p.creative) {
+            p.inventory.consumeHeld(1);
+            sendSelfState(p);
+          }
+          broadcastBlockUpdate(p.dimension, pos, placing);
+          broadcastBlockUpdate(p.dimension, headPos, head);
+          break;
+        }
+      }
+    }
+
     world.setBlock(pos, placing);
     if (placing == BlockState::FURNACE)
       blockEntities.getOrCreate(pos, BlockEntity::Kind::Furnace);
