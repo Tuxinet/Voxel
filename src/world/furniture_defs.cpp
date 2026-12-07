@@ -148,6 +148,78 @@ const std::array<Kind, FURNITURE_COUNT> &kinds() {
     at(F::PLANTER) = {"Planter",
                       {{2, 0, 2, 14, 7, 14, tex::PLANKS},
                        {3, 7, 3, 13, 13, 13, tex::FABRIC, glm::vec3{0.16f, 0.42f, 0.14f}}}};
+
+    // Stairs (low step at the front, -Z) and slabs: sloped roofs, stairways.
+    auto stair = [](const char *name, uint32_t tile) {
+      return Kind{name, {{0, 0, 0, 16, 8, 16, tile}, {0, 8, 8, 16, 16, 16, tile}}, true, {0, 0, 0}, {0.f, 0.f, 0.f}, 1.5f};
+    };
+    auto slab = [](const char *name, uint32_t tile) {
+      return Kind{name, {{0, 0, 0, 16, 8, 16, tile}}, true, {0, 0, 0}, {0.f, 0.f, 0.f}, 1.5f};
+    };
+    at(F::ROOF_STAIR_RED) = stair("Red Roof Stairs", tex::ROOF_TILES_RED);
+    at(F::ROOF_STAIR_GREY) = stair("Grey Roof Stairs", tex::ROOF_TILES_GREY);
+    at(F::WOOD_STAIR) = stair("Wooden Stairs", tex::PLANKS);
+    at(F::STONE_STAIR) = stair("Stone Stairs", tex::STONE_BRICKS);
+    at(F::ROOF_SLAB_RED) = slab("Red Roof Slab", tex::ROOF_TILES_RED);
+    at(F::ROOF_SLAB_GREY) = slab("Grey Roof Slab", tex::ROOF_TILES_GREY);
+    at(F::WOOD_SLAB) = slab("Wooden Slab", tex::PLANKS);
+    at(F::STONE_SLAB) = slab("Stone Slab", tex::STONE_BRICKS);
+
+    // Fence: a post with two rails along x (along z when turned east/west).
+    at(F::FENCE) = {"Fence",
+                    {{6, 0, 6, 10, 16, 10, tex::PLANKS}, {0, 6, 7, 16, 8, 9, tex::PLANKS}, {0, 12, 7, 16, 14, 9, tex::PLANKS}}};
+    // Window box: hangs on the outside of a wall (wall at the back, +Z) under a window.
+    at(F::WINDOW_BOX) = {"Window Box",
+                         {{1, 0, 10, 15, 4, 16, tex::DARK_WOOD},
+                          {2, 4, 11, 6, 7, 15, tex::FABRIC, glm::vec3{0.75f, 0.08f, 0.10f}},
+                          {6, 4, 11, 10, 7, 15, tex::FABRIC, glm::vec3{0.85f, 0.70f, 0.10f}},
+                          {10, 4, 11, 14, 7, 15, tex::FABRIC, glm::vec3{0.62f, 0.25f, 0.70f}}},
+                         false};
+    // Awnings over shop fronts: slope down and out from the wall (back) to the front edge.
+    auto awning = [](const char *name, glm::vec3 colour) {
+      return Kind{name,
+                  {{0, 10, 0, 16, 11, 6, tex::FABRIC, colour},
+                   {0, 11, 5, 16, 12, 11, tex::FABRIC, colour},
+                   {0, 12, 10, 16, 13, 16, tex::FABRIC, colour},
+                   {0, 8, 0, 16, 10, 1, tex::FABRIC, colour * 0.8f}},
+                  false};
+    };
+    at(F::AWNING_RED) = awning("Red Awning", {0.62f, 0.08f, 0.07f});
+    at(F::AWNING_GREEN) = awning("Green Awning", {0.08f, 0.38f, 0.14f});
+    at(F::AWNING_BLUE) = awning("Blue Awning", {0.08f, 0.20f, 0.55f});
+    // Traffic light: pole and a signal head facing the front, green lit (lamp material).
+    at(F::TRAFFIC_LIGHT) = {"Traffic Light",
+                            {{7, 0, 7, 9, 16, 9, tex::STEEL, glm::vec3{0.3f}, BlockState::STEEL},
+                             {5, 8, 3, 11, 16, 7, tex::STEEL, glm::vec3{0.12f}, BlockState::STEEL},
+                             {6, 13.5f, 2.5f, 10, 15.5f, 3, tex::FABRIC, glm::vec3{0.25f, 0.03f, 0.03f}},
+                             {6, 11.f, 2.5f, 10, 13.f, 3, tex::FABRIC, glm::vec3{0.25f, 0.17f, 0.02f}},
+                             {6, 8.5f, 2.5f, 10, 10.5f, 3, tex::LAMP_GLOW, glm::vec3{0.15f, 1.f, 0.35f}, BlockState::LAMP_GLOW}},
+                            false};
+    // Bus shelter: roof, glass back wall, one side wall and a bench.
+    at(F::BUS_SHELTER) = {"Bus Shelter",
+                          {{0, 15, 0, 16, 16, 16, tex::STEEL, glm::vec3{0.45f}, BlockState::STEEL},
+                           {0, 1, 14, 16, 15, 15, tex::OFFICE_WINDOW},
+                           {0, 1, 1, 1, 15, 14, tex::OFFICE_WINDOW},
+                           {0, 0, 0, 1, 16, 1, tex::STEEL, glm::vec3{0.4f}, BlockState::STEEL},
+                           {15, 0, 14, 16, 15, 16, tex::STEEL, glm::vec3{0.4f}, BlockState::STEEL},
+                           {1, 5, 10, 15, 7, 14, tex::PLANKS}},
+                          false};
+    at(F::TRASH_BIN) = {"Trash Bin",
+                        {{4, 0, 4, 12, 11, 12, tex::STEEL, glm::vec3{0.20f, 0.32f, 0.22f}, BlockState::STEEL},
+                         {3.5f, 11, 3.5f, 12.5f, 12, 12.5f, tex::STEEL, glm::vec3{0.15f}, BlockState::STEEL}}};
+    at(F::HYDRANT) = {"Fire Hydrant",
+                      {{5, 0, 5, 11, 10, 11, tex::CONCRETE, glm::vec3{0.75f, 0.08f, 0.06f}},
+                       {6, 10, 6, 10, 12, 10, tex::CONCRETE, glm::vec3{0.75f, 0.08f, 0.06f}},
+                       {3, 5, 7, 13, 7, 9, tex::CONCRETE, glm::vec3{0.62f, 0.06f, 0.05f}}}};
+    at(F::HVAC) = {"Air Conditioner",
+                   {{1, 0, 1, 15, 10, 15, tex::STEEL, glm::vec3{0.85f}, BlockState::STEEL},
+                    {3, 10, 3, 13, 10.5f, 13, tex::STEEL, glm::vec3{0.2f}, BlockState::STEEL}}};
+    // Railing along the back edge of the cell (balconies, bridges, platforms).
+    at(F::RAILING) = {"Railing",
+                      {{0, 0, 14.5f, 1.5f, 11, 16, tex::STEEL, glm::vec3{0.5f}, BlockState::STEEL},
+                       {14.5f, 0, 14.5f, 16, 11, 16, tex::STEEL, glm::vec3{0.5f}, BlockState::STEEL},
+                       {0, 10, 14.75f, 16, 11.5f, 15.75f, tex::STEEL, glm::vec3{0.5f}, BlockState::STEEL},
+                       {0, 5, 15, 16, 6, 15.5f, tex::STEEL, glm::vec3{0.5f}, BlockState::STEEL}}};
     return k;
   }();
   return table;
