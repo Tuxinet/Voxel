@@ -799,7 +799,10 @@ void Population::buildPlan(size_t i, double dayStart, double dayLength, int64_t 
 bool Population::stateAt(size_t i, double now, double dayStart, double dayLength, int64_t day, ResidentState &out,
                          int &planBudget) {
   auto &plan = plans[i];
-  if (!plan || plan->day != day || std::abs(plan->dayLength - dayLength) > 1.0 || std::abs(plan->dayStart - dayStart) > 5.0) {
+  // A plan is valid for its day (and day length). It's evaluated on its own timeline: its
+  // anchor (the transit time of 0:00 when it was built) plus how far into the day it is now.
+  // So a paused or drifting time of day doesn't invalidate plans, and rides stay consistent.
+  if (!plan || plan->day != day || std::abs(plan->dayLength - dayLength) > dayLength * 0.01) {
     if (planBudget <= 0)
       return false;
     planBudget--;
@@ -807,6 +810,7 @@ bool Population::stateAt(size_t i, double now, double dayStart, double dayLength
       plan = std::make_unique<Plan>();
     buildPlan(i, dayStart, dayLength, day, *plan);
   }
+  now = plan->dayStart + (now - dayStart);
   const auto &segs = plan->segments;
   const Segment *seg = &segs.back();
   for (const Segment &sg : segs)

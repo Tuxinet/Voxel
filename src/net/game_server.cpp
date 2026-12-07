@@ -1767,23 +1767,44 @@ void GameServer::broadcastSnapshots() {
       sendToPeer(recipient->peer, recipient->isLocal, Channel::Unreliable, w.buf);
     }
 
-    // 2. Mob snapshots (per dimension, including materialised villagers).
+    // 2. Mob snapshots (mobs + materialised villagers), per player: the nearest ones only, split
+    // into small self-contained unreliable packets (a city street can have hundreds of villagers;
+    // one big reliable message per tick fell behind and the client saw a handful). The client
+    // drops a mob when it hasn't been in any packet for a while.
     {
       auto snaps = ds.mobs.snapshots();
       if (ds.villagers) {
         auto vs = ds.villagers->snapshots();
         snaps.insert(snaps.end(), vs.begin(), vs.end());
       }
-      constexpr size_t MAX_MOB_SNAPS = 560;
-      const size_t count = std::min<size_t>(snaps.size(), MAX_MOB_SNAPS);
-      ByteWriter w;
-      w.writeU8(static_cast<uint8_t>(PacketType::S2C_MobSnapshots));
-      w.writeU16(static_cast<uint16_t>(count));
-      for (size_t i = 0; i < count; i++)
-        w.writeMob(snaps[i]);
-      const Channel ch =
-          w.buf.size() <= UdpTransport::MAX_FRAGMENT_PAYLOAD ? Channel::Unreliable : Channel::Reliable;
-      broadcastToDimension(d, ch, w.buf);
+      constexpr size_t MAX_MOBS_PER_PLAYER = 150;
+      constexpr size_t MOBS_PER_PACKET = 18; // ~46 bytes each: stays within one UDP fragment
+      constexpr float MOB_SYNC_RADIUS = 128.f;
+      std::vector<std::pair<float, size_t>> order;
+      for (const auto &[peer, recipient] : sessions) {
+        if (!recipient.authenticated || recipient.dimension != d)
+          continue;
+        order.clear();
+        for (size_t i = 0; i < snaps.size(); i++) {
+          const float dist = glm::length(glm::vec2(snaps[i].feet.x - recipient.feet.x, snaps[i].feet.z - recipient.feet.z));
+          if (dist < MOB_SYNC_RADIUS)
+            order.push_back({dist, i});
+        }
+        std::sort(order.begin(), order.end());
+        if (order.size() > MAX_MOBS_PER_PLAYER)
+          order.resize(MAX_MOBS_PER_PLAYER);
+        for (size_t first = 0; first < std::max<size_t>(order.size(), 1); first += MOBS_PER_PACKET) {
+          const size_t count = std::min(MOBS_PER_PACKET, order.size() - std::min(first, order.size()));
+          ByteWriter w;
+          w.writeU8(static_cast<uint8_t>(PacketType::S2C_MobSnapshots));
+          w.writeU16(static_cast<uint16_t>(count));
+          for (size_t k = 0; k < count; k++)
+            w.writeMob(snaps[order[first + k].second]);
+          sendToPeer(peer, recipient.isLocal, Channel::Unreliable, w.buf);
+          if (order.empty())
+            break;
+        }
+      }
     }
 
     // 3. Dropped item snapshots (per dimension).
