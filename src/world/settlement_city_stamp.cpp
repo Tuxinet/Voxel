@@ -290,29 +290,31 @@ void stampBuildingShell(const Volume &vol, const Settlement &s, const Building &
           vol.set(x, h, z, sh.wall);
       return;
     }
-    vol.set(x, roof, z, sh.roof);
-    for (int h = roof + 1; h <= roof + 3; h++)
+    // The top storey's ceiling (its lamps go into it), then the roof surface and a parapet.
+    vol.set(x, roof, z, wall ? sh.corner : sh.floor);
+    vol.set(x, roof + 1, z, wall ? (corner ? sh.corner : sh.wall) : sh.roof);
+    for (int h = roof + 2; h <= roof + 4; h++)
       vol.set(x, h, z, BlockState::AIR);
     if (wall)
-      vol.set(x, roof + 1, z,
+      vol.set(x, roof + 2, z,
               corner ? sh.corner : sh.wall == BlockState::GLASS ? BlockState::STEEL : (banded ? band : sh.wall));
     // Rooftop air conditioners, away from the parapet.
     const bool interior2 = x > r.x0 + 1 && x < r.x1 - 1 && z > r.z0 + 1 && z < r.z1 - 1;
     if (interior2 && b.type != BuildingType::Park && b.type != BuildingType::Hangar &&
         cellHash(x, roof, z, b.seed) % 41 == 0)
-      vol.set(x, roof + 1, z, furnitureState(Furniture::HVAC, static_cast<int>(cellHash(x, 0, z, b.seed) % 4)));
+      vol.set(x, roof + 2, z, furnitureState(Furniture::HVAC, static_cast<int>(cellHash(x, 0, z, b.seed) % 4)));
   });
   // Towers: a mechanical penthouse on the roof and a mast on the tallest.
   if (b.type == BuildingType::Tower && r.width() >= 9 && r.depth() >= 9) {
     const int cx = (r.x0 + r.x1) / 2, cz = (r.z0 + r.z1) / 2;
     for (int dx = -2; dx <= 2; dx++)
       for (int dz = -2; dz <= 2; dz++)
-        for (int h = roof + 1; h <= roof + 4; h++)
+        for (int h = roof + 2; h <= roof + 5; h++)
           vol.set(cx + dx, h, cz + dz,
-                  (std::abs(dx) == 2 || std::abs(dz) == 2 || h == roof + 4) ? BlockState::CONCRETE_PANEL
+                  (std::abs(dx) == 2 || std::abs(dz) == 2 || h == roof + 5) ? BlockState::CONCRETE_PANEL
                                                                             : BlockState::AIR);
     if (roof - L > 70)
-      for (int h = roof + 5; h <= roof + 16; h++)
+      for (int h = roof + 6; h <= roof + 17; h++)
         vol.set(cx, h, cz, BlockState::STEEL);
   }
   // Apartments: balconies (slab + railing) in front of every other window pair on the street side.
