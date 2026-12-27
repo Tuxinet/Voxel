@@ -20,6 +20,8 @@
 #include <vector>
 #include <vulkan/vulkan_core.h>
 
+#include "distant_terrain.hpp"
+
 namespace lve {
 class ChunkRenderSystem {
 public:
@@ -41,7 +43,12 @@ public:
   // Translucent layer (water). Call after all opaque geometry: blended, no depth writes,
   // chunks drawn back to front.
   // With rtSceneSet, water reflections and shadows are ray traced.
-  void renderTranslucent(FrameInfo &frameInfo, VkDescriptorSet rtSceneSet = VK_NULL_HANDLE);
+  // `distantWater` (behind all chunks, far to near) goes first.
+  void renderTranslucent(FrameInfo &frameInfo, VkDescriptorSet rtSceneSet = VK_NULL_HANDLE,
+                         const std::vector<DistantDraw> &distantWater = {});
+  // Simplified terrain beyond the chunks into the G-buffer. Call after renderChunks (same rendering, and it
+  // sets the frustum), so near terrain hides it cheaply.
+  void renderDistant(FrameInfo &frameInfo, const std::vector<DistantDraw> &draws);
   // Mobs into the G-buffer (after renderChunks, same rendering).
   void renderEntities(FrameInfo &frameInfo, const std::vector<EntityDraw> &entities);
   // Opaque layers (and mobs) into the current shadow cascade, culled to its light-space box and to faces
@@ -67,6 +74,7 @@ private:
   void createPipelines();
   void bindDescriptorSets(FrameInfo &frameInfo);
   void bindQuadIndices(VkCommandBuffer cmd);
+  void drawDistant(FrameInfo &frameInfo, const std::vector<DistantDraw> &draws);
   // Draws a sectioned mesh's faces, limited to the directions (bit per ChunkVertex::NORMALS entry) that
   // visibleDirections(section) returns. bindMesh runs before the first draw, if there is one.
   template <typename Visible, typename Bind>

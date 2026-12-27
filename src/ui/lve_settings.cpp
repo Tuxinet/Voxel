@@ -23,6 +23,7 @@ template <typename S, typename F> void visitSettings(S &s, F &&f) {
 
   f("world.seed", s.worldSeed);
   f("world.render_distance_chunks", s.renderDistanceChunks);
+  f("world.distant_terrain_chunks", s.distantTerrainChunks);
   f("world.distance_fog", s.distanceFog);
   f("world.fog_start_fraction", s.fogStartFraction);
   f("world.clouds", s.clouds);
@@ -124,6 +125,7 @@ std::string trim(const std::string &text) {
 void sanitize(Settings &s) {
   s.fovDegrees = std::clamp(s.fovDegrees, 10.f, 150.f);
   s.renderDistanceChunks = std::clamp(s.renderDistanceChunks, 2, 32);
+  s.distantTerrainChunks = std::clamp(s.distantTerrainChunks, 0, 128); // DistantTerrain::MAX_CHUNKS
   s.fogStartFraction = std::clamp(s.fogStartFraction, 0.f, 0.95f);
   s.cloudCoverage = std::clamp(s.cloudCoverage, 0.f, 1.f);
   s.cloudSpeed = std::clamp(s.cloudSpeed, 0.f, 10.f);
@@ -221,6 +223,8 @@ void applyEnvironmentOverrides(Settings &settings) {
     settings.worldSeed = std::atoi(seed);
   if (const char *rd = std::getenv("VOXEL_RENDER_DISTANCE"))
     settings.renderDistanceChunks = std::clamp(std::atoi(rd), 2, 32);
+  if (const char *distant = std::getenv("VOXEL_DISTANT_TERRAIN"); distant && *distant)
+    settings.distantTerrainChunks = std::clamp(std::atoi(distant), 0, 128);
   if (std::getenv("VOXEL_NO_SORT"))
     settings.translucentSorting = false;
   if (std::getenv("VOXEL_STRESS_REMESH"))

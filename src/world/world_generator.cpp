@@ -2553,9 +2553,8 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
   const int cellZ0 = floorDiv(z0, FEATURE_CELL), cellZ1 = floorDiv(z0 + WORK - 1, FEATURE_CELL);
   for (int cx = cellX0; cx <= cellX1; cx++) { // global cell order: same in every chunk
     for (int cz = cellZ0; cz <= cellZ1; cz++) {
-      const uint32_t h = hash(cx, 911, cz, seed);
-      const int x = cx * FEATURE_CELL + static_cast<int>(h % FEATURE_CELL);
-      const int z = cz * FEATURE_CELL + static_cast<int>((h >> 8) % FEATURE_CELL);
+      const glm::ivec2 at = featurePosition(cx, cz);
+      const int x = at.x, z = at.y;
       const int lx = x - x0, lz = z - z0;
       if (lx < MARGIN - FEATURE_MARGIN || lz < MARGIN - FEATURE_MARGIN || lx >= WORK - (MARGIN - FEATURE_MARGIN) ||
           lz >= WORK - (MARGIN - FEATURE_MARGIN))
@@ -2701,6 +2700,240 @@ std::shared_ptr<ChunkData> WorldGenerator::generate(int chunkX, int chunkZ) cons
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
   generateCount++;
   return data;
+}
+
+glm::ivec2 WorldGenerator::featurePosition(int cellX, int cellZ) const {
+  const uint32_t h = hash(cellX, 911, cellZ, seed);
+  return {cellX * FEATURE_CELL + static_cast<int>(h % FEATURE_CELL),
+          cellZ * FEATURE_CELL + static_cast<int>((h >> 8) % FEATURE_CELL)};
+}
+
+// --- Distant terrain: a cheap 2D version of generate(). Keep it roughly in step with the surface
+// rules and features above; small differences only show as a slight change when real chunks load.
+static_assert(WorldGenerator::DISTANT_GRID == CELL_XZ && WorldGenerator::DISTANT_TREE_CELL == FEATURE_CELL);
+
+DistantColumn WorldGenerator::distantColumn(int x, int z) const {
+  DistantColumn out;
+  const ColumnInfo info = describeColumn(x, z);
+  const TerrainShape &shape = info.shape;
+  const Biome biome = info.biome;
+
+  // The highest point where the density turns solid, going down the lattice nodes from above anything
+  // the 3D noise can reach.
+  const float reach = shape.baseHeight + shape.amplitude + 1.f;
+  int k = std::clamp(static_cast<int>(std::ceil(reach / CELL_Y)), 1, NODES_Y - 1);
+  float above = -1.f;
+  float here = density(shape, x, k * CELL_Y, z);
+  while (k > 0 && here <= 0.f) {
+    above = here;
+    here = density(shape, x, --k * CELL_Y, z);
+  }
+  const float t = here > 0.f && above < 0.f ? here / (here - above) : 0.f;
+  out.height = std::clamp(static_cast<int>(std::ceil((static_cast<float>(k) + t) * CELL_Y)) - 1, 1, CHUNK_SIZE_Y - 1);
+
+  const int waterTop = std::max(SEA_LEVEL - 1, shape.lakeEdge < LAKE_WATER_EDGE ? shape.lakeLevel : -1);
+  const float temperature = info.climate.temperature;
+  if (out.height < waterTop) {
+    out.water = waterTop;
+    out.frozen = temperature < -0.3f;
+  }
+
+  const float sn = surfaceNoise.GetNoise(static_cast<float>(x), static_cast<float>(z));
+  const int height = out.height;
+  const int snowLine = 170 + static_cast<int>(10.f * sn + 30.f * temperature);
+  const bool lakeShore = shape.lakeLevel >= 0 && shape.lakeEdge < 6.f && height <= shape.lakeLevel + 1;
+  if (out.water >= 0) {
+    out.surface = biome == Biome::Badlands ? BlockState::RED_SAND
+                  : biome == Biome::Swamp  ? BlockState::DIRT
+                  : biome == Biome::DeepOcean ? BlockState::GRAVEL
+                                              : BlockState::SAND;
+    out.cliff = out.surface;
+  } else if (biome == Biome::Badlands) {
+    out.surface = BlockState::RED_SAND;
+    out.cliff = badlandsBand(height, seed);
+  } else if (lakeShore && biome != Biome::Swamp) {
+    out.surface = temperature < -0.42f ? BlockState::GRAVEL : BlockState::SAND;
+  } else if (biome == Biome::Desert || biome == Biome::Beach || biome == Biome::River) {
+    out.surface = BlockState::SAND;
+    out.cliff = biome == Biome::Desert ? BlockState::SANDSTONE : BlockState::SAND;
+  } else if (height >= snowLine && (biome == Biome::Mountains || biome == Biome::SnowyTundra ||
+                                    biome == Biome::IceSpikes || biome == Biome::Taiga)) {
+    out.surface = BlockState::SNOW;
+    out.cliff = BlockState::SNOWY_STONE;
+  } else if (biome == Biome::IceSpikes) {
+    out.surface = BlockState::SNOW;
+  } else if (biome == Biome::Mountains && height > 150) {
+    out.surface = sn > 0.45f ? BlockState::GRAVEL : BlockState::STONE;
+  } else if (height <= SEA_LEVEL + 1 && biome != Biome::Swamp) {
+    out.surface = BlockState::SAND;
+  } else {
+    const bool snowy = biome == Biome::SnowyTundra || (biome == Biome::Taiga && temperature < -0.6f);
+    out.surface = snowy ? BlockState::SNOWY_GRASS : BlockState::GRASS;
+  }
+  if (shape.settled >= 2 && out.water < 0)
+    out.surface = BlockState::SIDEWALK; // city ground between the buildings
+  out.tint = foliageTint(info.climate, biome);
+  out.biome = biome;
+  out.vegetation = info.climate.vegetation;
+  out.settled = shape.settled != 0;
+  return out;
+}
+
+void WorldGenerator::distantTreeAt(int x, int z, const DistantColumn &column, std::vector<DistantBox> &out) const {
+  const int ground = column.height;
+  if (column.water >= 0 || ground <= SEA_LEVEL || column.settled)
+    return;
+  const Feature feature = chooseFeature(column.biome, column.surface, ground, random01(x, z, 4, seed),
+                                        random01(x, z, 5, seed), column.vegetation);
+  if (feature == Feature::None)
+    return;
+  Dice roll{hash(x, 6, z, seed)};
+  // A box of blocks within `radius` of the column, h0..h1 above the ground.
+  auto box = [&](float radius, int h0, int h1, BlockState block) {
+    const float cx = static_cast<float>(x), cz = static_cast<float>(z);
+    out.push_back({cx - radius - 0.5f, cz - radius - 0.5f, cx + radius + 0.5f, cz + radius + 0.5f, ground + h0,
+                   std::min(ground + h1, CHUNK_SIZE_Y - 1), block, column.tint});
+  };
+  switch (feature) {
+  case Feature::Oak:
+  case Feature::Autumn:
+  case Feature::Birch: {
+    const int trunk = (feature == Feature::Birch ? 5 : 4) + roll(3);
+    const BlockState leaf = feature == Feature::Autumn ? BlockState::AUTUMN_LEAVES : BlockState::LEAVES;
+    box(1.8f, trunk - 2, trunk - 1, leaf);
+    box(0.8f, trunk, trunk + 1, leaf);
+    break;
+  }
+  case Feature::BigOak: {
+    const int trunk = 8 + roll(4);
+    box(3.4f, trunk - 3, trunk, BlockState::LEAVES);
+    box(1.6f, trunk + 1, trunk + 2, BlockState::LEAVES);
+    break;
+  }
+  case Feature::Spruce: {
+    const int trunk = 6 + roll(4);
+    box(2.f, 3, trunk - 2, BlockState::SPRUCE_LEAVES);
+    box(0.8f, trunk - 1, trunk + 1, BlockState::SPRUCE_LEAVES);
+    break;
+  }
+  case Feature::GiantOak:
+  case Feature::GiantAutumn: {
+    const int trunk = 12 + roll(5);
+    const BlockState leaf = feature == Feature::GiantAutumn ? BlockState::AUTUMN_LEAVES : BlockState::LEAVES;
+    box(4.5f, trunk - 5, trunk, leaf);
+    box(2.8f, trunk + 1, trunk + 3, leaf);
+    break;
+  }
+  case Feature::GiantSpruce: {
+    const int trunk = 18 + roll(8);
+    box(3.8f, 5, trunk / 2, BlockState::SPRUCE_LEAVES);
+    box(2.f, trunk / 2 + 1, trunk + 1, BlockState::SPRUCE_LEAVES);
+    break;
+  }
+  case Feature::JungleTree: {
+    const int trunk = 8 + roll(6);
+    box(2.6f, trunk - 2, trunk + 2, BlockState::LEAVES);
+    break;
+  }
+  case Feature::JungleGiant: {
+    const int trunk = 18 + roll(9);
+    box(1.f, 1, trunk - 2, BlockState::LOG);
+    box(5.f, trunk - 1, trunk + 3, BlockState::LEAVES);
+    break;
+  }
+  case Feature::JungleBush:
+    box(1.7f, 1, 2, BlockState::LEAVES);
+    break;
+  case Feature::SwampOak: {
+    const int trunk = 5 + roll(3);
+    box(2.7f, trunk - 2, trunk, BlockState::LEAVES);
+    break;
+  }
+  case Feature::Acacia:
+    box(2.5f, 6, 7, BlockState::LEAVES);
+    break;
+  case Feature::GiantMushroom: {
+    const int stem = 5 + roll(4);
+    const int radius = 3 + roll(2);
+    box(static_cast<float>(radius) - 0.4f, stem, stem + 1,
+        roll(2) ? BlockState::MUSHROOM_CAP_RED : BlockState::MUSHROOM_CAP_TAN);
+    break;
+  }
+  case Feature::Cactus:
+    box(0.f, 1, 2 + roll(3), BlockState::CACTUS);
+    break;
+  case Feature::IceSpike: {
+    const bool tall = roll(6) == 0;
+    const int spike = tall ? 18 + roll(14) : 5 + roll(8);
+    box(tall ? 1.4f : 0.7f, 1, spike * 2 / 3, BlockState::SNOW);
+    break;
+  }
+  default:
+    break; // boulders and landmarks are too small to matter
+  }
+}
+
+void WorldGenerator::distantBuildings(int x0, int z0, int x1, int z1, std::vector<DistantBox> &out) const {
+  if (dimension != Dimension::Overworld)
+    return;
+  std::vector<std::shared_ptr<const Settlement>> near;
+  settlementIndex->overlapping({x0, z0, x1 - 1, z1 - 1}, near);
+  for (const auto &s : near) {
+    for (const Building &b : s->buildings) {
+      const int cx = (b.plot.x0 + b.plot.x1) / 2, cz = (b.plot.z0 + b.plot.z1) / 2;
+      if (cx < x0 || cx >= x1 || cz < z0 || cz >= z1)
+        continue;
+      BlockState wall = BlockState::PLASTER, roof = BlockState::ROOF_TILES_GREY;
+      bool pitched = false;
+      switch (b.type) {
+      case BuildingType::Farm:
+      case BuildingType::Park:
+      case BuildingType::Plaza:
+      case BuildingType::Well:
+        continue; // flat
+      case BuildingType::House:
+      case BuildingType::Smithy:
+      case BuildingType::Bakery:
+      case BuildingType::GeneralStore:
+      case BuildingType::Chapel:
+      case BuildingType::TownHall:
+        wall = s->style == SettlementStyle::Sandstone ? BlockState::SANDSTONE
+               : s->style == SettlementStyle::Spruce || s->style == SettlementStyle::Snowy ? BlockState::SPRUCE_PLANKS
+               : s->style == SettlementStyle::Savanna ? BlockState::PLASTER
+                                                      : BlockState::PLANKS;
+        roof = s->style == SettlementStyle::Sandstone ? BlockState::SANDSTONE
+               : s->style == SettlementStyle::Snowy   ? BlockState::SNOW
+                                                      : BlockState::ROOF_TILES_RED;
+        pitched = s->style != SettlementStyle::Sandstone;
+        break;
+      case BuildingType::Tower:
+        wall = BlockState::OFFICE_WINDOW, roof = BlockState::CONCRETE;
+        break;
+      case BuildingType::Townhouse:
+        wall = BlockState::BRICKS, pitched = true;
+        break;
+      case BuildingType::Warehouse:
+      case BuildingType::Factory:
+      case BuildingType::Hangar:
+        wall = BlockState::CORRUGATED_METAL, roof = BlockState::STEEL;
+        break;
+      default:
+        wall = (b.seed & 1u) ? BlockState::BRICKS : BlockState::CONCRETE_PANEL, roof = BlockState::CONCRETE;
+        break;
+      }
+      const float bx0 = static_cast<float>(b.plot.x0) - 0.5f, bx1 = static_cast<float>(b.plot.x1) + 0.5f;
+      const float bz0 = static_cast<float>(b.plot.z0) - 0.5f, bz1 = static_cast<float>(b.plot.z1) + 0.5f;
+      const int top = std::min(b.height > b.floor ? b.height : b.floor + 4 * b.storeys, CHUNK_SIZE_Y - 6);
+      out.push_back({bx0, bz0, bx1, bz1, b.floor - 3, top - 1, wall});
+      out.push_back({bx0, bz0, bx1, bz1, top, top, roof});
+      if (pitched) { // a gable along the longer side, in two steps
+        const bool alongX = b.plot.width() >= b.plot.depth();
+        const float inset = static_cast<float>(std::min(b.plot.width(), b.plot.depth())) / 4.f;
+        out.push_back({bx0 + (alongX ? 0.f : inset), bz0 + (alongX ? inset : 0.f), bx1 - (alongX ? 0.f : inset),
+                       bz1 - (alongX ? inset : 0.f), top + 1, top + 2, roof});
+      }
+    }
+  }
 }
 
 double WorldGenerator::averageGenerateMs() {

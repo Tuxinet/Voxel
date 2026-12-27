@@ -29,7 +29,7 @@ layout(set = 1, binding = 0) uniform sampler2DArray blockTextures;
 layout(constant_id = 0) const bool ALPHA_TEST = false;
 
 void main() {
-  vec4 base = texture(blockTextures, vec3(fragUv, fragLayer), ubo.dlssParams.x) * fragColor;
+  vec4 base = SAMPLE_BLOCK(blockTextures, fragUv, fragLayer, ubo.dlssParams.x) * fragColor;
   if (ALPHA_TEST) {
     // Mip averaging shrinks alpha, so cutouts would thin out with distance; boost alpha per
     // mip level to keep coverage (Ben Golus' trick).

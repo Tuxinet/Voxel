@@ -208,6 +208,13 @@ vec4 marchClouds(vec3 origin, vec3 dir, int steps, float jitter, out float cloud
     tMax = min(tMax, 5600.0);
   }
 
+  // Smooth aerial perspective towards the horizon so clouds dissolve into the sky haze cleanly.
+  float distFade = exp(-tMin * 0.00032);
+  float angleFade = inside ? 1.0 : smoothstep(0.025, 0.16, abs(dir.y));
+  float vis = distFade * angleFade;
+  if (vis < 0.01)
+    return vec4(0.0, 0.0, 0.0, 1.0);
+
   vec3 toLight = ubo.lightDirection.xyz;
   vec3 lightRad = ubo.lightRadiance.rgb;
   float cosTheta = dot(dir, toLight);
@@ -265,10 +272,6 @@ vec4 marchClouds(vec3 origin, vec3 dir, int steps, float jitter, out float cloud
     t += dt;
   }
 
-  // Smooth aerial perspective towards the horizon so clouds dissolve into the sky haze cleanly.
-  float distFade = exp(-tMin * 0.00032);
-  float angleFade = inside ? 1.0 : smoothstep(0.025, 0.16, abs(dir.y));
-  float vis = distFade * angleFade;
   cloudT = weight > 0.0 ? weightedT / weight : 0.0;
   return vec4(scattered * vis, mix(1.0, transmittance, vis));
 }

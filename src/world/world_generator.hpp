@@ -94,6 +94,26 @@ struct ColumnInfo {
   Biome biome;
 };
 
+// Simplified world for far-away terrain (render/distant_terrain.*): the top of one column...
+struct DistantColumn {
+  int height = 0;     // topmost ground block, before caves, plants and structures
+  int water = -1;     // water surface block, -1 if the ground is dry
+  bool frozen = false;
+  BlockState surface = BlockState::STONE; // on gentle ground
+  BlockState cliff = BlockState::STONE;   // where it's steep
+  glm::vec3 tint{1.f};                    // foliage colour multiplier
+  Biome biome = Biome::Plains;
+  float vegetation = 0.f;
+  bool settled = false;
+};
+// ...and trees and buildings as boxes: world block edges in x/z, block heights h0..h1 inclusive.
+struct DistantBox {
+  float x0, z0, x1, z1;
+  int h0, h1;
+  BlockState block;
+  glm::vec3 tint{1.f};
+};
+
 // Generates chunks from a seed. Shared by all meshing workers: everything is const and
 // thread-safe (FastNoiseLite sampling is const). Vulkan-free, so tools can use it too.
 class WorldGenerator {
@@ -121,10 +141,27 @@ public:
   // computed exactly like generate() does (density lattice + interpolation).
   int solidTopAt(int x, int z) const;
 
+  // Distant terrain. x and z must be multiples of DISTANT_GRID (the density lattice), where the height is
+  // exactly generate()'s without interpolating.
+  static constexpr int DISTANT_GRID = 4;
+  DistantColumn distantColumn(int x, int z) const;
+  // The tree of feature cell (cellX, cellZ), if generate() would grow one there, as up to two boxes; the
+  // ground at its position comes from `columnAt(x, z)`. Landmark structures and boulders are left out.
+  static constexpr int DISTANT_TREE_CELL = 5;
+  template <typename ColumnAt>
+  void distantTree(int cellX, int cellZ, ColumnAt &&columnAt, std::vector<DistantBox> &out) const {
+    const glm::ivec2 at = featurePosition(cellX, cellZ);
+    distantTreeAt(at.x, at.y, columnAt(at.x, at.y), out);
+  }
+  // Buildings centred in [x0, x1) x [z0, z1).
+  void distantBuildings(int x0, int z0, int x1, int z1, std::vector<DistantBox> &out) const;
+
   // Timing stats (all threads): average milliseconds per generate().
   static double averageGenerateMs();
 
 private:
+  glm::ivec2 featurePosition(int cellX, int cellZ) const;
+  void distantTreeAt(int x, int z, const DistantColumn &column, std::vector<DistantBox> &out) const;
   std::shared_ptr<ChunkData> generateGarage(int chunkX, int chunkZ) const;
   Climate climateAt(int x, int z) const;
   // Terrain shape including settlement grading (naturalShapeAt + SettlementIndex::gradeAt).

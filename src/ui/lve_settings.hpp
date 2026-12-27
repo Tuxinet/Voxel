@@ -30,6 +30,8 @@ struct Settings {
   // World / rendering
   int worldSeed = 1337;
   int renderDistanceChunks = 15;
+  // Simplified terrain beyond the render distance, out to this many chunks (0 = off).
+  int distantTerrainChunks = 64;
   bool distanceFog = true;
   float fogStartFraction = 0.55f; // fog starts at this fraction of the visible distance
   bool clouds = true;

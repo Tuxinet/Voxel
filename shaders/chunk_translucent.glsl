@@ -29,7 +29,7 @@ layout(location = 0, index = 1) out vec4 outTransmittance;
 layout(set = 1, binding = 0) uniform sampler2DArray blockTextures;
 
 void main() {
-  vec4 texel = texture(blockTextures, vec3(fragUv, fragLayer), ubo.dlssParams.x);
+  vec4 texel = SAMPLE_BLOCK(blockTextures, fragUv, fragLayer, ubo.dlssParams.x);
   Material material = materials[fragBlock];
   vec4 base = texel * fragColor;
   if (material.params.w > 0.5) // stained glass: a tinted pane (tint.a) with the texture's frame on top
@@ -101,7 +101,15 @@ void main() {
         reflected = through * skyWithClouds(fragPosWorld, R, false, 8);
       }
 #else
-      vec3 reflected = skyWithClouds(fragPosWorld, R, false, 8) * skyVisible;
+      // Seen from above, water reflects only a few percent: clouds in that wouldn't show, and marching
+      // them is most of the cost of water.
+      vec3 reflected = skyRadiance(R, false);
+      float cloudFade = smoothstep(0.03, 0.06, fresnel) * skyVisible;
+      if (cloudFade > 0.0) {
+        vec4 clouds = marchClouds(fragPosWorld, R, 6, 0.5);
+        reflected = mix(reflected, reflected * clouds.a + clouds.rgb, cloudFade);
+      }
+      reflected *= skyVisible;
 #endif
       vec3 glint = ubo.sunRadiance.rgb * 12.0 * pow(max(dot(R, ubo.sunDirection.xyz), 0.0), 900.0) * shadow;
       alpha = mix(opacity, 1.0, fresnel);

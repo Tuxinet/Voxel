@@ -521,7 +521,32 @@ void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo, bool cameraAboveGroun
     drawLayer(frameInfo, *chunk, RenderLayer::Cutout);
 }
 
-void ChunkRenderSystem::renderTranslucent(FrameInfo &frameInfo, VkDescriptorSet rtSceneSet) {
+void ChunkRenderSystem::drawDistant(FrameInfo &frameInfo, const std::vector<DistantDraw> &draws) {
+  bindQuadIndices(frameInfo.commandBuffer);
+  for (const DistantDraw &draw : draws) {
+    if (!isBoxVisible(draw.lo, draw.hi))
+      continue;
+    SimplePushConstantData push{};
+    push.modelMatrix[3] = glm::vec4{draw.origin, 1.f};
+    push.previousModelMatrix = push.modelMatrix;
+    vkCmdPushConstants(frameInfo.commandBuffer, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof(SimplePushConstantData), &push);
+    draw.mesh->bind(frameInfo.commandBuffer);
+    for (const auto &[first, count] : draw.ranges)
+      draw.mesh->drawRange(frameInfo.commandBuffer, first, count);
+  }
+}
+
+void ChunkRenderSystem::renderDistant(FrameInfo &frameInfo, const std::vector<DistantDraw> &draws) {
+  if (draws.empty())
+    return;
+  solidPipeline->bind(frameInfo.commandBuffer);
+  bindDescriptorSets(frameInfo);
+  drawDistant(frameInfo, draws);
+}
+
+void ChunkRenderSystem::renderTranslucent(FrameInfo &frameInfo, VkDescriptorSet rtSceneSet,
+                                          const std::vector<DistantDraw> &distantWater) {
   // Chunks are drawn back to front by distance to their centre column; within a chunk the
   // quads are drawn in the order of its (asynchronously) sorted index buffer.
   const glm::vec3 camera = frameInfo.camera.getPosition();
@@ -551,6 +576,7 @@ void ChunkRenderSystem::renderTranslucent(FrameInfo &frameInfo, VkDescriptorSet 
     translucentPipeline->bind(frameInfo.commandBuffer);
     bindDescriptorSets(frameInfo);
   }
+  drawDistant(frameInfo, distantWater);
   for (auto &[distance, chunk] : sorted) {
     drawTranslucent(frameInfo, *chunk);
   }

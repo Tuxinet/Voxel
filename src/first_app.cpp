@@ -90,7 +90,8 @@ Fog fogFor(LveWorld &world, glm::vec3 cameraPosition, const Settings &settings, 
     const float light = 2.5f * sky.daylight + 0.03f;
     return {glm::mix(SHALLOW_WATER_COLOR, DEEP_WATER_COLOR, depth) * light, 0.f, 0.f, 0.05f, true};
   }
-  const float edge = static_cast<float>(settings.renderDistanceChunks * CHUNK_SIZE_X) - CHUNK_SIZE_X;
+  const float edge =
+      static_cast<float>(std::max(settings.renderDistanceChunks - 1, settings.distantTerrainChunks) * CHUNK_SIZE_X);
   if (!settings.distanceFog)
     return {sky.horizon, 1e9f, 2e9f};
   return {sky.horizon, edge * settings.fogStartFraction, edge};
@@ -196,6 +197,7 @@ void FirstApp::run() {
 
   ChunkRenderSystem chunkRenderSystem(lveDevice, globalSetLayout->getDescriptorSetLayout(),
                                       textureSetLayout->getDescriptorSetLayout(), textureSet, rtLayout);
+  DistantTerrain distantTerrain{lveDevice, deletionQueue, uploadQueue};
   DeferredRenderer deferred(lveDevice, globalSetLayout->getDescriptorSetLayout(),
                             chunkRenderSystem.getMaterialSetLayout(), lveRenderer.getSwapChainRenderPass(), rtLayout);
   EntityRenderer entityRenderer(lveDevice, uploadQueue);
@@ -258,6 +260,7 @@ void FirstApp::run() {
     GameClient &client;
     std::unique_ptr<GameServer> &localServer;
     ChunkRenderSystem &chunkRenderSystem;
+    DistantTerrain &distantTerrain;
     LveDevice &lveDevice;
     LveUploadQueue &uploadQueue;
     LveDeletionQueue &deletionQueue;
@@ -266,11 +269,12 @@ void FirstApp::run() {
       if (localServer)
         localServer->stop();
       chunkRenderSystem.stopMeshing();
+      distantTerrain.stop();
       vkDeviceWaitIdle(lveDevice.device());
       uploadQueue.clear();
       deletionQueue.flush();
     }
-  } shutdownGuard{client, localServer, chunkRenderSystem, lveDevice, uploadQueue, deletionQueue};
+  } shutdownGuard{client, localServer, chunkRenderSystem, distantTerrain, lveDevice, uploadQueue, deletionQueue};
 
   // Accumulation bookkeeping for the RT paths.
   glm::mat4 lastRtView{0.f};
@@ -280,6 +284,7 @@ void FirstApp::run() {
   glm::mat4 previousViewProjection{1.f};
   float previousUboTime = 0.f;
   bool sceneCut = true;
+  std::vector<uint8_t> meshedChunks; // around the camera: 1 = has a mesh to draw
 
   LveCamera camera{};
   camera.setViewTarget(glm::vec3(-1.f, -2.f, 2.f), glm::vec3(0.f, 0.f, 2.5f));
@@ -817,7 +822,7 @@ void FirstApp::run() {
           std::cout << std::endl;
         }
       }
-      valleyMistMap.update(commandBuffer, frameIndex, world.getGenerator(),
+      valleyMistMap.update(commandBuffer, frameIndex, world.getGeneratorShared(),
                            {camera.getPosition().x, camera.getPosition().z});
       const int32_t camCx = LveChunk::getChunkPositionX(camera.getPosition().x);
       const int32_t camCz = LveChunk::getChunkPositionZ(camera.getPosition().z);
@@ -835,6 +840,25 @@ void FirstApp::run() {
         lastUnloadCz = camCz;
         lastUnloadRadius = settings.renderDistanceChunks;
       }
+
+      // Simplified terrain beyond the chunks, and in place of the ones that aren't meshed yet.
+      if (settings.distantTerrainChunks > 0 && !inGarage && !fog.underwater) {
+        const int radius = settings.renderDistanceChunks + 1, side = 2 * radius + 1;
+        meshedChunks.assign(static_cast<size_t>(side) * side, 0);
+        for (const auto &chunk : frameInfo.chunks)
+          if (chunk->modelGeneration > 1) // published at least once
+            meshedChunks[static_cast<size_t>(chunk->m_pos_x - camCx + radius) * side + (chunk->m_pos_z - camCz + radius)] = 1;
+        const int farChunks = std::max(settings.distantTerrainChunks, settings.renderDistanceChunks);
+        distantTerrain.update(camera.getPosition(), static_cast<float>(farChunks * CHUNK_SIZE_X),
+                              world.getGeneratorShared(), [&](int cx, int cz) {
+                                const int dx = cx - camCx + radius, dz = cz - camCz + radius;
+                                return dx >= 0 && dz >= 0 && dx < side && dz < side &&
+                                       meshedChunks[static_cast<size_t>(dx) * side + dz] != 0;
+                              });
+      } else if (settings.distantTerrainChunks == 0 || inGarage) {
+        distantTerrain.clear();
+      }
+      const bool showDistant = settings.distantTerrainChunks > 0 && !inGarage && !fog.underwater;
 
       if (settings.stressRemesh && frameCounter % 10 == 0) {
         const auto cx = LveChunk::getChunkPositionX(camera.getPosition().x);
@@ -857,7 +881,7 @@ void FirstApp::run() {
       const bool wantRR = allowDlss && renderPath != 0 && settings.dlssRR;
       float renderScale = settings.renderScale;
       if (renderScale <= 0.f) {
-        constexpr float INTEGRATED_GPU_PIXELS = 1.6e6f;
+        constexpr float INTEGRATED_GPU_PIXELS = 4.2e6f; // native in a window; about 70% in 4K fullscreen
         const float pixels = static_cast<float>(displayExtent.width) * static_cast<float>(displayExtent.height);
         renderScale = lveDevice.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
                           ? std::clamp(std::sqrt(INTEGRATED_GPU_PIXELS / std::max(pixels, 1.f)), 0.5f, 1.f)
@@ -1019,6 +1043,8 @@ void FirstApp::run() {
         deferred.beginGBuffer(commandBuffer);
         chunkRenderSystem.renderChunks(frameInfo, cameraAboveGround);
         chunkRenderSystem.renderEntities(frameInfo, entityDraws);
+        if (showDistant)
+          chunkRenderSystem.renderDistant(frameInfo, distantTerrain.opaque());
         deferred.endGBuffer(commandBuffer);
         gpuProfiler.endZone(commandBuffer, zGb);
       }
@@ -1067,7 +1093,7 @@ void FirstApp::run() {
       {
         int zTr = gpuProfiler.beginZone(commandBuffer, "Translucent");
         deferred.beginForward(commandBuffer);
-        chunkRenderSystem.renderTranslucent(frameInfo, rtSet);
+        chunkRenderSystem.renderTranslucent(frameInfo, rtSet, showDistant ? distantTerrain.water() : std::vector<DistantDraw>{});
         deferred.endForward(commandBuffer);
         gpuProfiler.endZone(commandBuffer, zTr);
       }
@@ -1102,7 +1128,8 @@ void FirstApp::run() {
           std::chrono::duration<float, std::milli>(std::chrono::high_resolution_clock::now() - cpuFrameStart).count();
       if (logProfile && frameCounter % 120 == 0)
         std::cout << "[PROFILE] cpu_record=" << cpuMs << "ms chunks=" << frameInfo.chunks.size()
-                  << " drawn=" << chunkRenderSystem.getDrawnChunks() << std::endl;
+                  << " drawn=" << chunkRenderSystem.getDrawnChunks()
+                  << " distant_tiles=" << distantTerrain.tileCount() << std::endl;
       lveRenderer.endFrame();
     }
   }

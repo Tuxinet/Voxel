@@ -12,8 +12,10 @@
 // std
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <future>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -74,13 +76,42 @@ public:
   glm::vec4 bounds() const { return {originXZ_.x, originXZ_.y, 1.f / WORLD_SPAN, initialized_ ? 1.f : 0.f}; }
 
   // Call once per frame before rendering passes. Only recomputes & uploads when the camera crosses
-  // a RECENTER_SNAP boundary or the world seed changes.
-  void update(VkCommandBuffer cmd, int frameIndex, const WorldGenerator &generator, glm::vec2 cameraXZ) {
+  // a RECENTER_SNAP boundary or the world seed changes. That takes tens of milliseconds, so it runs in the
+  // background and the old map (which reaches 512 blocks) stays in use until it's done.
+  void update(VkCommandBuffer cmd, int frameIndex, const std::shared_ptr<const WorldGenerator> &generator,
+              glm::vec2 cameraXZ) {
     const glm::vec2 snapped = glm::floor(cameraXZ / RECENTER_SNAP) * RECENTER_SNAP;
     const glm::vec2 targetOrigin = snapped - glm::vec2{WORLD_SPAN * 0.5f};
-    if (initialized_ && generator.getSeed() == lastSeed_ && glm::length(targetOrigin - originXZ_) < 1.f)
+    if (!job_.valid()) {
+      if (initialized_ && generator->getSeed() == lastSeed_ && glm::length(targetOrigin - originXZ_) < 1.f)
+        return;
+      jobOrigin_ = targetOrigin;
+      jobSeed_ = generator->getSeed();
+      job_ = std::async(std::launch::async, [generator, targetOrigin] { return compute(*generator, targetOrigin); });
+    }
+    // The very first map is waited for: the image needs contents before anything samples it.
+    if (initialized_ && job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
       return;
+    const std::vector<uint8_t> pixels = job_.get();
+    staging_[frameIndex]->writeToBuffer(const_cast<uint8_t *>(pixels.data()));
 
+    image_.transition(cmd,
+                      initialized_ ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {SIZE, SIZE, 1};
+    vkCmdCopyBufferToImage(cmd, staging_[frameIndex]->getBuffer(), image_.image(),
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    image_.transition(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    originXZ_ = jobOrigin_;
+    lastSeed_ = jobSeed_;
+    initialized_ = true;
+  }
+
+private:
+  static std::vector<uint8_t> compute(const WorldGenerator &generator, glm::vec2 targetOrigin) {
     auto smoothstep = [](float e0, float e1, float x) {
       const float t = std::clamp((x - e0) / (e1 - e0), 0.f, 1.f);
       return t * t * (3.f - 2.f * t);
@@ -190,7 +221,7 @@ public:
     const std::vector<float> basinH = boxBlur(minH, 1);
 
     const glm::vec2 baseWind = glm::normalize(glm::vec2{0.86f, 0.51f});
-    auto *pixels = static_cast<uint8_t *>(staging_[frameIndex]->getMappedMemory());
+    std::vector<uint8_t> pixels(static_cast<size_t>(N) * N * 4);
     auto toByte = [](float v) { return static_cast<uint8_t>(std::round(std::clamp(v, 0.f, 1.f) * 255.f)); };
 
     for (int iz = 0; iz < N; iz++) {
@@ -235,22 +266,9 @@ public:
       }
     }
 
-    image_.transition(cmd,
-                      initialized_ ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkBufferImageCopy region{};
-    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageExtent = {SIZE, SIZE, 1};
-    vkCmdCopyBufferToImage(cmd, staging_[frameIndex]->getBuffer(), image_.image(),
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    image_.transition(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-    originXZ_ = targetOrigin;
-    lastSeed_ = generator.getSeed();
-    initialized_ = true;
+    return pixels;
   }
 
-private:
   LveDevice &lveDevice;
   LveImage image_;
   VkSampler sampler_ = VK_NULL_HANDLE;
@@ -258,6 +276,9 @@ private:
   glm::vec2 originXZ_{0.f};
   int lastSeed_ = std::numeric_limits<int>::min();
   bool initialized_ = false;
+  std::future<std::vector<uint8_t>> job_; // the map for jobOrigin_, if one is being computed
+  glm::vec2 jobOrigin_{0.f};
+  int jobSeed_ = 0;
 };
 
 } // namespace lve

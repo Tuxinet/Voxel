@@ -24,7 +24,8 @@ cd build && ./LveEngine              # MUST run from build/ (see below)
 ./build/VoxelServer --port 25565     # standalone headless dedicated server (no Vulkan/GLFW)
 ```
 
-`unixBuild.sh` does the same and launches under `mangohud`.
+`./unixBuild.sh` builds and runs a Release build in `build-release/` (no asserts or validation: much less CPU
+time per frame); `./unixBuild.sh debug` uses `build/` with both on.
 
 - **Working directory matters.** Shaders and models are loaded via `ENGINE_DIR "../"`
   (`lve_pipeline.cpp`, `lve_model.cpp`), so the binary must run from a directory one
@@ -98,6 +99,7 @@ src/net/                     Multiplayer & zero-port-forwarding NAT (in voxel_co
   game_server.*, game_client.*   Authoritative 20 TPS server (SP/Listen/Dedicated) + client replica
 src/render/                  Deferred, RT, DLSS, shadows, chunk drawing, atmosphere
   lve_frame_info.hpp         GlobalUbo (must match shader UBO layout) + FrameInfo
+  distant_terrain            Simplified terrain beyond the chunks (quadtree of tiles from WorldGenerator)
   chunk_render_system        Draws chunks front-to-back with section/cave culling; enqueues meshing
   deferred_renderer          G-buffer/HDR targets, lighting/RT/DLSS/exposure/bloom/composite
   rt_scene                   Per-chunk BLAS (water-free), cached TLAS, emitter light grid
@@ -534,6 +536,22 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
     The RT paths still march per pixel.
   - `ShadowMaps` redraws cascade 0 every frame, 1 every 2nd, 2 and 3 every 8th (staggered), or as soon as the
     view leaves the cascade's margin or the light jumps. Call `invalidate()` on camera cuts.
+  - **Distant terrain** (`distant_terrain.*`, `Settings::distantTerrainChunks`, default 64, 0 = off, env
+    `VOXEL_DISTANT_TERRAIN`): a quadtree of 32x32-column tiles (columns of 4/8/16/32 blocks) out to 4096 blocks,
+    built in ~ms on its own 2 threads from `WorldGenerator::distantColumn` / `distantTree` /
+    `distantBuildings`, no chunks involved. Keep those roughly in step with `generate()`'s surface rules and
+    features. Faces are grouped per chunk, and chunks that have a real mesh are left out of the draw, so it also
+    fills in for chunks still loading. Skirts hide gaps between levels. Not in it: player edits, caves, ravines,
+    shadows, ray tracing. Fog ends at its distance. A short render distance (8) + this beats a long one.
+  - Depth is **reversed** (1 = near, 0 = far/sky; `VK_COMPARE_OP_GREATER`, DLSS `DepthInverted`) for precision at
+    those distances. Shadow maps keep normal depth.
+  - Without ray tracing, solid/cutout chunk meshes are 4-vertex quads drawn with one shared index buffer
+    (`ChunkMesh::createQuads`); vertex counts and ranges still count 6 per quad. Solid sections are grouped by
+    face direction and directions facing away from the camera (or light, for shadows) are skipped.
+  - Block textures go through `SAMPLE_BLOCK` (`chunk_common.glsl`), which keeps texels crisp: with anisotropic
+    filtering on, Intel GPUs blur magnified texels despite `VK_FILTER_NEAREST`.
+  - `VOXEL_PROFILE=1` prints average FPS, worst frame and average GPU ms per second; ignore the first seconds
+    while chunks load.
   - `Settings::renderScale` (`render.scale`, env `VOXEL_RENDER_SCALE`, F1 -> Rendering; 0 = automatic): without
     DLSS, everything before the tonemap runs at this scale and `composite.frag` upscales (Catmull-Rom).
 - Day/night: `Settings::timeOfDay` (hours; advances by `dayLengthMinutes`, `timePaused`; not
@@ -854,7 +872,7 @@ Not bugs to fix blindly — context for when touching nearby code.
   Per-buffer `vkAllocateMemory`/`vkFreeMemory` caused 30–40 ms submit/present stalls while
   streaming chunks. Images (texture array, depth) still use plain `vkAllocateMemory`; they're
   created rarely. Release build flying at 30 blocks/s: median 0.4 ms, p95 4.9, p99 9.5 ms.
-- Chunk meshes are non-indexed (6 verts/face) packed `ChunkVertex`es (20 bytes: half-float
+- Chunk meshes are packed `ChunkVertex`es (20 bytes: half-float
   position + tile, normal index/uv bits, block id, fluid depth, AO, light, tint/2). Per-block data
   the shaders need (emission, fluid absorption, texture animation) is in a material SSBO (set 2,
   `ChunkRenderSystem::createMaterials`). Chunk shaders share `shaders/*.glsl` includes. Cull mode

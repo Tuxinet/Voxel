@@ -450,6 +450,10 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
 
   if (ImGui::CollapsingHeader("World", ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::SliderInt("Render distance", &settings.renderDistanceChunks, 2, 32, "%d chunks");
+    ImGui::SliderInt("Distant terrain", &settings.distantTerrainChunks, 0, 128,
+                     settings.distantTerrainChunks == 0 ? "off" : "%d chunks");
+    ImGui::SetItemTooltip("Simplified terrain beyond the render distance. Much cheaper than real chunks, so a\n"
+                          "short render distance with far distant terrain runs best.");
     ImGui::Checkbox("Distance fog", &settings.distanceFog);
     ImGui::SliderFloat("Fog start", &settings.fogStartFraction, 0.f, 0.95f, "%.2f of view distance");
     ImGui::Checkbox("Clouds", &settings.clouds);
@@ -495,6 +499,7 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
     if (ImGui::Button("Reset world settings")) {
       const Settings defaults{};
       settings.renderDistanceChunks = defaults.renderDistanceChunks;
+      settings.distantTerrainChunks = defaults.distantTerrainChunks;
       settings.distanceFog = defaults.distanceFog;
       settings.fogStartFraction = defaults.fogStartFraction;
       settings.clouds = defaults.clouds;

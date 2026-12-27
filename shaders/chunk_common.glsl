@@ -31,3 +31,16 @@ vec3 gbufferNormal(uvec4 normalBlock) {
     n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
   return normalize(n);
 }
+
+// Block texture with crisp texels up close. The sampler asks for nearest magnification, but with anisotropic
+// filtering on, some GPUs (Intel) blend neighbouring texels anyway and smear the pixel art. So the
+// coordinate is moved to the texel's middle, except within one screen pixel of its edge, which keeps edges
+// smooth. Further away (texels smaller than pixels) it's unchanged. Fragment shaders only.
+#define SAMPLE_BLOCK(textures, uv, layer, lodBias)                                                                     \
+  textureGrad(textures, vec3(crispUv(uv, vec2(textureSize(textures, 0).xy)), layer), dFdx(uv) * exp2(lodBias),         \
+              dFdy(uv) * exp2(lodBias))
+#define crispUv(uv, size) crispTexel((uv) * (size), fwidth((uv) * (size))) / (size)
+vec2 crispTexel(vec2 texel, vec2 pixelSize) {
+  vec2 edge = floor(texel + 0.5);
+  return edge + clamp((texel - edge) / clamp(pixelSize, vec2(1e-5), vec2(1.0)), -0.5, 0.5);
+}

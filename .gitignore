@@ -39,6 +39,7 @@
 
 # Build
 build/
+build-release/
 
 # clangd
 .cache/
