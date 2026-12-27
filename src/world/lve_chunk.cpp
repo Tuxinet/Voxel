@@ -574,7 +574,17 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   for (int sec = 0; sec < ChunkMesh::SECTION_COUNT; sec++) {
     sectionMeta[sec].firstVertex = static_cast<uint32_t>(solidVerts.size());
     sectionMeta[sec].vertexCount = static_cast<uint32_t>(solidSections[sec].size());
-    solidVerts.insert(solidVerts.end(), solidSections[sec].begin(), solidSections[sec].end());
+    // Group the section's faces (6 vertices each) by direction.
+    const std::vector<ChunkVertex> &faces = solidSections[sec];
+    auto &starts = sectionMeta[sec].directionStart;
+    for (uint32_t direction = 0; direction < 6; direction++) {
+      starts[direction] = static_cast<uint32_t>(solidVerts.size()) - sectionMeta[sec].firstVertex;
+      for (size_t i = 0; i < faces.size(); i += 6)
+        if ((faces[i].normalUv & 7u) == direction)
+          solidVerts.insert(solidVerts.end(), faces.begin() + static_cast<ptrdiff_t>(i),
+                            faces.begin() + static_cast<ptrdiff_t>(i) + 6);
+    }
+    starts[6] = static_cast<uint32_t>(solidVerts.size()) - sectionMeta[sec].firstVertex;
   }
 
   hasInteriors = indoorBoxes;
@@ -587,7 +597,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   try {
   for (size_t layer = 0; layer < RENDER_LAYER_COUNT; layer++) {
     if (!layerVertices[layer].empty())
-      models[layer] = ChunkMesh::create(lveDevice, layerVertices[layer], batch);
+      models[layer] = ChunkMesh::createQuads(lveDevice, layerVertices[layer], batch);
   }
   if (models[static_cast<size_t>(RenderLayer::Solid)])
     models[static_cast<size_t>(RenderLayer::Solid)]->setSections(sectionMeta);

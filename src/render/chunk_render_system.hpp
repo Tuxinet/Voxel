@@ -44,8 +44,9 @@ public:
   void renderTranslucent(FrameInfo &frameInfo, VkDescriptorSet rtSceneSet = VK_NULL_HANDLE);
   // Mobs into the G-buffer (after renderChunks, same rendering).
   void renderEntities(FrameInfo &frameInfo, const std::vector<EntityDraw> &entities);
-  // Opaque layers (and mobs) into the current shadow cascade, culled to its light-space box.
-  void renderShadowCasters(FrameInfo &frameInfo, const glm::mat4 &lightViewProjection,
+  // Opaque layers (and mobs) into the current shadow cascade, culled to its light-space box and to faces
+  // turned towards the light. skipBuried leaves out sections without any sky light.
+  void renderShadowCasters(FrameInfo &frameInfo, const glm::mat4 &lightViewProjection, glm::vec3 toLight, bool skipBuried,
                            const std::vector<EntityDraw> &entities = {});
 
   // Drops queued meshing jobs and waits for running ones. Call before vkDeviceWaitIdle at
@@ -65,6 +66,11 @@ private:
   void createPipelineLayout(VkDescriptorSetLayout globalSetLayout, VkDescriptorSetLayout textureSetLayout);
   void createPipelines();
   void bindDescriptorSets(FrameInfo &frameInfo);
+  void bindQuadIndices(VkCommandBuffer cmd);
+  // Draws a sectioned mesh's faces, limited to the directions (bit per ChunkVertex::NORMALS entry) that
+  // visibleDirections(section) returns. bindMesh runs before the first draw, if there is one.
+  template <typename Visible, typename Bind>
+  void drawSections(VkCommandBuffer cmd, const ChunkMesh &mesh, Visible &&visibleDirections, Bind &&bindMesh);
   void drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderLayer layer);
   void drawSolidSectioned(FrameInfo &frameInfo, LveChunk &chunk, bool skipBuried);
   void updateFrustum(const glm::mat4 &viewProjection);
@@ -85,6 +91,7 @@ private:
   std::unique_ptr<LvePipeline> shadowSolidPipeline;
   std::unique_ptr<LvePipeline> shadowCutoutPipeline;
   VkPipelineLayout pipelineLayout;
+  std::unique_ptr<LveBuffer> quadIndexBuffer; // ChunkMesh::quadIndices, for every indexed chunk mesh
   VkDescriptorSet textureSet;
   // Set 2: per-block material table (emission, fluid absorption, texture animation).
   std::unique_ptr<LveDescriptorSetLayout> materialSetLayout;

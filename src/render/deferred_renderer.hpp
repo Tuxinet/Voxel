@@ -16,7 +16,7 @@
 namespace lve {
 
 // The frame's render targets and screen-space passes:
-//   G-buffer (opaque chunks) -> lighting (compute, HDR) -> forward translucent into HDR ->
+//   G-buffer (opaque chunks) -> atmosphere (low-res clouds + mist, raster) -> lighting (compute, HDR) -> forward translucent into HDR ->
 //   auto exposure + bloom (compute) -> composite into the swapchain pass (tonemap), then ImGui.
 //
 // All targets are single-buffered: passes are separated by barriers, and barriers order work
@@ -30,6 +30,7 @@ public:
   static constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
   static constexpr VkFormat HDR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
   static constexpr int BLOOM_LEVELS = 6;
+  static constexpr uint32_t ATMOSPHERE_DIVISOR = 4; // clouds + mist: display size / this, per axis
 
   // globalSetLayout: set 0 of lighting/exposure (the frame UBO); materialSetLayout: set 2 of
   // lighting (block materials); swapChainRenderPass: where composite() draws.
@@ -43,8 +44,10 @@ public:
   static std::vector<VkFormat> gBufferFormats() { return {ALBEDO_FORMAT, LIGHT_FORMAT, NORMAL_FORMAT, MOTION_FORMAT}; }
 
   // (Re)creates the targets and active DLSS feature if display size or DLSS mode changed.
+  // renderScale: without DLSS, everything up to the tonemap runs at this fraction of the display size.
   // Returns true if resolution or DLSS mode changed (caller should reset temporal history).
-  bool configure(VkExtent2D displayExtent, DlssQuality quality = DlssQuality::Off, bool wantRR = false);
+  bool configure(VkExtent2D displayExtent, DlssQuality quality = DlssQuality::Off, bool wantRR = false,
+                 float renderScale = 1.f);
   VkExtent2D displayExtent() const { return displaySize; }
   VkExtent2D renderExtent() const { return renderSize; }
   bool dlssSRAvailable() const { return dlss && dlss->isSRAvailable(); }
@@ -56,6 +59,8 @@ public:
   void skyIrradiance(VkCommandBuffer cmd, VkDescriptorSet globalSet);
   void beginGBuffer(VkCommandBuffer cmd);
   void endGBuffer(VkCommandBuffer cmd);
+  // Low-resolution cloud + mist marches lighting() upsamples. Between endGBuffer() and lighting().
+  void atmosphere(VkCommandBuffer cmd, VkDescriptorSet globalSet);
   void lighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, VkDescriptorSet materialSet);
 
   // Ray-traced lighting (instead of lighting()): trace -> temporal accumulation -> a-trous ->
@@ -104,6 +109,7 @@ private:
   LveDevice &lveDevice;
   VkExtent2D displaySize{0, 0};
   VkExtent2D renderSize{0, 0};
+  VkExtent2D hdrSize{0, 0}; // hdr + bloom: display size with DLSS, else render size
   bool dlssTargetsBound = false;
   bool configuredRR = false;
   DlssQuality configuredQuality = DlssQuality::Off;
@@ -114,13 +120,14 @@ private:
 
   // Render-resolution G-buffer & DLSS inputs; display-resolution HDR & bloom.
   std::unique_ptr<LveImage> albedo, light, normal, motion, depth, dlssColor, rrMotion, hdr;
+  std::unique_ptr<LveImage> cloudLow, mistLow, mistDistanceLow; // atmosphere()
   std::vector<std::unique_ptr<LveImage>> bloom; // half display size, then halving
   std::unique_ptr<LveBuffer> exposureBuffer;     // adapted luminance, exposure
   bool exposureInitialized = false;
 
   std::unique_ptr<DlssRR> dlss;
-  Pass lightingPass, exposurePass, bloomDownPass, bloomUpPass, skyShPass, dlssMotionPass;
-  VkDescriptorSet lightingSet = VK_NULL_HANDLE, exposureSet = VK_NULL_HANDLE, dlssMotionSet = VK_NULL_HANDLE;
+  Pass lightingPass, atmospherePass, exposurePass, bloomDownPass, bloomUpPass, skyShPass, dlssMotionPass;
+  VkDescriptorSet lightingSet = VK_NULL_HANDLE, atmosphereSet = VK_NULL_HANDLE, exposureSet = VK_NULL_HANDLE, dlssMotionSet = VK_NULL_HANDLE;
   std::array<VkDescriptorSet, BLOOM_LEVELS> bloomDownSets{}, bloomUpSets{};
   // Weather: per frame in flight a host-visible data buffer, and sets for both depth layouts
   // ([0] after the forward pass, [1] after DLSS).

@@ -515,6 +515,27 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
     ImGui::SliderFloat("Bloom", &settings.bloomStrength, 0.f, 0.5f, "%.3f");
     ImGui::SliderFloat("Block light", &settings.blockLightIntensity, 0.f, 10.f, "%.2f");
     ImGui::SliderFloat("Emissive", &settings.emissiveIntensity, 0.f, 20.f, "%.2f");
+    bool autoScale = settings.renderScale <= 0.f;
+    const float currentScale = stats.displayExtent.width > 0 ? static_cast<float>(stats.renderExtent.width) /
+                                                                   static_cast<float>(stats.displayExtent.width)
+                                                             : 1.f;
+    ImGui::BeginDisabled(stats.dlssActive); // DLSS picks the render resolution itself
+    if (ImGui::Checkbox("Automatic render scale", &autoScale))
+      settings.renderScale = autoScale ? 0.f : std::clamp(currentScale, 0.25f, 1.f);
+    if (!autoScale) {
+      // Applied on release: every change recreates the render targets.
+      static float editing = 1.f;
+      static bool active = false;
+      if (!active)
+        editing = settings.renderScale;
+      ImGui::SliderFloat("Render scale", &editing, 0.25f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      active = ImGui::IsItemActive();
+      if (ImGui::IsItemDeactivatedAfterEdit())
+        settings.renderScale = editing;
+    }
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("%ux%u -> %ux%u", stats.renderExtent.width, stats.renderExtent.height,
+                        stats.displayExtent.width, stats.displayExtent.height);
     const char *dlssModes[] = {"Off", "DLAA", "Quality", "Balanced", "Performance", "Ultra Performance"};
     const bool anyDlssAvailable = stats.dlssSRAvailable || stats.dlssRRAvailable;
     if (!anyDlssAvailable)
@@ -577,6 +598,7 @@ void LveDebugUi::buildMenu(Settings &settings, const DebugStats &stats, DebugAct
       settings.bloomStrength = defaults.bloomStrength;
       settings.blockLightIntensity = defaults.blockLightIntensity;
       settings.emissiveIntensity = defaults.emissiveIntensity;
+      settings.renderScale = defaults.renderScale;
       settings.debugView = defaults.debugView;
       settings.shadows = defaults.shadows;
       settings.shadowDistance = defaults.shadowDistance;

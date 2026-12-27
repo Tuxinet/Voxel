@@ -314,7 +314,8 @@ void DlssRR::configure(VkExtent2D displayExtent, VkExtent2D renderExtent, DlssQu
     createParams.InTargetWidth = displayExtent.width;
     createParams.InTargetHeight = displayExtent.height;
     createParams.InPerfQualityValue = toNgxQuality(effectiveQuality);
-    createParams.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+    createParams.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted |
+                                        NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
     createParams.InEnableOutputSubrects = false;
 
     res = NGX_VULKAN_CREATE_DLSSD_EXT1(lveDevice.device(), cmd, 1, 1, &newHandle, params, &createParams);
@@ -338,7 +339,8 @@ void DlssRR::configure(VkExtent2D displayExtent, VkExtent2D renderExtent, DlssQu
     createParams.Feature.InTargetWidth = displayExtent.width;
     createParams.Feature.InTargetHeight = displayExtent.height;
     createParams.Feature.InPerfQualityValue = toNgxQuality(effectiveQuality);
-    createParams.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
+    createParams.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted |
+                                        NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
                                         NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
     createParams.InEnableOutputSubrects = false;
 

@@ -14,6 +14,45 @@ layout(set = 1, binding = 1) uniform sampler2D gLight;
 layout(set = 1, binding = 2) uniform usampler2D gNormal;
 layout(set = 1, binding = 3) uniform sampler2D gDepth;
 layout(set = 1, binding = 4, rgba16f) uniform writeonly image2D hdrOut;
+// Low-resolution volumetrics (atmosphere.comp)
+layout(set = 1, binding = 5) uniform sampler2D cloudLow; // linear
+layout(set = 1, binding = 6) uniform sampler2D mistLow;
+layout(set = 1, binding = 7) uniform sampler2D mistDistanceLow;
+
+// Four bilinear taps half a texel apart: a 3x3 tent that averages out the march's jitter.
+vec4 upsampleClouds(vec2 uv) {
+  vec2 h = 0.5 / vec2(textureSize(cloudLow, 0));
+  return 0.25 * (textureLod(cloudLow, uv + vec2(-h.x, -h.y), 0.0) + textureLod(cloudLow, uv + vec2(h.x, -h.y), 0.0) +
+                 textureLod(cloudLow, uv + vec2(-h.x, h.y), 0.0) + textureLod(cloudLow, uv + h, 0.0));
+}
+
+// Box filter three texels wide (4x4 fetches with fractional edges): every step of the march's 3x3
+// jitter pattern gets the same total weight, so it averages out completely. Texels whose march
+// distance differs clearly from this pixel's count less, so mist doesn't leak across silhouettes.
+// The march stops at 380 blocks, so anything beyond that is equal.
+vec4 upsampleMist(vec2 uv, float dist) {
+  if (ubo.mistParams.x <= 0.001)
+    return vec4(0.0, 0.0, 0.0, 1.0);
+  ivec2 size = textureSize(mistLow, 0);
+  vec2 p = uv * vec2(size) - 1.5; // the box's first texel, plus how far it reaches into the last
+  ivec2 first = ivec2(floor(p));
+  vec2 f = p - vec2(first);
+  float d = min(dist, 380.0);
+  vec4 sum = vec4(0.0);
+  float weight = 0.0;
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 4; x++) {
+      ivec2 q = clamp(first + ivec2(x, y), ivec2(0), size - 1);
+      float wx = x == 0 ? 1.0 - f.x : x == 3 ? f.x : 1.0;
+      float wy = y == 0 ? 1.0 - f.y : y == 3 ? f.y : 1.0;
+      float other = min(texelFetch(mistDistanceLow, q, 0).r, 380.0);
+      float w = wx * wy / (0.03 + max(abs(other - d) / max(d, 1.0) - 0.15, 0.0)) + 1e-5;
+      sum += w * texelFetch(mistLow, q, 0);
+      weight += w;
+    }
+  }
+  return sum / weight;
+}
 
 void main() {
   ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -29,10 +68,13 @@ void main() {
   vec3 dir = normalize(worldPos - cameraPos);
   int debugView = int(ubo.renderParams.w + 0.5);
 
-  if (depth >= 1.0) { // nothing drawn: sky + clouds + morning valley mist (or water fog when underwater)
-    vec3 sky = ubo.fogParams.w > 0.0
-                   ? ubo.fogColor.rgb
-                   : applySkyMist(skyWithClouds(cameraPos, dir, true, vec2(pixel)), cameraPos, dir, vec2(pixel));
+  if (depth <= 0.0) { // nothing drawn: sky + clouds + morning valley mist (or water fog when underwater)
+    vec3 sky = ubo.fogColor.rgb;
+    if (ubo.fogParams.w <= 0.0) {
+      vec4 clouds = upsampleClouds(uv);
+      vec4 mist = upsampleMist(uv, 1e4);
+      sky = (skyRadiance(dir, true) * clouds.a + clouds.rgb) * mist.a + mist.rgb;
+    }
     imageStore(hdrOut, pixel, vec4(debugView != 0 ? vec3(0.0) : sky, 1.0));
     return;
   }
@@ -43,11 +85,15 @@ void main() {
   vec3 n = gbufferNormal(normalBlock);
   Material material = materials[gbufferBlock(normalBlock)];
 
-  float shadow = sunShadow(worldPos, n, viewPos.z, light.x, vec2(pixel));
+  // Surfaces facing away from the light get no direct light whatever the shadow maps say.
+  float shadow = dot(n, ubo.lightDirection.xyz) > 0.0 || debugView == 6
+                     ? sunShadow(worldPos, n, viewPos.z, light.x, vec2(pixel))
+                     : 0.0;
   vec3 color = shadeDiffuse(albedoAo.rgb, n, light, albedoAo.a, shadow) +
                albedoAo.rgb * pointLightIrradiance(worldPos, n) +
                albedoAo.rgb * material.emission.rgb * ubo.lightParams.y;
-  color = applyFog(color, worldPos, cameraPos, vec2(pixel));
+  vec4 fog = fogColorAmount(worldPos, cameraPos, upsampleMist(uv, length(worldPos - cameraPos)));
+  color = mix(color, fog.rgb, fog.a);
 
   if (debugView == 1)
     color = albedoAo.rgb;

@@ -64,6 +64,9 @@ struct Settings {
   int pathBounces = 4;
   int pathSamples = 1;
   bool rtDenoise = true;
+  // Without DLSS: fraction of the display resolution (per axis) the world is rendered at; the UI
+  // stays sharp. 0 = automatic: native on discrete GPUs, about 1.6 megapixels on integrated ones.
+  float renderScale = 0.f;
   int dlssMode = 0;    // 0 Off, 1 DLAA, 2 Quality, 3 Balanced, 4 Performance, 5 Ultra Performance
   bool dlssRR = false; // NVIDIA DLSS Ray Reconstruction (replaces built-in denoiser when available)
   bool restir = true; // ReSTIR block light (else plain per-pixel light sampling)

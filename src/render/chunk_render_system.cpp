@@ -1,5 +1,6 @@
 #include "chunk_render_system.hpp"
 #include "deferred_renderer.hpp"
+#include "engine/lve_model.hpp"
 #include "shadow_maps.hpp"
 #include <cstddef>
 #include <vulkan/vulkan_core.h>
@@ -50,6 +51,8 @@ ChunkRenderSystem::ChunkRenderSystem(LveDevice &device, VkDescriptorSetLayout gl
   createMaterials();
   createPipelineLayout(globalSetLayout, textureSetLayout);
   createPipelines();
+  const std::vector<uint32_t> indices = ChunkMesh::quadIndices();
+  quadIndexBuffer = LveModel::createIndexBuffer(device, indices, nullptr);
   if (rtSceneSetLayout != VK_NULL_HANDLE) {
     VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                               sizeof(SimplePushConstantData)};
@@ -64,6 +67,7 @@ ChunkRenderSystem::ChunkRenderSystem(LveDevice &device, VkDescriptorSetLayout gl
       throw std::runtime_error("failed to create pipeline layout!");
     PipelineConfigInfo config{};
     LvePipeline::defaultPipelineConfigInfo(config);
+  config.depthStencilInfo.depthCompareOp = VK_COMPARE_OP_GREATER; // reversed depth
     enableTransmittanceBlending(config);
     config.depthStencilInfo.depthWriteEnable = VK_FALSE;
     config.colorFormats = {DeferredRenderer::HDR_FORMAT};
@@ -151,6 +155,7 @@ void ChunkRenderSystem::createPipelines() {
 
   PipelineConfigInfo solidConfig{};
   LvePipeline::defaultPipelineConfigInfo(solidConfig);
+  solidConfig.depthStencilInfo.depthCompareOp = VK_COMPARE_OP_GREATER; // reversed depth
   solidConfig.rasterizationInfo.cullMode = VK_CULL_MODE_BACK_BIT;
   solidConfig.rasterizationInfo.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
   solidConfig.colorFormats = DeferredRenderer::gBufferFormats();
@@ -167,6 +172,7 @@ void ChunkRenderSystem::createPipelines() {
   static const VkSpecializationInfo alphaTestInfo{1, &alphaTestEntry, sizeof(VkBool32), &alphaTest};
   PipelineConfigInfo cutoutConfig{};
   LvePipeline::defaultPipelineConfigInfo(cutoutConfig);
+  cutoutConfig.depthStencilInfo.depthCompareOp = VK_COMPARE_OP_GREATER; // reversed depth
   cutoutConfig.colorFormats = DeferredRenderer::gBufferFormats();
   cutoutConfig.depthFormat = DeferredRenderer::DEPTH_FORMAT;
   cutoutConfig.pipelineLayout = pipelineLayout;
@@ -180,6 +186,7 @@ void ChunkRenderSystem::createPipelines() {
   // don't write depth, so translucent surfaces never hide each other or what's behind them.
   PipelineConfigInfo translucentConfig{};
   LvePipeline::defaultPipelineConfigInfo(translucentConfig);
+  translucentConfig.depthStencilInfo.depthCompareOp = VK_COMPARE_OP_GREATER; // reversed depth
   enableTransmittanceBlending(translucentConfig);
   translucentConfig.depthStencilInfo.depthWriteEnable = VK_FALSE;
   translucentConfig.colorFormats = {DeferredRenderer::HDR_FORMAT};
@@ -194,6 +201,7 @@ void ChunkRenderSystem::createPipelines() {
   // Mobs: same G-buffer output, rotated normals (mob.vert).
   PipelineConfigInfo entityConfig{};
   LvePipeline::defaultPipelineConfigInfo(entityConfig);
+  entityConfig.depthStencilInfo.depthCompareOp = VK_COMPARE_OP_GREATER; // reversed depth
   entityConfig.colorFormats = DeferredRenderer::gBufferFormats();
   entityConfig.depthFormat = DeferredRenderer::DEPTH_FORMAT;
   entityConfig.pipelineLayout = pipelineLayout;
@@ -241,16 +249,16 @@ void ChunkRenderSystem::renderEntities(FrameInfo &frameInfo, const std::vector<E
 }
 
 void ChunkRenderSystem::renderShadowCasters(FrameInfo &frameInfo, const glm::mat4 &lightViewProjection,
+                                            glm::vec3 toLight, bool skipBuried,
                                             const std::vector<EntityDraw> &entities) {
   VkCommandBuffer cmd = frameInfo.commandBuffer;
   // A chunk can cast into the cascade if its box overlaps the cascade's square (depth: anything
   // in front of the far plane; the near side is depth-clamped).
-  auto overlaps = [&](const LveChunk &chunk) {
-    if (chunk.meshMaxY < chunk.meshMinY)
+  auto overlaps = [&](const LveChunk &chunk, int minY, int maxY) {
+    if (maxY < minY)
       return false;
-    const glm::vec3 lo = chunk.transform.translation + glm::vec3{-0.5f, chunk.meshMinY - 0.5f, -0.5f};
-    const glm::vec3 hi = chunk.transform.translation +
-                         glm::vec3{CHUNK_SIZE_X - 0.5f, chunk.meshMaxY + 0.5f, CHUNK_SIZE_Z - 0.5f};
+    const glm::vec3 lo = chunk.transform.translation + glm::vec3{-0.5f, minY - 0.5f, -0.5f};
+    const glm::vec3 hi = chunk.transform.translation + glm::vec3{CHUNK_SIZE_X - 0.5f, maxY + 0.5f, CHUNK_SIZE_Z - 0.5f};
     glm::vec3 minClip{1e9f}, maxClip{-1e9f};
     for (int corner = 0; corner < 8; corner++) {
       const glm::vec3 p{corner & 1 ? hi.x : lo.x, corner & 2 ? hi.y : lo.y, corner & 4 ? hi.z : lo.z};
@@ -263,10 +271,17 @@ void ChunkRenderSystem::renderShadowCasters(FrameInfo &frameInfo, const glm::mat
 
   std::vector<LveChunk *> casters;
   for (auto &chunk : frameInfo.chunks)
-    if (overlaps(*chunk))
+    if (overlaps(*chunk, chunk->meshMinY, chunk->meshMaxY))
       casters.push_back(chunk.get());
 
+  // Only faces turned towards the light cast (the others are back faces to it).
+  uint32_t litDirections = 0;
+  for (uint32_t d = 0; d < 6; d++)
+    if (glm::dot(ChunkVertex::NORMALS[d], toLight) > 0.f)
+      litDirections |= 1u << d;
+
   bindDescriptorSets(frameInfo);
+  bindQuadIndices(cmd);
   for (auto [pipeline, layer] : {std::pair{shadowSolidPipeline.get(), RenderLayer::Solid},
                                  std::pair{shadowCutoutPipeline.get(), RenderLayer::Cutout}}) {
     pipeline->bind(cmd);
@@ -274,12 +289,25 @@ void ChunkRenderSystem::renderShadowCasters(FrameInfo &frameInfo, const glm::mat
       auto model = chunk->getModel(layer);
       if (!model)
         continue;
-      SimplePushConstantData push{};
-      push.modelMatrix = lightViewProjection * chunk->transform.mat4();
-      vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                         sizeof(SimplePushConstantData), &push);
-      model->bind(cmd);
-      model->draw(cmd);
+      auto bindMesh = [&] {
+        SimplePushConstantData push{};
+        push.modelMatrix = lightViewProjection * chunk->transform.mat4();
+        vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                           sizeof(SimplePushConstantData), &push);
+        model->bind(cmd);
+      };
+      if (model->hasSections()) {
+        // Sealed underground sections can't shade anything the light reaches: the ground above does.
+        drawSections(
+            cmd, *model,
+            [&](const ChunkMesh::Section &s) -> uint32_t {
+              return (skipBuried && !s.hasSkyLight) || !overlaps(*chunk, s.minY, s.maxY) ? 0u : litDirections;
+            },
+            bindMesh);
+      } else {
+        bindMesh();
+        model->draw(cmd);
+      }
     }
   }
   shadowSolidPipeline->bind(cmd);
@@ -291,6 +319,10 @@ void ChunkRenderSystem::renderShadowCasters(FrameInfo &frameInfo, const glm::mat
     e.mesh->bind(cmd);
     e.mesh->draw(cmd);
   }
+}
+
+void ChunkRenderSystem::bindQuadIndices(VkCommandBuffer cmd) {
+  vkCmdBindIndexBuffer(cmd, quadIndexBuffer->getBuffer(), 0, VK_INDEX_TYPE_UINT32);
 }
 
 void ChunkRenderSystem::bindDescriptorSets(FrameInfo &frameInfo) {
@@ -315,6 +347,39 @@ void ChunkRenderSystem::drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderL
   model->draw(frameInfo.commandBuffer);
 }
 
+template <typename Visible, typename Bind>
+void ChunkRenderSystem::drawSections(VkCommandBuffer cmd, const ChunkMesh &mesh, Visible &&visibleDirections,
+                                     Bind &&bindMesh) {
+  bool bound = false;
+  uint32_t runStart = 0, runCount = 0;
+  auto flushRun = [&]() {
+    if (runCount == 0)
+      return;
+    if (!bound)
+      bindMesh();
+    bound = true;
+    mesh.drawRange(cmd, runStart, runCount);
+    runCount = 0;
+  };
+  for (const auto &s : mesh.getSections()) {
+    if (s.vertexCount == 0)
+      continue;
+    const uint32_t directions = visibleDirections(s);
+    for (uint32_t d = 0; d < 6; d++) {
+      const uint32_t first = s.firstVertex + s.directionStart[d];
+      const uint32_t count = s.directionStart[d + 1] - s.directionStart[d];
+      if (count == 0 || !(directions & (1u << d)))
+        continue;
+      if (runCount == 0 || runStart + runCount != first) { // else: one draw call for adjacent ranges
+        flushRun();
+        runStart = first;
+      }
+      runCount += count;
+    }
+  }
+  flushRun();
+}
+
 void ChunkRenderSystem::drawSolidSectioned(FrameInfo &frameInfo, LveChunk &chunk, bool skipBuried) {
   auto model = chunk.getModel(RenderLayer::Solid);
   if (!model)
@@ -323,53 +388,31 @@ void ChunkRenderSystem::drawSolidSectioned(FrameInfo &frameInfo, LveChunk &chunk
     drawLayer(frameInfo, chunk, RenderLayer::Solid);
     return;
   }
-
-  const auto &sections = model->getSections();
   const glm::vec3 base = chunk.transform.translation;
-  bool bound = false;
-  uint32_t runStart = 0, runCount = 0;
-
-  auto flushRun = [&]() {
-    if (runCount == 0)
-      return;
-    if (!bound) {
-      SimplePushConstantData push{};
-      push.modelMatrix = chunk.transform.mat4();
-      push.normalMatrix = glm::mat4{1.f};
-      push.previousModelMatrix = push.modelMatrix;
-      vkCmdPushConstants(frameInfo.commandBuffer, pipelineLayout,
-                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SimplePushConstantData),
-                         &push);
-      model->bind(frameInfo.commandBuffer);
-      bound = true;
-    }
-    model->drawRange(frameInfo.commandBuffer, runStart, runCount);
-    runCount = 0;
-  };
-
-  for (int sec = 0; sec < ChunkMesh::SECTION_COUNT; sec++) {
-    const auto &s = sections[sec];
-    if (s.vertexCount == 0)
-      continue;
-    if (skipBuried && !s.hasSkyLight) {
-      flushRun();
-      continue;
-    }
-    const glm::vec3 lo = base + glm::vec3{-0.5f, static_cast<float>(s.minY) - 0.5f, -0.5f};
-    const glm::vec3 hi = base + glm::vec3{CHUNK_SIZE_X - 0.5f, static_cast<float>(s.maxY) + 0.5f, CHUNK_SIZE_Z - 0.5f};
-    if (!isBoxVisible(lo, hi)) {
-      flushRun();
-      continue;
-    }
-    if (runCount > 0 && runStart + runCount == s.firstVertex) {
-      runCount += s.vertexCount; // coalesce adjacent visible sections into one draw call
-    } else {
-      flushRun();
-      runStart = s.firstVertex;
-      runCount = s.vertexCount;
-    }
-  }
-  flushRun();
+  const glm::vec3 camera = frameInfo.camera.getPosition();
+  drawSections(
+      frameInfo.commandBuffer, *model,
+      [&](const ChunkMesh::Section &s) -> uint32_t {
+        if (skipBuried && !s.hasSkyLight)
+          return 0;
+        const glm::vec3 lo = base + glm::vec3{-0.5f, static_cast<float>(s.minY) - 0.5f, -0.5f};
+        const glm::vec3 hi =
+            base + glm::vec3{CHUNK_SIZE_X - 0.5f, static_cast<float>(s.maxY) + 0.5f, CHUNK_SIZE_Z - 0.5f};
+        if (!isBoxVisible(lo, hi))
+          return 0;
+        // A face can only be seen from the side its normal points to (ChunkVertex::NORMALS order).
+        return (camera.y < hi.y ? 1u : 0u) | (camera.y > lo.y ? 2u : 0u) | (camera.x < hi.x ? 4u : 0u) |
+               (camera.x > lo.x ? 8u : 0u) | (camera.z > lo.z ? 16u : 0u) | (camera.z < hi.z ? 32u : 0u);
+      },
+      [&] {
+        SimplePushConstantData push{};
+        push.modelMatrix = chunk.transform.mat4();
+        push.previousModelMatrix = push.modelMatrix;
+        vkCmdPushConstants(frameInfo.commandBuffer, pipelineLayout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                           sizeof(SimplePushConstantData), &push);
+        model->bind(frameInfo.commandBuffer);
+      });
 }
 
 void ChunkRenderSystem::updateFrustum(const glm::mat4 &viewProjection) {
@@ -469,6 +512,7 @@ void ChunkRenderSystem::renderChunks(FrameInfo &frameInfo, bool cameraAboveGroun
   constexpr float CAVE_CULL_DIST_SQ = 72.f * 72.f; // keep nearby caves intact (cave entrances)
   solidPipeline->bind(frameInfo.commandBuffer);
   bindDescriptorSets(frameInfo);
+  bindQuadIndices(frameInfo.commandBuffer);
   for (const auto &[distSq, chunk] : visibleChunks)
     drawSolidSectioned(frameInfo, *chunk, cameraAboveGround && distSq > CAVE_CULL_DIST_SQ);
 

@@ -21,7 +21,7 @@ void main() {
   vec3 world = reconstruct(pixel, depth, viewDepth);
   vec3 cameraPos = ubo.invView[3].xyz;
   int debugView = int(ubo.renderParams.w + 0.5);
-  if (depth >= 1.0) {
+  if (depth <= 0.0) {
     vec3 dir = normalize(world - cameraPos);
     vec3 sky = ubo.fogParams.w > 0.0
                    ? ubo.fogColor.rgb

@@ -56,11 +56,28 @@ public:
     int minY = 256;
     int maxY = -1;
     bool hasSkyLight = false; // false => completely sealed underground (no sky light reaches any face)
+    // The section's faces are grouped by normal (ChunkVertex::NORMALS order), so directions facing
+    // away from the viewer are skipped without running their vertices: direction d starts at
+    // firstVertex + directionStart[d] and ends at directionStart[d + 1].
+    std::array<uint32_t, 7> directionStart{};
   };
+  // Faces are stored as 4 vertices and drawn through one shared index buffer (6 per quad, see
+  // quadIndices) of this many quads.
+  static constexpr uint32_t MAX_INDEXED_QUADS = 1u << 18;
+  static std::vector<uint32_t> quadIndices();
 
   // Uploads through `batch` (see LveUploadQueue); don't draw before the batch's onReady.
   static std::shared_ptr<ChunkMesh> create(LveDevice &device, const std::vector<ChunkVertex> &vertices,
                                            UploadBatch &batch);
+  // Same for triangles that come in pairs forming quads: stores 4 vertices per quad, a third less
+  // memory and vertex work. Bind the shared quad index buffer before drawing (isIndexed). Falls back to
+  // plain triangles with ray tracing (acceleration structures and hit shaders read those).
+  static std::shared_ptr<ChunkMesh> createQuads(LveDevice &device, const std::vector<ChunkVertex> &triangles,
+                                                UploadBatch &batch);
+  // `quads` holds 4 vertices per quad (triangles 0,1,2 and 0,3,1) already.
+  static std::shared_ptr<ChunkMesh> createFromQuads(LveDevice &device, const std::vector<ChunkVertex> &quads,
+                                                    UploadBatch &batch);
+  bool isIndexed() const { return indexed; }
 
   void setSections(const std::array<Section, SECTION_COUNT> &s) {
     sections = s;
@@ -70,9 +87,13 @@ public:
   const std::array<Section, SECTION_COUNT> &getSections() const { return sections; }
 
   void bind(VkCommandBuffer commandBuffer) const;
-  void draw(VkCommandBuffer commandBuffer) const { vkCmdDraw(commandBuffer, vertexCount, 1, 0, 0); }
+  void draw(VkCommandBuffer commandBuffer) const { drawRange(commandBuffer, 0, vertexCount); }
+  // Vertex numbers count 6 per quad, indexed or not.
   void drawRange(VkCommandBuffer commandBuffer, uint32_t firstVertex, uint32_t count) const {
-    vkCmdDraw(commandBuffer, count, 1, firstVertex, 0);
+    if (indexed)
+      vkCmdDrawIndexed(commandBuffer, count, 1, firstVertex, 0, 0);
+    else
+      vkCmdDraw(commandBuffer, count, 1, firstVertex, 0);
   }
   uint32_t getVertexCount() const { return vertexCount; }
   VkBuffer getBuffer() const { return buffer->getBuffer(); }
@@ -83,6 +104,7 @@ private:
   uint32_t vertexCount = 0;
   std::array<Section, SECTION_COUNT> sections{};
   bool sectioned = false;
+  bool indexed = false;
 };
 
 } // namespace lve

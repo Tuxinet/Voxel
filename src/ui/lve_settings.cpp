@@ -46,6 +46,7 @@ template <typename S, typename F> void visitSettings(S &s, F &&f) {
   f("render.path_bounces", s.pathBounces);
   f("render.path_samples", s.pathSamples);
   f("render.rt_denoise", s.rtDenoise);
+  f("render.scale", s.renderScale);
   f("render.dlss_mode", s.dlssMode);
   f("render.dlss_rr", s.dlssRR);
   f("render.restir", s.restir);
@@ -139,6 +140,7 @@ void sanitize(Settings &s) {
   s.emissiveIntensity = std::clamp(s.emissiveIntensity, 0.f, 50.f);
   s.shadowDistance = std::clamp(s.shadowDistance, 32.f, 1024.f);
   s.renderPath = std::clamp(s.renderPath, 0, 2);
+  s.renderScale = s.renderScale > 0.f ? std::clamp(s.renderScale, 0.25f, 1.f) : 0.f;
   s.dlssMode = std::clamp(s.dlssMode, 0, 5);
   s.pathBounces = std::clamp(s.pathBounces, 1, 16);
   s.pathSamples = std::clamp(s.pathSamples, 1, 64);
@@ -245,6 +247,11 @@ void applyEnvironmentOverrides(Settings &settings) {
   if (const char *w = std::getenv("VOXEL_WEATHER")) {
     const std::string v = w;
     settings.weatherMode = v == "clear" ? 1 : v == "rain" ? 2 : (v == "thunder" || v == "storm") ? 3 : 0;
+  }
+  // VOXEL_RENDER_SCALE=<0.25..1>, or 0 for automatic
+  if (const char *scale = std::getenv("VOXEL_RENDER_SCALE")) {
+    const float value = std::strtof(scale, nullptr);
+    settings.renderScale = value > 0.f ? std::clamp(value, 0.25f, 1.f) : 0.f;
   }
   if (const char *dlss = std::getenv("VOXEL_DLSS")) {
     const std::string m = dlss;

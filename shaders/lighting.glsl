@@ -217,7 +217,8 @@ vec4 marchValleyMist(vec3 origin, vec3 dir, float maxDist, int steps, float jitt
 // Distance fog towards the sky in that direction (hides the render-distance edge), combined with
 // volumetric morning valley/river mist, or exponential water fog when the camera is underwater.
 // rgb: fog colour, a: how much of it (0..1) at worldPos.
-vec4 fogColorAmount(vec3 worldPos, vec3 cameraPos, int mistSteps, float mistJitter) {
+// mist: marchValleyMist() towards worldPos.
+vec4 fogColorAmount(vec3 worldPos, vec3 cameraPos, vec4 mist) {
   vec3 toPoint = worldPos - cameraPos;
   float dist = length(toPoint);
   if (ubo.fogParams.w > 0.0)
@@ -226,11 +227,17 @@ vec4 fogColorAmount(vec3 worldPos, vec3 cameraPos, int mistSteps, float mistJitt
   float linFog = clamp((dist - ubo.fogParams.x) / max(ubo.fogParams.y - ubo.fogParams.x, 0.001), 0.0, 1.0);
   vec3 linCol = skyRadiance(dir, false);
 
-  vec4 mist = marchValleyMist(cameraPos, dir, dist, mistSteps, mistJitter);
   float totalT = (1.0 - linFog) * mist.a;
   float totalA = 1.0 - totalT;
   vec3 totalIn = linCol * (linFog * mist.a) + mist.rgb;
   return vec4(totalIn / max(totalA, 1e-4), totalA);
+}
+
+vec4 fogColorAmount(vec3 worldPos, vec3 cameraPos, int mistSteps, float mistJitter) {
+  vec3 toPoint = worldPos - cameraPos;
+  float dist = length(toPoint);
+  return fogColorAmount(worldPos, cameraPos,
+                        marchValleyMist(cameraPos, toPoint / max(dist, 1e-4), dist, mistSteps, mistJitter));
 }
 
 vec4 fogColorAmount(vec3 worldPos, vec3 cameraPos) {

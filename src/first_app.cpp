@@ -165,6 +165,8 @@ void FirstApp::run() {
   GpuProfiler gpuProfiler(lveDevice);
   const bool logProfile = std::getenv("VOXEL_PROFILE") != nullptr;
   float profileTimer = 0.f;
+  int profileFrames = 0;
+  float profileWorst = 0.f, profileGpuMs = 0.f;
 
   std::vector<VkDescriptorSet> globalDescriptorSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT);
   for (size_t i = 0; i < globalDescriptorSets.size(); i++) {
@@ -800,8 +802,14 @@ void FirstApp::run() {
       gpuProfiler.beginFrame(commandBuffer, frameIndex);
       if (logProfile) {
         profileTimer += frameTime;
+        profileFrames++;
+        profileWorst = std::max(profileWorst, frameTime);
+        profileGpuMs += gpuProfiler.totalGpuMs();
         if (profileTimer >= 1.f && !gpuProfiler.results().empty()) {
-          profileTimer = 0.f;
+          std::cout << "[PROFILE] avg=" << (profileFrames / profileTimer) << " FPS worst=" << profileWorst * 1000.f
+                    << "ms gpu_avg=" << profileGpuMs / profileFrames << "ms" << std::endl;
+          profileTimer = profileWorst = profileGpuMs = 0.f;
+          profileFrames = 0;
           std::cout << "[PROFILE] frame=" << (frameTime * 1000.f) << "ms (" << (1.f / std::max(frameTime, 1e-4f))
                     << " FPS) gpu=" << gpuProfiler.totalGpuMs() << "ms |";
           for (const auto &z : gpuProfiler.results())
@@ -847,7 +855,17 @@ void FirstApp::run() {
       const DlssQuality requestedQuality =
           allowDlss ? static_cast<DlssQuality>(settings.dlssMode) : DlssQuality::Off;
       const bool wantRR = allowDlss && renderPath != 0 && settings.dlssRR;
-      if (deferred.configure(displayExtent, requestedQuality, wantRR))
+      float renderScale = settings.renderScale;
+      if (renderScale <= 0.f) {
+        constexpr float INTEGRATED_GPU_PIXELS = 1.6e6f;
+        const float pixels = static_cast<float>(displayExtent.width) * static_cast<float>(displayExtent.height);
+        renderScale = lveDevice.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+                          ? std::clamp(std::sqrt(INTEGRATED_GPU_PIXELS / std::max(pixels, 1.f)), 0.5f, 1.f)
+                          : 1.f;
+      }
+      if (reference || settings.debugView != 0)
+        renderScale = 1.f;
+      if (deferred.configure(displayExtent, requestedQuality, wantRR, renderScale))
         sceneCut = true;
       const VkExtent2D renderExtent = deferred.renderExtent();
       const bool useDlss = deferred.dlssActive();
@@ -957,6 +975,9 @@ void FirstApp::run() {
       ubo.weatherParams = glm::vec4(weatherLevelsNow.rain, weatherLevelsNow.storm, inGarage ? 0.f : weatherFx.flashSky(),
                                     boltMain ? 1.f : 0.f);
       ubo.lightningFlash = glm::vec4(weatherFx.flashCentre(), weatherFx.flashRadius());
+      const bool drawShadows = settings.shadows && renderPath == 0;
+      if (sceneCut || !drawShadows)
+        shadowMaps.invalidate();
       shadowMaps.update(camera.getInverseView(), glm::radians(settings.fovDegrees + sprintFovOffset), aspect, toLight,
                         settings.shadowDistance);
       for (int c = 0; c < ShadowMaps::CASCADES; c++) {
@@ -977,9 +998,11 @@ void FirstApp::run() {
       {
         int zSh = gpuProfiler.beginZone(commandBuffer, "Shadows");
         shadowMaps.beginFrame(commandBuffer);
-        for (int c = 0; c < ShadowMaps::CASCADES && settings.shadows && renderPath == 0; c++) {
+        for (int c = 0; c < ShadowMaps::CASCADES && drawShadows; c++) {
+          if (!shadowMaps.needsRender(c))
+            continue;
           shadowMaps.beginCascade(commandBuffer, c);
-          chunkRenderSystem.renderShadowCasters(frameInfo, shadowMaps.cascadeMatrix(c), entityDraws);
+          chunkRenderSystem.renderShadowCasters(frameInfo, shadowMaps.cascadeMatrix(c), toLight, !inGarage, entityDraws);
           shadowMaps.endCascade(commandBuffer);
         }
         shadowMaps.endFrame(commandBuffer);
@@ -1003,6 +1026,9 @@ void FirstApp::run() {
       bool rtReset = sceneCut;
       sceneCut = false;
       if (renderPath == 0) {
+        int zAtmosphere = gpuProfiler.beginZone(commandBuffer, "Atmosphere");
+        deferred.atmosphere(commandBuffer, frameInfo.globaleDescriptorSet);
+        gpuProfiler.endZone(commandBuffer, zAtmosphere);
         int zLit = gpuProfiler.beginZone(commandBuffer, "Lighting");
         deferred.lighting(commandBuffer, frameInfo.globaleDescriptorSet, chunkRenderSystem.getMaterialSet());
         gpuProfiler.endZone(commandBuffer, zLit);

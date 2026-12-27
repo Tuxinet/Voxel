@@ -29,7 +29,7 @@ void main() {
   // Temporal golden-ratio IGN lets DLSS-RR accumulate smooth volumetric god rays with fewer steps
   // per frame (12 mist steps -> ~100+ effective samples across frames).
   float mistJitter = fract(cloudIgn(vec2(pixel)) + 0.61803399 * mod(ubo.lightParams.z, 64.0));
-  if (depth >= 1.0) {
+  if (depth <= 0.0) {
     vec3 dir = normalize(world - cameraPos);
     float cloudOpacity = 0.0, cloudT = 0.0;
     vec3 sky = ubo.fogColor.rgb;

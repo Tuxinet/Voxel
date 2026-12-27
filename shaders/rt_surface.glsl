@@ -2,7 +2,7 @@
 // rt_pass.glsl): position just off the surface, normal facing the camera. False for sky.
 bool primarySurface(ivec2 pixel, out vec3 position, out vec3 n, out uvec4 normalBlock) {
   float depth = texelFetch(gDepth, pixel, 0).r;
-  if (depth >= 1.0)
+  if (depth <= 0.0)
     return false;
   float viewDepth;
   position = reconstruct(pixel, depth, viewDepth);

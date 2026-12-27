@@ -4,6 +4,8 @@
 #include <glm/glm.hpp>
 
 // std
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -46,7 +48,7 @@ struct CompositePush {
   float bloomStrength;
   float bloomLevels;
   int debugView;
-  int pad;
+  int upscale;
 };
 } // namespace
 
@@ -57,7 +59,7 @@ DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout glob
   createSamplers();
   pool = LveDescriptorPool::Builder(device)
              .setMaxSets(32)
-             .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64)
+             .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 72)
              .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 96)
              .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8)
              .build();
@@ -101,7 +103,7 @@ DeferredRenderer::DeferredRenderer(LveDevice &device, VkDescriptorSetLayout glob
 DeferredRenderer::~DeferredRenderer() {
   dlss.reset();
   VkDevice dev = lveDevice.device();
-  for (Pass *pass : {&lightingPass, &exposurePass, &bloomDownPass, &bloomUpPass, &skyShPass, &dlssMotionPass, &weatherPass, &rtTrace,
+  for (Pass *pass : {&lightingPass, &atmospherePass, &exposurePass, &bloomDownPass, &bloomUpPass, &skyShPass, &dlssMotionPass, &weatherPass, &rtTrace,
                      &rtTemporal, &rtAtrous, &rtResolve, &rtRestirTemporal, &rtRestirSpatial, &rrPrep}) {
     pass->pipeline.reset();
     vkDestroyPipelineLayout(dev, pass->layout, nullptr);
@@ -150,11 +152,24 @@ void DeferredRenderer::createPasses(VkDescriptorSetLayout globalSetLayout, VkDes
                                .addBinding(2, SAMPLED, COMPUTE)
                                .addBinding(3, SAMPLED, COMPUTE)
                                .addBinding(4, STORAGE, COMPUTE)
+                               .addBinding(5, SAMPLED, COMPUTE)
+                               .addBinding(6, SAMPLED, COMPUTE)
+                               .addBinding(7, SAMPLED, COMPUTE)
                                .build();
   lightingPass.layout =
       makeLayout({globalSetLayout, lightingPass.setLayout->getDescriptorSetLayout(), materialSetLayout}, 0);
   lightingPass.pipeline =
       std::make_unique<LveComputePipeline>(lveDevice, "shaders/lighting.comp.spv", lightingPass.layout);
+
+  atmospherePass.setLayout = LveDescriptorSetLayout::Builder(lveDevice)
+                                 .addBinding(0, SAMPLED, COMPUTE)
+                                 .addBinding(1, STORAGE, COMPUTE)
+                                 .addBinding(2, STORAGE, COMPUTE)
+                                 .addBinding(3, STORAGE, COMPUTE)
+                                 .build();
+  atmospherePass.layout = makeLayout({globalSetLayout, atmospherePass.setLayout->getDescriptorSetLayout()}, 0);
+  atmospherePass.pipeline =
+      std::make_unique<LveComputePipeline>(lveDevice, "shaders/atmosphere.comp.spv", atmospherePass.layout);
 
   skyShPass.layout = makeLayout({globalSetLayout}, 0);
   skyShPass.pipeline = std::make_unique<LveComputePipeline>(lveDevice, "shaders/sky_sh.comp.spv", skyShPass.layout);
@@ -220,6 +235,7 @@ void DeferredRenderer::createPasses(VkDescriptorSetLayout globalSetLayout, VkDes
 
   // Sets are allocated once and rewritten when the targets are recreated.
   pool->allocateDescriptor(lightingPass.setLayout->getDescriptorSetLayout(), lightingSet);
+  pool->allocateDescriptor(atmospherePass.setLayout->getDescriptorSetLayout(), atmosphereSet);
   pool->allocateDescriptor(exposurePass.setLayout->getDescriptorSetLayout(), exposureSet);
   pool->allocateDescriptor(dlssMotionPass.setLayout->getDescriptorSetLayout(), dlssMotionSet);
   for (int i = 0; i < BLOOM_LEVELS; i++) {
@@ -229,14 +245,16 @@ void DeferredRenderer::createPasses(VkDescriptorSetLayout globalSetLayout, VkDes
   pool->allocateDescriptor(compositeSetLayout->getDescriptorSetLayout(), compositeSet);
 }
 
-bool DeferredRenderer::configure(VkExtent2D displayExtent, DlssQuality quality, bool wantRR) {
+bool DeferredRenderer::configure(VkExtent2D displayExtent, DlssQuality quality, bool wantRR, float renderScale) {
   const bool useRR = wantRR && rtEnabled && dlss && dlss->isRRAvailable();
   const DlssQuality effQuality = useRR ? (quality == DlssQuality::Off ? DlssQuality::DLAA : quality)
                                        : ((dlss && dlss->isSRAvailable()) ? quality : DlssQuality::Off);
   const bool wantDlss = (useRR || effQuality != DlssQuality::Off) && displayExtent.width >= 64 &&
                         displayExtent.height >= 32;
-  VkExtent2D newRender =
-      wantDlss ? dlss->queryRenderExtent(displayExtent, effQuality, useRR) : displayExtent;
+  const float scale = std::clamp(renderScale, 0.25f, 1.f);
+  const VkExtent2D scaledExtent{std::max(1u, static_cast<uint32_t>(std::lround(displayExtent.width * scale))),
+                                std::max(1u, static_cast<uint32_t>(std::lround(displayExtent.height * scale)))};
+  VkExtent2D newRender = wantDlss ? dlss->queryRenderExtent(displayExtent, effQuality, useRR) : scaledExtent;
 
   const bool sizesChanged = displayExtent.width != displaySize.width || displayExtent.height != displaySize.height ||
                             newRender.width != renderSize.width || newRender.height != renderSize.height;
@@ -259,8 +277,10 @@ bool DeferredRenderer::configure(VkExtent2D displayExtent, DlssQuality quality, 
     dlssTargetsBound = false;
     configuredRR = false;
     configuredQuality = DlssQuality::Off;
-    renderSize = displaySize;
+    renderSize = scaledExtent;
   }
+  // DLSS upscales into a display-sized HDR image; otherwise composite() upscales at the very end.
+  hdrSize = dlssTargetsBound ? displaySize : renderSize;
 
   createTargets();
   writeDescriptors();
@@ -280,7 +300,7 @@ void DeferredRenderer::createTargets() {
   normal = colorTarget(renderSize, NORMAL_FORMAT, 0);
   motion = colorTarget(renderSize, MOTION_FORMAT, 0);
   dlssColor = colorTarget(renderSize, HDR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-  hdr = colorTarget(displaySize, HDR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+  hdr = colorTarget(hdrSize, HDR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
 
   {
     LveImage::Desc desc;
@@ -331,8 +351,20 @@ void DeferredRenderer::createTargets() {
     rtHistoryValid = false;
   }
 
+  {
+    LveImage::Desc desc;
+    desc.extent = {std::max(1u, (displaySize.width + ATMOSPHERE_DIVISOR - 1) / ATMOSPHERE_DIVISOR),
+                   std::max(1u, (displaySize.height + ATMOSPHERE_DIVISOR - 1) / ATMOSPHERE_DIVISOR)};
+    desc.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    desc.format = HDR_FORMAT;
+    cloudLow = std::make_unique<LveImage>(lveDevice, desc);
+    mistLow = std::make_unique<LveImage>(lveDevice, desc);
+    desc.format = VK_FORMAT_R32_SFLOAT;
+    mistDistanceLow = std::make_unique<LveImage>(lveDevice, desc);
+  }
+
   bloom.clear();
-  VkExtent2D level = displaySize;
+  VkExtent2D level = hdrSize;
   for (int i = 0; i < BLOOM_LEVELS; i++) {
     level = {std::max(level.width / 2, 1u), std::max(level.height / 2, 1u)};
     LveImage::Desc desc;
@@ -355,14 +387,30 @@ void DeferredRenderer::writeDescriptors() {
   {
     auto a = sampled(nearestSampler, *albedo, READ), l = sampled(nearestSampler, *light, READ),
          n = sampled(nearestSampler, *normal, READ),
-         d = sampled(nearestSampler, *depth, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL), out = storage(renderHdr);
+         d = sampled(nearestSampler, *depth, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL), out = storage(renderHdr),
+         clouds = sampled(linearSampler, *cloudLow, VK_IMAGE_LAYOUT_GENERAL),
+         mist = sampled(nearestSampler, *mistLow, VK_IMAGE_LAYOUT_GENERAL),
+         mistDistance = sampled(nearestSampler, *mistDistanceLow, VK_IMAGE_LAYOUT_GENERAL);
     LveDescriptorWriter(*lightingPass.setLayout, *pool)
         .writeImage(0, &a)
         .writeImage(1, &l)
         .writeImage(2, &n)
         .writeImage(3, &d)
         .writeImage(4, &out)
+        .writeImage(5, &clouds)
+        .writeImage(6, &mist)
+        .writeImage(7, &mistDistance)
         .overwrite(lightingSet);
+  }
+  {
+    auto d = sampled(nearestSampler, *depth, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
+    auto clouds = storage(*cloudLow), mist = storage(*mistLow), mistDistance = storage(*mistDistanceLow);
+    LveDescriptorWriter(*atmospherePass.setLayout, *pool)
+        .writeImage(0, &d)
+        .writeImage(1, &clouds)
+        .writeImage(2, &mist)
+        .writeImage(3, &mistDistance)
+        .overwrite(atmosphereSet);
   }
   {
     auto d = sampled(nearestSampler, *depth, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL),
@@ -484,7 +532,7 @@ void DeferredRenderer::beginGBuffer(VkCommandBuffer cmd) {
     colors[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     colors[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     // Clear sky albedo to NVIDIA's recommended (0.5, 0.5, 0.5) for DLSS Ray Reconstruction;
-    // raster/RT resolve shaders never read albedo on sky pixels (depth >= 1).
+    // raster/RT resolve shaders never read albedo on sky pixels (depth 0).
     colors[i].clearValue.color = i == 0 ? VkClearColorValue{{0.5f, 0.5f, 0.5f, 0.f}}
                                         : VkClearColorValue{{0.f, 0.f, 0.f, 0.f}};
   }
@@ -493,7 +541,7 @@ void DeferredRenderer::beginGBuffer(VkCommandBuffer cmd) {
   depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
   depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
   depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-  depthAttachment.clearValue.depthStencil = {1.f, 0};
+  depthAttachment.clearValue.depthStencil = {0.f, 0}; // reversed depth: 0 = far
 
   VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
   info.renderArea = {{0, 0}, renderSize};
@@ -510,6 +558,16 @@ void DeferredRenderer::endGBuffer(VkCommandBuffer cmd) {
   for (LveImage *target : {albedo.get(), light.get(), normal.get(), motion.get()})
     target->transition(cmd, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   depth->transition(cmd, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
+}
+
+void DeferredRenderer::atmosphere(VkCommandBuffer cmd, VkDescriptorSet globalSet) {
+  for (LveImage *image : {cloudLow.get(), mistLow.get(), mistDistanceLow.get()})
+    image->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+  atmospherePass.pipeline->bind(cmd);
+  VkDescriptorSet sets[] = {globalSet, atmosphereSet};
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, atmospherePass.layout, 0, 2, sets, 0, nullptr);
+  vkCmdDispatch(cmd, groups(cloudLow->extent().width, 8), groups(cloudLow->extent().height, 8), 1);
+  fullBarrier(cmd);
 }
 
 void DeferredRenderer::lighting(VkCommandBuffer cmd, VkDescriptorSet globalSet, VkDescriptorSet materialSet) {
@@ -686,7 +744,7 @@ void DeferredRenderer::weather(VkCommandBuffer cmd, VkDescriptorSet globalSet, i
   weatherPass.pipeline->bind(cmd);
   VkDescriptorSet sets[] = {globalSet, weatherSets[frameIndex][dlssActive() ? 1 : 0]};
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, weatherPass.layout, 0, 2, sets, 0, nullptr);
-  vkCmdDispatch(cmd, groups(displaySize.width, 8), groups(displaySize.height, 8), 1);
+  vkCmdDispatch(cmd, groups(hdrSize.width, 8), groups(hdrSize.height, 8), 1);
   fullBarrier(cmd);
 }
 
@@ -711,7 +769,7 @@ void DeferredRenderer::postProcess(VkCommandBuffer cmd, VkDescriptorSet globalSe
     level->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
   bloomDownPass.pipeline->bind(cmd);
   for (int i = 0; i < BLOOM_LEVELS; i++) {
-    const VkExtent2D src = i == 0 ? displaySize : bloom[i - 1]->extent();
+    const VkExtent2D src = i == 0 ? hdrSize : bloom[i - 1]->extent();
     const VkExtent2D dst = bloom[i]->extent();
     BloomPush push{{1.f / src.width, 1.f / src.height}, i == 0 ? 1 : 0, 0};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, bloomDownPass.layout, 0, 1, &bloomDownSets[i], 0,
@@ -737,7 +795,8 @@ void DeferredRenderer::postProcess(VkCommandBuffer cmd, VkDescriptorSet globalSe
 void DeferredRenderer::composite(VkCommandBuffer cmd, float bloomStrength, int debugView) {
   compositePipeline->bind(cmd);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, compositeLayout, 0, 1, &compositeSet, 0, nullptr);
-  CompositePush push{bloomStrength, static_cast<float>(BLOOM_LEVELS), debugView, 0};
+  CompositePush push{bloomStrength, static_cast<float>(BLOOM_LEVELS), debugView,
+                     hdrSize.width != displaySize.width || hdrSize.height != displaySize.height ? 1 : 0};
   vkCmdPushConstants(cmd, compositeLayout, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push),
                      &push);
   vkCmdDraw(cmd, 3, 1, 0, 0);

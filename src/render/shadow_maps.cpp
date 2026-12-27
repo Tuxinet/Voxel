@@ -44,6 +44,7 @@ void ShadowMaps::update(const glm::mat4 &inverseView, float fovY, float aspect, 
   // Light view rotation (at the origin); the eye position is added per cascade after snapping.
   const glm::mat4 lightRotation = glm::lookAtRH(glm::vec3{0.f}, -toLight, glm::vec3{0.f, 0.f, 1.f});
 
+  frame++;
   float near = 0.1f;
   for (int i = 0; i < CASCADES; i++) {
     const float t = static_cast<float>(i + 1) / CASCADES;
@@ -53,14 +54,27 @@ void ShadowMaps::update(const glm::mat4 &inverseView, float fovY, float aspect, 
     // Smallest sphere around the slice [near, far], centred on the view axis.
     float centreZ = (a2 + 1.f) * (far + near) * 0.5f;
     float radius;
-    if (centreZ >= far) {
+    if (i >= FIRST_EYE_CENTRED) {
+      centreZ = 0.f;
+      radius = std::sqrt(1.f + a2) * far;
+    } else if (centreZ >= far) {
       centreZ = far;
       radius = std::sqrt(a2) * far;
     } else {
       radius = std::sqrt(a2 * far * far + (far - centreZ) * (far - centreZ));
     }
-    radius = std::ceil(radius * 4.f) / 4.f; // quantised so the size never flickers
+    const float margin = UPDATE_INTERVAL[i] > 1 ? radius * 0.08f : 0.f; // how far the view may drift
+    radius = std::ceil((radius + margin) * 4.f) / 4.f; // quantised so the size never flickers
     const glm::vec3 centre = eye + forward * centreZ;
+
+    near = far;
+    refitted[i] = !valid || frame % UPDATE_INTERVAL[i] == UPDATE_PHASE[i] || radius != radii[i] ||
+                  glm::distance(centre, centres[i]) > margin || glm::dot(toLight, lights[i]) < 0.9999f;
+    if (!refitted[i])
+      continue;
+    centres[i] = centre;
+    lights[i] = toLight;
+    radii[i] = radius;
 
     // Snap the centre to whole texels in light space.
     const float texel = 2.f * radius / static_cast<float>(RESOLUTION);
@@ -76,12 +90,14 @@ void ShadowMaps::update(const glm::mat4 &inverseView, float fovY, float aspect, 
                         lightCentre.y + radius, -lightCentre.z - radius - CASTER_REACH, -lightCentre.z + radius);
     matrices[i] = projection * lightRotation;
     texelWorld[i] = texel;
-    near = far;
   }
+  valid = true;
 }
 
 void ShadowMaps::beginFrame(VkCommandBuffer cmd) {
-  image->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+  image->transition(cmd, initialized ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL); // keeps the cascades that aren't redrawn
+  initialized = true;
 }
 
 void ShadowMaps::beginCascade(VkCommandBuffer cmd, int cascade) {

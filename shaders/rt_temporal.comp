@@ -16,7 +16,7 @@ void main() {
   if (!insideViewport(pixel))
     return;
   float depth = texelFetch(gDepth, pixel, 0).r;
-  if (depth >= 1.0) {
+  if (depth <= 0.0) {
     imageStore(historyCur, pixel, vec4(0.0));
     imageStore(geometryCur, pixel, vec4(-1.0, 0.0, 0.0, 0.0));
     imageStore(momentsCur, pixel, vec4(0.0));

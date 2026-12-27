@@ -46,11 +46,11 @@ void main() {
   vec2 ndc = uv * 2.0 - 1.0 + ubo.jitter.xy;
   float depth = textureLod(sceneDepth, uv, 0.0).r;
   float sceneDist = 1e9;
-  if (depth < 1.0) {
+  if (depth > 0.0) {
     vec4 vp = ubo.inverseProjection * vec4(ndc, depth, 1.0);
     sceneDist = length(vp.xyz / vp.w);
   }
-  vec4 far = ubo.inverseProjection * vec4(ndc, 1.0, 1.0);
+  vec4 far = ubo.inverseProjection * vec4(ndc, 0.0, 1.0);
   vec3 dir = normalize((ubo.invView * vec4(far.xyz / far.w, 0.0)).xyz);
   vec3 cam = ubo.invView[3].xyz;
 

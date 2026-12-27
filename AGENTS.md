@@ -527,6 +527,15 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
 
 ## Fog, sky, day/night
 
+- **Raster performance** (measured on Iris Xe, where clouds + shadows were ~90% of the frame):
+  - `atmosphere.comp` marches clouds and mist at 1/4 of the display size per axis (`cloudLow`, `mistLow`,
+    `mistDistanceLow`); `lighting.comp` upsamples them. The mist jitter repeats every 3x3 texels and the
+    upsampling box filter is exactly 3 texels wide, so it cancels: change both together or not at all.
+    The RT paths still march per pixel.
+  - `ShadowMaps` redraws cascade 0 every frame, 1 every 2nd, 2 and 3 every 8th (staggered), or as soon as the
+    view leaves the cascade's margin or the light jumps. Call `invalidate()` on camera cuts.
+  - `Settings::renderScale` (`render.scale`, env `VOXEL_RENDER_SCALE`, F1 -> Rendering; 0 = automatic): without
+    DLSS, everything before the tonemap runs at this scale and `composite.frag` upscales (Catmull-Rom).
 - Day/night: `Settings::timeOfDay` (hours; advances by `dayLengthMinutes`, `timePaused`; not
   persisted) → `skyAt()` (`lve_sky.hpp`): sun/moon direction + radiance (stronger green/blue air-mass
   extinction turns low sun golden-amber/crimson), zenith/horizon colours, vivid twilight palette
