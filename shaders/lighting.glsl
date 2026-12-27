@@ -25,7 +25,7 @@ float interleavedGradientNoise(vec2 pixel) { return fract(52.9829189 * fract(dot
 // Sun/moon visibility 0..1 from the shadow cascades: normal-offset lookup, rotated Poisson PCF
 // with a world-space radius (similar softness in every cascade), fading into the sky-light
 // approximation at the far end. viewDepth: distance along the camera's view axis.
-float sunShadow(vec3 worldPos, vec3 n, float viewDepth, float skyLevel, vec2 pixel) {
+float sunShadow(vec3 worldPos, vec3 n, float viewDepth, float skyLevel, vec2 pixel, int taps) {
   float approx = skyShadowApprox(skyLevel);
   float cloudShadow = cloudShadowFactor(worldPos, ubo.lightDirection.xyz);
   if (ubo.shadowParams.y < 0.5)
@@ -44,9 +44,9 @@ float sunShadow(vec3 worldPos, vec3 n, float viewDepth, float skyLevel, vec2 pix
   float angle = interleavedGradientNoise(pixel) * 6.2831853;
   mat2 rotation = mat2(cos(angle), sin(angle), -sin(angle), cos(angle));
   float lit = 0.0;
-  for (int i = 0; i < 12; i++)
+  for (int i = 0; i < taps; i++)
     lit += texture(shadowMap, vec4(uv + rotation * POISSON[i] * radius, float(cascade), clip.z));
-  lit /= 12.0;
+  lit /= float(taps);
 
   // Fade the last cascade out into the approximation.
   float fade = smoothstep(ubo.cascadeSplits[3] * 0.85, ubo.cascadeSplits[3], viewDepth);
@@ -54,6 +54,15 @@ float sunShadow(vec3 worldPos, vec3 n, float viewDepth, float skyLevel, vec2 pix
   lit *= clamp(skyLevel * 4.0, 0.0, 1.0);
   return mix(lit, approx, fade) * cloudShadow;
 }
+
+float sunShadow(vec3 worldPos, vec3 n, float viewDepth, float skyLevel, vec2 pixel) {
+  return sunShadow(worldPos, n, viewDepth, skyLevel, pixel, 12);
+}
+
+// Water surface: Schlick Fresnel (F0 ~ 0.02), and from which reflectance on cloud reflections are drawn.
+const float WATER_CLOUD_FRESNEL = 0.03;
+const float SEA_SURFACE_Y = 156.625; // the top of the sea's water blocks (world_generator SEA_LEVEL)
+float waterFresnel(float cosTheta) { return 0.02 + 0.98 * pow(1.0 - cosTheta, 5.0); }
 
 // Unoccluded sky + ground-bounce irradiance / pi on a surface facing n: L2 spherical harmonics
 // of the actual sky, rebuilt every frame by sky_sh.comp (directional: brighter towards the sun).

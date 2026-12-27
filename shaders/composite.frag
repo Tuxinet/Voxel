@@ -19,7 +19,7 @@ layout(push_constant) uniform Push {
 }
 push;
 
-// Catmull-Rom upscaling in 9 bilinear taps (sharper than bilinear), clamped to the four nearest
+// Catmull-Rom upscaling in 5 bilinear taps (sharper than bilinear), clamped to the four nearest
 // texels so bright edges don't ring.
 vec3 upscaleHdr(vec2 uv) {
   vec2 size = vec2(textureSize(hdr, 0));
@@ -32,12 +32,12 @@ vec3 upscaleHdr(vec2 uv) {
   vec2 w3 = f * f * (-0.5 + 0.5 * f);
   vec2 w12 = w1 + w2;
   vec2 t0 = (c - 1.0) / size, t12 = (c + w2 / w12) / size, t3 = (c + 2.0) / size;
-  vec3 sum = (textureLod(hdr, vec2(t0.x, t0.y), 0.0).rgb * w0.x + textureLod(hdr, vec2(t12.x, t0.y), 0.0).rgb * w12.x +
-              textureLod(hdr, vec2(t3.x, t0.y), 0.0).rgb * w3.x) * w0.y +
-             (textureLod(hdr, vec2(t0.x, t12.y), 0.0).rgb * w0.x + textureLod(hdr, vec2(t12.x, t12.y), 0.0).rgb * w12.x +
-              textureLod(hdr, vec2(t3.x, t12.y), 0.0).rgb * w3.x) * w12.y +
-             (textureLod(hdr, vec2(t0.x, t3.y), 0.0).rgb * w0.x + textureLod(hdr, vec2(t12.x, t3.y), 0.0).rgb * w12.x +
-              textureLod(hdr, vec2(t3.x, t3.y), 0.0).rgb * w3.x) * w3.y;
+  // The four corner taps weigh next to nothing: left out, and the rest renormalised.
+  float top = w12.x * w0.y, left = w0.x * w12.y, centre = w12.x * w12.y, right = w3.x * w12.y, bottom = w12.x * w3.y;
+  vec3 sum = (textureLod(hdr, vec2(t12.x, t0.y), 0.0).rgb * top + textureLod(hdr, vec2(t0.x, t12.y), 0.0).rgb * left +
+              textureLod(hdr, vec2(t12.x, t12.y), 0.0).rgb * centre +
+              textureLod(hdr, vec2(t3.x, t12.y), 0.0).rgb * right + textureLod(hdr, vec2(t12.x, t3.y), 0.0).rgb * bottom) /
+             (top + left + centre + right + bottom);
   vec4 r = textureGather(hdr, uv, 0), g = textureGather(hdr, uv, 1), b = textureGather(hdr, uv, 2);
   vec3 lo = vec3(min(min(r.x, r.y), min(r.z, r.w)), min(min(g.x, g.y), min(g.z, g.w)), min(min(b.x, b.y), min(b.z, b.w)));
   vec3 hi = vec3(max(max(r.x, r.y), max(r.z, r.w)), max(max(g.x, g.y), max(g.z, g.w)), max(max(b.x, b.y), max(b.z, b.w)));

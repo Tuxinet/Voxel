@@ -530,7 +530,7 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
 ## Fog, sky, day/night
 
 - **Raster performance** (measured on Iris Xe, where clouds + shadows were ~90% of the frame):
-  - `atmosphere.comp` marches clouds and mist at 1/4 of the display size per axis (`cloudLow`, `mistLow`,
+  - `atmosphere.comp` marches clouds and mist at 1/4 of the display size per axis, less above ~4 MP (`atmosphereDivisor`) (`cloudLow`, `mistLow`,
     `mistDistanceLow`); `lighting.comp` upsamples them. The mist jitter repeats every 3x3 texels and the
     upsampling box filter is exactly 3 texels wide, so it cancels: change both together or not at all.
     The RT paths still march per pixel.
@@ -538,11 +538,18 @@ Rough frame rates at 1716×1375 on the RTX 3090: raster ~240 fps, hybrid ~140, p
     view leaves the cascade's margin or the light jumps. Call `invalidate()` on camera cuts.
   - **Distant terrain** (`distant_terrain.*`, `Settings::distantTerrainChunks`, default 64, 0 = off, env
     `VOXEL_DISTANT_TERRAIN`): a quadtree of 32x32-column tiles (columns of 4/8/16/32 blocks) out to 4096 blocks,
-    built in ~ms on its own 2 threads from `WorldGenerator::distantColumn` / `distantTree` /
+    faces grouped by direction then chunk, built in ~ms on its own 2 threads from `WorldGenerator::distantColumn` / `distantTree` /
     `distantBuildings`, no chunks involved. Keep those roughly in step with `generate()`'s surface rules and
     features. Faces are grouped per chunk, and chunks that have a real mesh are left out of the draw, so it also
     fills in for chunks still loading. Skirts hide gaps between levels. Not in it: player edits, caves, ravines,
     shadows, ray tracing. Fog ends at its distance. A short render distance (8) + this beats a long one.
+  - Sea reflections: the sea is one plane, so `atmosphere.comp` also marches the clouds a camera mirrored below it
+    would see (`cloudReflection`, global set binding 4) and `chunk_translucent.glsl` samples that by screen
+    position. Water at other heights (lakes, falls) still marches per pixel. Water also reuses `mistLow` (binding 5).
+  - `noise2`/`noise3` (`sky.glsl`) read a 256x256 lattice texture (`noise_texture.hpp`, global set binding 6).
+  - Plants are last in the cutout mesh (`ChunkMesh::plantStart`): not drawn beyond 288 blocks or into cascades 2-3.
+    Solid faces without sky light have their own groups, skipped beyond 72 blocks when above ground.
+  - The G-buffer motion target is only written with ray tracing or on NVIDIA (`DeferredRenderer::writesMotion`).
   - Depth is **reversed** (1 = near, 0 = far/sky; `VK_COMPARE_OP_GREATER`, DLSS `DepthInverted`) for precision at
     those distances. Shadow maps keep normal depth.
   - Without ray tracing, solid/cutout chunk meshes are 4-vertex quads drawn with one shared index buffer

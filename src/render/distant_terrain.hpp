@@ -37,6 +37,7 @@ struct DistantDraw {
 class DistantTerrain {
 public:
   static constexpr int CELLS = 32;         // columns per tile side
+  static constexpr int DIRECTIONS = 5;     // face groups: up and four sides
   static constexpr int LEVELS = 4;         // column size 4, 8, 16, 32 blocks
   static constexpr int BASE_CELL = WorldGenerator::DISTANT_GRID;
   static constexpr int MAX_CHUNKS = 128;   // largest distance (chunks)
@@ -82,7 +83,8 @@ private:
     std::atomic<bool> dropped{false};
     uint64_t lastUsed = 0;
     std::shared_ptr<ChunkMesh> opaque, water; // null if there's nothing of the kind
-    // Faces are grouped by chunk (row-major, x first): chunk i's vertices are [start[i], start[i + 1]).
+    // Faces are grouped by direction (up, then the four sides; water only has the first), then by chunk
+    // (row-major, x first): those of direction d in chunk i start at start[d * chunks^2 + i].
     std::vector<uint32_t> opaqueStart, waterStart;
     int minHeight = 0, maxHeight = 0;
   };
@@ -112,9 +114,15 @@ private:
       DistantDraw draw;
       draw.mesh = mesh.get();
       draw.origin = {cx0 * CHUNK_SIZE_X, 0.f, cz0 * CHUNK_SIZE_Z};
-      for (int i = 0; i < chunks * chunks; i++) {
+      // Sides are only visible from the side they face (order: -x, +x, +z, -z); up always is, unless the
+      // camera is below everything.
+      constexpr float MARGIN = 24.f; // trees and buildings may stick out over the edge
+      const glm::vec3 far = draw.origin + glm::vec3{size, 0.f, size};
+      const bool facing[DIRECTIONS] = {true, camera.x < far.x + MARGIN, camera.x > draw.origin.x - MARGIN,
+                                       camera.z > draw.origin.z - MARGIN, camera.z < far.z + MARGIN};
+      for (int i = 0; i + 1 < static_cast<int>(start.size()); i++) {
         const uint32_t count = start[i + 1] - start[i];
-        if (count == 0 || hidden[i])
+        if (count == 0 || hidden[i % (chunks * chunks)] || !facing[i / (chunks * chunks)])
           continue;
         if (!draw.ranges.empty() && draw.ranges.back().first + draw.ranges.back().second == start[i])
           draw.ranges.back().second += count;

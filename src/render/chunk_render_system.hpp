@@ -52,8 +52,9 @@ public:
   // Mobs into the G-buffer (after renderChunks, same rendering).
   void renderEntities(FrameInfo &frameInfo, const std::vector<EntityDraw> &entities);
   // Opaque layers (and mobs) into the current shadow cascade, culled to its light-space box and to faces
-  // turned towards the light. skipBuried leaves out sections without any sky light.
+  // turned towards the light. skipBuried leaves out sections without any sky light, !plants grass and flowers.
   void renderShadowCasters(FrameInfo &frameInfo, const glm::mat4 &lightViewProjection, glm::vec3 toLight, bool skipBuried,
+                           bool plants,
                            const std::vector<EntityDraw> &entities = {});
 
   // Drops queued meshing jobs and waits for running ones. Call before vkDeviceWaitIdle at
@@ -75,11 +76,11 @@ private:
   void bindDescriptorSets(FrameInfo &frameInfo);
   void bindQuadIndices(VkCommandBuffer cmd);
   void drawDistant(FrameInfo &frameInfo, const std::vector<DistantDraw> &draws);
-  // Draws a sectioned mesh's faces, limited to the directions (bit per ChunkVertex::NORMALS entry) that
+  // Draws a sectioned mesh's faces, limited to the directions (bit per ChunkMesh::Section group) that
   // visibleDirections(section) returns. bindMesh runs before the first draw, if there is one.
   template <typename Visible, typename Bind>
   void drawSections(VkCommandBuffer cmd, const ChunkMesh &mesh, Visible &&visibleDirections, Bind &&bindMesh);
-  void drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderLayer layer);
+  void drawLayer(FrameInfo &frameInfo, LveChunk &chunk, RenderLayer layer, bool plants = true);
   void drawSolidSectioned(FrameInfo &frameInfo, LveChunk &chunk, bool skipBuried);
   void updateFrustum(const glm::mat4 &viewProjection);
   bool isBoxVisible(const glm::vec3 &lo, const glm::vec3 &hi) const;

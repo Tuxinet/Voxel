@@ -295,6 +295,9 @@ void LveDevice::createLogicalDevice() {
   features2.features.shaderInt64 = VK_TRUE;
   features2.features.fragmentStoresAndAtomics = VK_TRUE;
   features2.features.depthClamp = VK_TRUE; // shadow casters in front of a cascade's near plane
+  VkPhysicalDeviceFeatures available{};
+  vkGetPhysicalDeviceFeatures(physicalDevice, &available);
+  features2.features.independentBlend = available.independentBlend; // G-buffer targets nothing reads aren't written
   features2.features.dualSrcBlend = VK_TRUE; // glass: colour + background x transmittance
   features12.bufferDeviceAddress = VK_TRUE;
   features12.descriptorIndexing = VK_TRUE;

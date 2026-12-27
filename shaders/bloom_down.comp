@@ -28,6 +28,13 @@ void main() {
     return;
   vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
   vec2 t = push.srcTexel;
+  if (push.firstPass != 0) {
+    // The full-size input is by far the most expensive level: a 4x4 box is enough there, the levels below
+    // smooth it further.
+    vec3 box = fetch(uv + t * vec2(-1, -1)) + fetch(uv + t * vec2(1, -1)) + fetch(uv + t * vec2(-1, 1)) + fetch(uv + t);
+    imageStore(dst, pixel, vec4(box * 0.25, 1.0));
+    return;
+  }
   vec3 a = fetch(uv + t * vec2(-2, -2)), b = fetch(uv + t * vec2(0, -2)), c = fetch(uv + t * vec2(2, -2));
   vec3 d = fetch(uv + t * vec2(-1, -1)), e = fetch(uv), f = fetch(uv + t * vec2(1, -1));
   vec3 g = fetch(uv + t * vec2(-2, 0)), h = fetch(uv + t * vec2(2, 0));

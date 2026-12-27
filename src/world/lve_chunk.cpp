@@ -171,6 +171,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   }();
 
   std::array<std::vector<ChunkVertex>, RENDER_LAYER_COUNT> layerVertices{};
+  std::vector<ChunkVertex> plantVertices; // end of the cutout layer (ChunkMesh::plantStart)
   // How many blocks of `fluid` there are from (x, y, z) downward (+y is down).
   auto fluidColumnDepth = [&getBlock](int32_t cx, int32_t cy, int32_t cz, BlockState fluid) {
     constexpr int MAX_DEPTH = 63; // beyond this the fluid is opaque anyway (and it fits the vertex)
@@ -229,7 +230,8 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
 
   // Solid faces are bucketed into 8 vertical 32-block sections so the renderer can frustum-cull
   // and skip buried underground cave sections without extra vertex buffers.
-  std::array<std::vector<ChunkVertex>, ChunkMesh::SECTION_COUNT> solidSections;
+  // [1]: faces in the dark (no sky light, not under water), see ChunkMesh::Section::directionStart.
+  std::array<std::array<std::vector<ChunkVertex>, 2>, ChunkMesh::SECTION_COUNT> solidSections;
   std::array<ChunkMesh::Section, ChunkMesh::SECTION_COUNT> sectionMeta{};
   // Translucent non-fluid quads (glass, ice) are stored before fluid quads (water) so RT BLAS
   // builds only index [0..blasQuadCount) and completely skip ocean/river water triangles.
@@ -276,7 +278,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
             color *= generated->tintAt(x, z);
           const LightVolume::Level l = light.lightAt(x, y, z);
           const glm::vec4 level = glm::vec4{l.sky, l.r, l.g, l.b} / 15.f;
-          auto &out = layerVertices[static_cast<size_t>(props.layer)];
+          auto &out = props.layer == RenderLayer::Cutout ? plantVertices : layerVertices[static_cast<size_t>(props.layer)];
           for (const auto &vert : cross)
             out.push_back(makeVertex(vert.position + offset, 0, vert.uv, props.side.tile, state,
                                      glm::vec4{color, 1.f}, level, 3, 0.f));
@@ -411,7 +413,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
             meta.minY = std::min(meta.minY, y);
             meta.maxY = std::max(meta.maxY, y);
             meta.hasSkyLight |= l.sky > 0;
-            outPtr = &solidSections[sec];
+            outPtr = &solidSections[sec][l.sky > 0 ? 0 : 1];
           }
           auto &out = *outPtr;
           const int order[6] = {0, 1, 2, 0, 4, 1};
@@ -531,7 +533,7 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
               meta.minY = std::min(meta.minY, y);
               meta.maxY = std::max(meta.maxY, y);
               meta.hasSkyLight |= faceHasSkyLight;
-              outPtr = &solidSections[sec];
+              outPtr = &solidSections[sec][faceHasSkyLight || isFluid(neighbor) ? 0 : 1];
             } else {
               outPtr = &layerVertices[static_cast<size_t>(props.layer)];
             }
@@ -569,23 +571,28 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
   auto &solidVerts = layerVertices[static_cast<size_t>(RenderLayer::Solid)];
   size_t totalSolid = 0;
   for (const auto &sv : solidSections)
-    totalSolid += sv.size();
+    totalSolid += sv[0].size() + sv[1].size();
   solidVerts.reserve(totalSolid);
   for (int sec = 0; sec < ChunkMesh::SECTION_COUNT; sec++) {
     sectionMeta[sec].firstVertex = static_cast<uint32_t>(solidVerts.size());
-    sectionMeta[sec].vertexCount = static_cast<uint32_t>(solidSections[sec].size());
+    sectionMeta[sec].vertexCount = static_cast<uint32_t>(solidSections[sec][0].size() + solidSections[sec][1].size());
     // Group the section's faces (6 vertices each) by direction.
-    const std::vector<ChunkVertex> &faces = solidSections[sec];
     auto &starts = sectionMeta[sec].directionStart;
-    for (uint32_t direction = 0; direction < 6; direction++) {
-      starts[direction] = static_cast<uint32_t>(solidVerts.size()) - sectionMeta[sec].firstVertex;
+    for (uint32_t group = 0; group < ChunkMesh::Section::GROUPS; group++) {
+      const std::vector<ChunkVertex> &faces = solidSections[sec][group / 6];
+      const uint32_t direction = group % 6;
+      starts[group] = static_cast<uint32_t>(solidVerts.size()) - sectionMeta[sec].firstVertex;
       for (size_t i = 0; i < faces.size(); i += 6)
         if ((faces[i].normalUv & 7u) == direction)
           solidVerts.insert(solidVerts.end(), faces.begin() + static_cast<ptrdiff_t>(i),
                             faces.begin() + static_cast<ptrdiff_t>(i) + 6);
     }
-    starts[6] = static_cast<uint32_t>(solidVerts.size()) - sectionMeta[sec].firstVertex;
+    starts[ChunkMesh::Section::GROUPS] = static_cast<uint32_t>(solidVerts.size()) - sectionMeta[sec].firstVertex;
   }
+
+  auto &cutoutVerts = layerVertices[static_cast<size_t>(RenderLayer::Cutout)];
+  const uint32_t plantStart = static_cast<uint32_t>(cutoutVerts.size());
+  cutoutVerts.insert(cutoutVerts.end(), plantVertices.begin(), plantVertices.end());
 
   hasInteriors = indoorBoxes;
   meshedInteriors = withInteriors;
@@ -599,6 +606,8 @@ void LveChunk::generateMeshes(glm::vec3 cameraWorld) {
     if (!layerVertices[layer].empty())
       models[layer] = ChunkMesh::createQuads(lveDevice, layerVertices[layer], batch);
   }
+  if (models[static_cast<size_t>(RenderLayer::Cutout)])
+    models[static_cast<size_t>(RenderLayer::Cutout)]->setPlantStart(plantStart);
   if (models[static_cast<size_t>(RenderLayer::Solid)])
     models[static_cast<size_t>(RenderLayer::Solid)]->setSections(sectionMeta);
 

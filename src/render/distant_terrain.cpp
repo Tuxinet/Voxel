@@ -226,7 +226,8 @@ void DistantTerrain::build(const std::shared_ptr<Tile> &tile, const WorldGenerat
         columns[i * GRID + k] = world.distantColumn(x0 + (i - 1) * cell + middle, z0 + (k - 1) * cell + middle);
     auto column = [&](int i, int k) -> DistantColumn & { return columns[(i + 1) * GRID + (k + 1)]; };
 
-    std::vector<std::vector<ChunkVertex>> opaque(static_cast<size_t>(chunks) * chunks), water(opaque.size());
+    const size_t chunkCount = static_cast<size_t>(chunks) * chunks;
+    std::vector<std::vector<ChunkVertex>> opaque(DIRECTIONS * chunkCount), water(chunkCount);
     int minHeight = CHUNK_SIZE_Y, maxHeight = 0;
     // Block tops and bottoms in tile-local y (-Y is up; blocks are centred on integers).
     auto topY = [](int height) { return static_cast<float>(CHUNK_SIZE_Y - height) - 0.5f; };
@@ -296,7 +297,6 @@ void DistantTerrain::build(const std::shared_ptr<Tile> &tile, const WorldGenerat
       for (int k = 0; k < CELLS; k++) {
         const DistantColumn &c = column(i, k);
         const size_t chunk = static_cast<size_t>(i / cellsPerChunk) * chunks + k / cellsPerChunk;
-        auto &out = opaque[chunk];
         const glm::vec3 lo{static_cast<float>(i * cell) - 0.5f, topY(c.height), static_cast<float>(k * cell) - 0.5f};
         const glm::vec3 hi = lo + glm::vec3{cell, 0.f, cell};
         minHeight = std::min(minHeight, c.height);
@@ -307,14 +307,15 @@ void DistantTerrain::build(const std::shared_ptr<Tile> &tile, const WorldGenerat
           drop = std::max(drop, c.height - visibleHeight(column(i + DX[side], k + DZ[side])));
         const float light = c.water >= 0 ? std::max(0.f, 1.f - static_cast<float>(c.water - c.height) * 2.f / 15.f) : 1.f;
         const bool steep = drop > cell; // steeper than 45 degrees
-        addFace(out, 0, lo, hi, steep ? c.cliff : c.surface, true, c.tint, light);
+        addFace(opaque[chunk], 0, lo, hi, steep ? c.cliff : c.surface, true, c.tint, light);
 
         for (int side = 0; side < 4; side++) {
           const int ni = i + DX[side], nk = k + DZ[side];
           int bottom = column(ni, nk).height + 1; // lowest visible block of this side
           // Skirts where another level of detail or a real chunk may meet this column, against gaps.
           const bool tileEdge = ni < 0 || nk < 0 || ni >= CELLS || nk >= CELLS;
-          if (tileEdge || (cellsPerChunk > 1 && (ni / cellsPerChunk != i / cellsPerChunk || nk / cellsPerChunk != k / cellsPerChunk)))
+          // (Only the two finest levels come close enough to meet real chunks.)
+          if (tileEdge || (level <= 1 && (ni / cellsPerChunk != i / cellsPerChunk || nk / cellsPerChunk != k / cellsPerChunk)))
             bottom = std::min(bottom, c.height + 1) - 2 * cell;
           bottom = std::max(bottom, 1);
           // Gentle steps show the surface block's side like real ones, cliffs show rock; tall ones in pieces so the texture isn't
@@ -324,7 +325,7 @@ void DistantTerrain::build(const std::shared_ptr<Tile> &tile, const WorldGenerat
           const int piece = std::max(cell, (c.height - bottom + 1 + 5) / 6);
           for (int h = c.height; h >= bottom; h -= piece) {
             const int low = std::max(bottom, h - piece + 1);
-            addFace(out, 2 + side, {lo.x, topY(h), lo.z}, {hi.x, bottomY(low), hi.z}, block, false, c.tint,
+            addFace(opaque[(1 + side) * chunkCount + chunk], 2 + side, {lo.x, topY(h), lo.z}, {hi.x, bottomY(low), hi.z}, block, false, c.tint,
                     light);
           }
         }
@@ -354,7 +355,7 @@ void DistantTerrain::build(const std::shared_ptr<Tile> &tile, const WorldGenerat
     for (const DistantBox &box : boxes) {
       const int cx = std::clamp((static_cast<int>(std::floor((box.x0 + box.x1) * 0.5f)) - x0) / CHUNK_SIZE_X, 0, chunks - 1);
       const int cz = std::clamp((static_cast<int>(std::floor((box.z0 + box.z1) * 0.5f)) - z0) / CHUNK_SIZE_Z, 0, chunks - 1);
-      auto &out = opaque[static_cast<size_t>(cx) * chunks + cz];
+      const size_t chunk = static_cast<size_t>(cx) * chunks + cz;
       maxHeight = std::max(maxHeight, box.h1);
       const int piece = std::max(8, (box.h1 - box.h0 + 1 + 7) / 8); // buildings: repeat the windows
       for (int face = 0; face < 6; face++) {
@@ -362,7 +363,7 @@ void DistantTerrain::build(const std::shared_ptr<Tile> &tile, const WorldGenerat
           continue;
         for (int h = box.h1; h >= box.h0; h -= piece) {
           const int low = face == 0 ? box.h0 : std::max(box.h0, h - piece + 1);
-          addFace(out, face, {box.x0 - x0, topY(h), box.z0 - z0}, {box.x1 - x0, bottomY(low), box.z1 - z0}, box.block,
+          addFace(opaque[(face == 0 ? 0 : face - 1) * chunkCount + chunk], face, {box.x0 - x0, topY(h), box.z0 - z0}, {box.x1 - x0, bottomY(low), box.z1 - z0}, box.block,
                   face == 0, box.tint, 1.f);
           if (face == 0)
             break;

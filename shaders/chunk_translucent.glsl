@@ -28,6 +28,20 @@ layout(location = 0, index = 1) out vec4 outTransmittance;
 
 layout(set = 1, binding = 0) uniform sampler2DArray blockTextures;
 
+#ifndef RT_REFLECTIONS
+// Low-resolution volumetrics from atmosphere.comp (linear).
+layout(set = 0, binding = 4) uniform sampler2D cloudReflection;
+layout(set = 0, binding = 5) uniform sampler2D mistLow;
+
+// 3x3 texels evenly weighted: averages out the marches' jitter (mist repeats every 3x3 texels).
+vec4 upsampleLow(sampler2D low, vec2 uv) {
+  vec2 h = 0.75 / vec2(textureSize(low, 0));
+  return 0.25 * (textureLod(low, uv + vec2(-h.x, -h.y), 0.0) + textureLod(low, uv + vec2(h.x, -h.y), 0.0) +
+                 textureLod(low, uv + vec2(-h.x, h.y), 0.0) + textureLod(low, uv + h, 0.0));
+}
+vec4 upsampleReflection(vec2 uv) { return upsampleLow(cloudReflection, uv); }
+#endif
+
 void main() {
   vec4 texel = SAMPLE_BLOCK(blockTextures, fragUv, fragLayer, ubo.dlssParams.x);
   Material material = materials[fragBlock];
@@ -61,7 +75,7 @@ void main() {
                     : vec3(0.0);
 #else
   float viewDepth = (ubo.view * vec4(fragPosWorld, 1.0)).z;
-  float shadow = sunShadow(fragPosWorld, n, viewDepth, fragLight.x, gl_FragCoord.xy);
+  float shadow = sunShadow(fragPosWorld, n, viewDepth, fragLight.x, gl_FragCoord.xy, fragFluidDepth >= 0.0 ? 4 : 12);
 #endif
 
   vec3 color = shadeDiffuse(base.rgb, n, shadeLight, fragAo, shadow) +
@@ -81,7 +95,7 @@ void main() {
       float opacity = 1.0 - exp(-absorption * path);
       // Schlick Fresnel (water F0 ~ 0.02) towards the reflected sky, plus a sharp sun glint.
       vec3 R = reflect(-V, n);
-      float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 5.0);
+      float fresnel = waterFresnel(cosTheta);
 #ifdef RT_REFLECTIONS
       // Ray-traced reflection: the hit is shaded like a GI hit (sun shadow ray, voxel light).
       vec3 reflected;
@@ -104,9 +118,11 @@ void main() {
       // Seen from above, water reflects only a few percent: clouds in that wouldn't show, and marching
       // them is most of the cost of water.
       vec3 reflected = skyRadiance(R, false);
-      float cloudFade = smoothstep(0.03, 0.06, fresnel) * skyVisible;
+      float cloudFade = smoothstep(WATER_CLOUD_FRESNEL, 2.0 * WATER_CLOUD_FRESNEL, fresnel) * skyVisible;
       if (cloudFade > 0.0) {
-        vec4 clouds = marchClouds(fragPosWorld, R, 6, 0.5);
+        vec4 clouds = abs(fragPosWorld.y - SEA_SURFACE_Y) < 0.1 && n.y < -0.5
+                          ? upsampleReflection(gl_FragCoord.xy * ubo.viewport.zw)
+                          : marchClouds(fragPosWorld, R, 6, 0.5); // lakes and falls: not in the sea's plane
         reflected = mix(reflected, reflected * clouds.a + clouds.rgb, cloudFade);
       }
       reflected *= skyVisible;
@@ -141,7 +157,14 @@ void main() {
   }
   // Distance fog: fade the surface's own light towards the fog colour where it covers the
   // (already fogged) background.
+#ifndef RT_REFLECTIONS
+  // Water is close to the ground behind it, which the low-resolution mist was marched to.
+  vec4 fog = fragFluidDepth >= 0.0 && ubo.mistParams.x > 0.001
+                 ? fogColorAmount(fragPosWorld, cameraPos, upsampleLow(mistLow, gl_FragCoord.xy * ubo.viewport.zw))
+                 : fogColorAmount(fragPosWorld, cameraPos);
+#else
   vec4 fog = fogColorAmount(fragPosWorld, cameraPos);
+#endif
   emitted = emitted * (1.0 - fog.a) + fog.rgb * fog.a * (vec3(1.0) - transmittance);
   outColor = vec4(emitted, 1.0);
   outTransmittance = vec4(transmittance, 1.0);

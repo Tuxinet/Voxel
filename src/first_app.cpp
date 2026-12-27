@@ -18,6 +18,7 @@
 #include "render/lve_sky.hpp"
 #include "render/rt_scene.hpp"
 #include "render/shadow_maps.hpp"
+#include "render/noise_texture.hpp"
 #include "render/valley_mist_map.hpp"
 #include "ui/game_hud.hpp"
 #include "world/block_textures.hpp"
@@ -110,7 +111,7 @@ FirstApp::FirstApp() {
   globalPool = LveDescriptorPool::Builder(lveDevice)
                    .setMaxSets(LveSwapChain::MAX_FRAMES_IN_FLIGHT + 1)
                    .addPoolSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, LveSwapChain::MAX_FRAMES_IN_FLIGHT)
-                   .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * LveSwapChain::MAX_FRAMES_IN_FLIGHT + 1)
+                   .addPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5 * LveSwapChain::MAX_FRAMES_IN_FLIGHT + 1)
                    .addPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, LveSwapChain::MAX_FRAMES_IN_FLIGHT)
                    .build();
 
@@ -158,11 +159,15 @@ void FirstApp::run() {
                              .addBinding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_ALL)
                              .addBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_ALL)
                              .addBinding(3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_ALL)
+                             .addBinding(4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_ALL)
+                             .addBinding(5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_ALL)
+                             .addBinding(6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_ALL)
                              .build();
   LveBuffer skyShBuffer(lveDevice, sizeof(glm::vec4), 9, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   ShadowMaps shadowMaps(lveDevice);
   ValleyMistMap valleyMistMap(lveDevice);
+  NoiseTexture noiseTexture(lveDevice);
   GpuProfiler gpuProfiler(lveDevice);
   const bool logProfile = std::getenv("VOXEL_PROFILE") != nullptr;
   float profileTimer = 0.f;
@@ -175,11 +180,13 @@ void FirstApp::run() {
     auto shadowInfo = shadowMaps.descriptorInfo();
     auto skyShInfo = skyShBuffer.descriptorInfo();
     auto mistInfo = valleyMistMap.descriptorInfo();
+    auto noiseInfo = noiseTexture.descriptorInfo();
     LveDescriptorWriter(*globalSetLayout, *globalPool)
         .writeBuffer(0, &bufferInfo)
         .writeImage(1, &shadowInfo)
         .writeBuffer(2, &skyShInfo)
         .writeImage(3, &mistInfo)
+        .writeImage(6, &noiseInfo) // 4 and 5: DeferredRenderer's targets, once configure() made them
         .build(globalDescriptorSets[i]);
   }
 
@@ -889,8 +896,18 @@ void FirstApp::run() {
       }
       if (reference || settings.debugView != 0)
         renderScale = 1.f;
-      if (deferred.configure(displayExtent, requestedQuality, wantRR, renderScale))
+      if (deferred.configure(displayExtent, requestedQuality, wantRR, renderScale)) {
         sceneCut = true;
+        // New targets (the device is idle, and this frame hasn't bound the sets yet).
+        for (VkDescriptorSet set : globalDescriptorSets) {
+          auto reflectionInfo = deferred.cloudReflectionInfo();
+          auto lowMistInfo = deferred.mistInfo();
+          LveDescriptorWriter(*globalSetLayout, *globalPool)
+              .writeImage(4, &reflectionInfo)
+              .writeImage(5, &lowMistInfo)
+              .overwrite(set);
+        }
+      }
       const VkExtent2D renderExtent = deferred.renderExtent();
       const bool useDlss = deferred.dlssActive();
       const bool useDlssRR = deferred.dlssRRActive();
@@ -1026,7 +1043,7 @@ void FirstApp::run() {
           if (!shadowMaps.needsRender(c))
             continue;
           shadowMaps.beginCascade(commandBuffer, c);
-          chunkRenderSystem.renderShadowCasters(frameInfo, shadowMaps.cascadeMatrix(c), toLight, !inGarage, entityDraws);
+          chunkRenderSystem.renderShadowCasters(frameInfo, shadowMaps.cascadeMatrix(c), toLight, !inGarage, c < 2, entityDraws);
           shadowMaps.endCascade(commandBuffer);
         }
         shadowMaps.endFrame(commandBuffer);

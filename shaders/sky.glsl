@@ -7,39 +7,25 @@ float hash13(vec3 p) {
   return fract((p.x + p.y) * p.z);
 }
 
-float hash12(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.x + p3.y) * p3.z);
-}
+// Smooth quintic value noise (2D & 3D) for billowing cumulus clouds without grid creases. The random lattice
+// comes from a 256x256 texture (NoiseTexture): r is a z slice, g the next one (the slices are the same
+// texture shifted by NOISE_SLICE), so one filtered fetch replaces eight hashes. Repeats every 256 cells.
+layout(set = 0, binding = 6) uniform sampler2D noiseTexture;
+const vec2 NOISE_SLICE = vec2(37.0, 239.0);
 
-// Smooth quintic value noise (2D & 3D) for billowing cumulus clouds without grid creases.
 float noise2(vec2 p) {
   vec2 i = floor(p);
-  vec2 f = fract(p);
+  vec2 f = p - i;
   vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  float a = hash12(i);
-  float b = hash12(i + vec2(1.0, 0.0));
-  float c = hash12(i + vec2(0.0, 1.0));
-  float d = hash12(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  return textureLod(noiseTexture, (i + u + 0.5) / 256.0, 0.0).r;
 }
 
 float noise3(vec3 p) {
   vec3 i = floor(p);
-  vec3 f = fract(p);
+  vec3 f = p - i;
   vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  float n000 = hash13(i + vec3(0, 0, 0));
-  float n100 = hash13(i + vec3(1, 0, 0));
-  float n010 = hash13(i + vec3(0, 1, 0));
-  float n110 = hash13(i + vec3(1, 1, 0));
-  float n001 = hash13(i + vec3(0, 0, 1));
-  float n101 = hash13(i + vec3(1, 0, 1));
-  float n011 = hash13(i + vec3(0, 1, 1));
-  float n111 = hash13(i + vec3(1, 1, 1));
-  float nx00 = mix(n000, n100, u.x), nx10 = mix(n010, n110, u.x);
-  float nx01 = mix(n001, n101, u.x), nx11 = mix(n011, n111, u.x);
-  return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+  vec2 slices = textureLod(noiseTexture, (i.xy + NOISE_SLICE * mod(i.z, 256.0) + u.xy + 0.5) / 256.0, 0.0).rg;
+  return mix(slices.r, slices.g, u.z);
 }
 
 // Rotated-octave FBM prevents axis-aligned streaks in cloud shapes.

@@ -8,6 +8,7 @@
 #include <glm/glm.hpp>
 
 // std
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -58,8 +59,10 @@ public:
     bool hasSkyLight = false; // false => completely sealed underground (no sky light reaches any face)
     // The section's faces are grouped by normal (ChunkVertex::NORMALS order), so directions facing
     // away from the viewer are skipped without running their vertices: direction d starts at
-    // firstVertex + directionStart[d] and ends at directionStart[d + 1].
-    std::array<uint32_t, 7> directionStart{};
+    // firstVertex + directionStart[d] and ends at directionStart[d + 1]. Directions 6..11 are 0..5 again for
+    // faces no sky light reaches (caves), which are skipped from far away.
+    static constexpr uint32_t GROUPS = 12;
+    std::array<uint32_t, GROUPS + 1> directionStart{};
   };
   // Faces are stored as 4 vertices and drawn through one shared index buffer (6 per quad, see
   // quadIndices) of this many quads.
@@ -78,6 +81,9 @@ public:
   static std::shared_ptr<ChunkMesh> createFromQuads(LveDevice &device, const std::vector<ChunkVertex> &quads,
                                                     UploadBatch &batch);
   bool isIndexed() const { return indexed; }
+  // Cutout layer: plants are stored last, from this vertex on, so far away they can be left out.
+  void setPlantStart(uint32_t vertex) { firstPlant = vertex; }
+  uint32_t plantStart() const { return std::min(firstPlant, vertexCount); }
 
   void setSections(const std::array<Section, SECTION_COUNT> &s) {
     sections = s;
@@ -105,6 +111,7 @@ private:
   std::array<Section, SECTION_COUNT> sections{};
   bool sectioned = false;
   bool indexed = false;
+  uint32_t firstPlant = UINT32_MAX;
 };
 
 } // namespace lve

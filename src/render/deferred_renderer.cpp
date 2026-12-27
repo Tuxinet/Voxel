@@ -166,6 +166,7 @@ void DeferredRenderer::createPasses(VkDescriptorSetLayout globalSetLayout, VkDes
                                  .addBinding(1, STORAGE, COMPUTE)
                                  .addBinding(2, STORAGE, COMPUTE)
                                  .addBinding(3, STORAGE, COMPUTE)
+                                 .addBinding(4, STORAGE, COMPUTE)
                                  .build();
   atmospherePass.layout = makeLayout({globalSetLayout, atmospherePass.setLayout->getDescriptorSetLayout()}, 0);
   atmospherePass.pipeline =
@@ -287,6 +288,22 @@ bool DeferredRenderer::configure(VkExtent2D displayExtent, DlssQuality quality, 
   return true;
 }
 
+uint32_t DeferredRenderer::atmosphereDivisor(VkExtent2D display) {
+  constexpr float MAX_TEXELS = 240e3f;
+  const float pixels = static_cast<float>(display.width) * static_cast<float>(display.height);
+  return std::clamp(static_cast<uint32_t>(std::lround(std::sqrt(pixels / MAX_TEXELS))), 4u, 8u);
+}
+
+std::vector<VkPipelineColorBlendAttachmentState> DeferredRenderer::gBufferBlend(const LveDevice &device) {
+  VkPipelineColorBlendAttachmentState write{};
+  write.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                         VK_COLOR_COMPONENT_A_BIT;
+  std::vector<VkPipelineColorBlendAttachmentState> blend(4, write);
+  if (!writesMotion(device))
+    blend[3].colorWriteMask = 0;
+  return blend;
+}
+
 void DeferredRenderer::createTargets() {
   auto colorTarget = [&](VkExtent2D extent, VkFormat format, VkImageUsageFlags extra) {
     LveImage::Desc desc;
@@ -353,12 +370,13 @@ void DeferredRenderer::createTargets() {
 
   {
     LveImage::Desc desc;
-    desc.extent = {std::max(1u, (displaySize.width + ATMOSPHERE_DIVISOR - 1) / ATMOSPHERE_DIVISOR),
-                   std::max(1u, (displaySize.height + ATMOSPHERE_DIVISOR - 1) / ATMOSPHERE_DIVISOR)};
+    const uint32_t divisor = atmosphereDivisor(displaySize);
+    desc.extent = {(displaySize.width + divisor - 1) / divisor, (displaySize.height + divisor - 1) / divisor};
     desc.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     desc.format = HDR_FORMAT;
     cloudLow = std::make_unique<LveImage>(lveDevice, desc);
     mistLow = std::make_unique<LveImage>(lveDevice, desc);
+    cloudReflection = std::make_unique<LveImage>(lveDevice, desc);
     desc.format = VK_FORMAT_R32_SFLOAT;
     mistDistanceLow = std::make_unique<LveImage>(lveDevice, desc);
   }
@@ -404,12 +422,14 @@ void DeferredRenderer::writeDescriptors() {
   }
   {
     auto d = sampled(nearestSampler, *depth, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
-    auto clouds = storage(*cloudLow), mist = storage(*mistLow), mistDistance = storage(*mistDistanceLow);
+    auto clouds = storage(*cloudLow), mist = storage(*mistLow), mistDistance = storage(*mistDistanceLow),
+         reflection = storage(*cloudReflection);
     LveDescriptorWriter(*atmospherePass.setLayout, *pool)
         .writeImage(0, &d)
         .writeImage(1, &clouds)
         .writeImage(2, &mist)
         .writeImage(3, &mistDistance)
+        .writeImage(4, &reflection)
         .overwrite(atmosphereSet);
   }
   {
@@ -536,6 +556,10 @@ void DeferredRenderer::beginGBuffer(VkCommandBuffer cmd) {
     colors[i].clearValue.color = i == 0 ? VkClearColorValue{{0.5f, 0.5f, 0.5f, 0.f}}
                                         : VkClearColorValue{{0.f, 0.f, 0.f, 0.f}};
   }
+  if (!writesMotion(lveDevice)) {
+    colors[3].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    colors[3].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+  }
   VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
   depthAttachment.imageView = depth->view();
   depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
@@ -561,7 +585,7 @@ void DeferredRenderer::endGBuffer(VkCommandBuffer cmd) {
 }
 
 void DeferredRenderer::atmosphere(VkCommandBuffer cmd, VkDescriptorSet globalSet) {
-  for (LveImage *image : {cloudLow.get(), mistLow.get(), mistDistanceLow.get()})
+  for (LveImage *image : {cloudLow.get(), mistLow.get(), mistDistanceLow.get(), cloudReflection.get()})
     image->transition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
   atmospherePass.pipeline->bind(cmd);
   VkDescriptorSet sets[] = {globalSet, atmosphereSet};

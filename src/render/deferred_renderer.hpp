@@ -30,7 +30,9 @@ public:
   static constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
   static constexpr VkFormat HDR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
   static constexpr int BLOOM_LEVELS = 6;
-  static constexpr uint32_t ATMOSPHERE_DIVISOR = 4; // clouds + mist: display size / this, per axis
+  // Clouds + mist are marched at the display size / this, per axis: at least 4, more on big displays so the
+  // cost stays about the same (they're too soft for it to show).
+  static uint32_t atmosphereDivisor(VkExtent2D display);
 
   // globalSetLayout: set 0 of lighting/exposure (the frame UBO); materialSetLayout: set 2 of
   // lighting (block materials); swapChainRenderPass: where composite() draws.
@@ -41,6 +43,12 @@ public:
   DeferredRenderer(const DeferredRenderer &) = delete;
   DeferredRenderer &operator=(const DeferredRenderer &) = delete;
 
+  // Motion vectors are only read by ray tracing and DLSS, both only on GPUs from vendors that have them.
+  static bool writesMotion(const LveDevice &device) {
+    return device.rayTracingSupported() || device.properties.vendorID == 0x10DE;
+  }
+  // Blend state per G-buffer target: plain writes, and none to an unused motion target.
+  static std::vector<VkPipelineColorBlendAttachmentState> gBufferBlend(const LveDevice &device);
   static std::vector<VkFormat> gBufferFormats() { return {ALBEDO_FORMAT, LIGHT_FORMAT, NORMAL_FORMAT, MOTION_FORMAT}; }
 
   // (Re)creates the targets and active DLSS feature if display size or DLSS mode changed.
@@ -50,6 +58,11 @@ public:
                  float renderScale = 1.f);
   VkExtent2D displayExtent() const { return displaySize; }
   VkExtent2D renderExtent() const { return renderSize; }
+  // atmosphere()'s images for the translucent shader (global set bindings 4 and 5); change with configure().
+  VkDescriptorImageInfo cloudReflectionInfo() const {
+    return {linearSampler, cloudReflection->view(), VK_IMAGE_LAYOUT_GENERAL};
+  }
+  VkDescriptorImageInfo mistInfo() const { return {linearSampler, mistLow->view(), VK_IMAGE_LAYOUT_GENERAL}; }
   bool dlssSRAvailable() const { return dlss && dlss->isSRAvailable(); }
   bool dlssRRAvailable() const { return rtEnabled && dlss && dlss->isRRAvailable(); }
   bool dlssActive() const { return dlssTargetsBound && dlss && dlss->isReady(); }
@@ -120,7 +133,7 @@ private:
 
   // Render-resolution G-buffer & DLSS inputs; display-resolution HDR & bloom.
   std::unique_ptr<LveImage> albedo, light, normal, motion, depth, dlssColor, rrMotion, hdr;
-  std::unique_ptr<LveImage> cloudLow, mistLow, mistDistanceLow; // atmosphere()
+  std::unique_ptr<LveImage> cloudLow, cloudReflection, mistLow, mistDistanceLow; // atmosphere()
   std::vector<std::unique_ptr<LveImage>> bloom; // half display size, then halving
   std::unique_ptr<LveBuffer> exposureBuffer;     // adapted luminance, exposure
   bool exposureInitialized = false;
